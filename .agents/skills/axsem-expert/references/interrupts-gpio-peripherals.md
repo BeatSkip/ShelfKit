@@ -52,7 +52,7 @@ Ports A, B, C (8, 8, 5 pins on the F143 package) plus port R (the internal radio
 - **Read pins from `PINx`**, not `PORTx`. `PORTx` is the output and pull-up latch.
 - `ANALOGA` disables Port A's digital input buffers. Use it for the analog pins and for unused Port A pins to save current. Here `ANALOGA = 0x18` (PA3/PA4, the LPXOSC crystal).
 - `GPIOENABLE` (X 0x700C): 0 freezes every pin at its last state. It is cleared on deep-sleep entry and by `enter_sleep_cont()`, so set it to 1 after configuring pins at boot and after every wake.
-- Alternate functions: `PALTA` / `PALTB` / `PALTC` select peripheral outputs. `PINSEL` selects which pin feeds a peripheral input (e.g. EXTIRQ0 on PB0 or PC0, EXTIRQ1 on PB3 or PC4). Leave `PALTRADIO = 0x00` (radio pass-through) as config.c sets it.
+- Alternate functions: `PALTA` / `PALTB` / `PALTC` select peripheral outputs. `PINSEL` selects which pin feeds a peripheral input (e.g. EXTIRQ0 on PB0 or PC0, EXTIRQ1 on PB3 or PC4). Leave `PALTRADIO = 0x00` (radio pass-through) as `ax5043_phy.c` sets it.
 - Port A is **not 5 V tolerant**.
 - Pin change: `INTCHGx` enables the per-pin change interrupt. `PINCHGx` latches that a pin changed (check its clear semantics under `Register: PINCHGA` in AND9349 before relying on it). Together they raise `INT_GPIO` (IE_3) and can wake **Standby and Sleep**. Deep sleep is woken only by PB3 going low.
 - `EXTIRQ`: two fields, one per external interrupt. Modes: 00 high level, 01 low level, 10 rising edge, 11 falling edge. For EXTIRQ1 the field is **bits 5:4**, so `11` = falling edge, on PB3 by default (the NFC field-detect).

@@ -28,9 +28,9 @@ and the code. When a doc and the code disagree, the code (and `shelf_config.h`) 
 | PA1 | SPI CS, panel | **also XOSC**. `turn_off_xosc()` toggles PA0/PA1 briefly (no SPI clock, so the panel ignores it) |
 | PA2 | transistor U5 | active high, no pull, a load on the supply. **Parked low** |
 | PA3 / PA4 | 32.768 kHz crystal (LPXOSC) | `ANALOGA = 0x18` |
-| PA5 | transistor U4: **panel / flash / NFC rail, active low**, external pull-up | Without it the panel takes a frame but never refreshes, the flash reads 0xFF, and NFC is dead. Holding it low costs current (rail loads plus fighting the pull-up) |
+| PA5 | transistor U4: **panel / flash / NFC rail, active low**, external pull-up | Without it the panel takes a frame but never refreshes, the flash reads 0xFF, and NFC is dead. Holding it low (`rail=hold`) costs ~343 µA at 3.0 V: ~300 µA into the 10 kΩ pull-up plus ~43 µA of rail loads |
 | PB0 | white LED | pulse only |
-| PB1 | SPI CS, NFC | |
+| PB1 | SPI CS, NFC | external ~84 kΩ pull-up. With the rail off, leave it a Hi-Z input without pull-up: driven low it cost 39.5 µA |
 | PB2 | panel BUSY | **active low** on this board |
 | PB3 | **BOOT strap** and **NFC field-detect** | EXTIRQ1 default pin; falling edge = `EXTIRQ` bits 5:4 = 11. The serial adapter's **DTR** is wired here, so test NFC behaviour with the adapter removed. Deep-sleep wake pin |
 | PB4 | UART0 TX | log at 115200 (bootloader 38400) |
@@ -49,11 +49,11 @@ and the code. When a doc and the code disagree, the code (and `shelf_config.h`) 
 
 ```
 ShelfKit-Firmware/
-  jupiter/europa/   label app    src/{main,board,epd,flash,spi,pwr,img_rx,eco_rx,fw_rx,nfc_cfg,shelf_id}.c, include/shelf_config.h
+  jupiter/europa/   label app    src/{main,epd,flash,spi,pwr,img_rx,eco_rx,ota_rx,cmd_rx,nfc_cfg,shelf_id,scratch}.c, include/shelf_config.h
   probes/galileo/   hub app      src/{main,board,epd,flash,spi,pwr,img_rx}.c, include/shelf_config.h
   platform/ax8052/
     bootloader/   serial + OTA bootloader at 0xD800 (src/main.c, src/crtstart.asm)
-    shared/       axradio  shelfhw  shelflink(.c)  shelfota  shelfid   (inc/ per module)
+    shared/       axradio (ax5043_phy.c)  shelfhw  shelflink(.c)  shelfota  shelfid   (inc/ per module)
     sdk/libmf, sdk/libaxdvk2 ...   vendor SDK (only libmf/include and libaxdvk2/include on the include path)
     lib/*.lib                      prebuilt libmf etc. (patched libmf.lib)
   boards/axsem-8051.json           board def (shared by label, hub, bootloader): id axsem-8052f143, 26 MHz, iram 256, xram 8192, code 59389, --model-small
@@ -70,7 +70,7 @@ ShelfKit-Firmware/
 | Range | Contents |
 |---|---|
 | 0x0000 | `ljmp 0xD838`: the bootloader entry (when the full image or the bootloader is installed) |
-| 0x0003 … ~0x9FF5 | application (about 41 KB of 59,389). Interrupt vectors at 0x0003+8n are the **application's** |
+| 0x0003 … | application (about 27.4 KB of 59,389 on Europa, 20.4 KB on Galileo). Interrupt vectors at 0x0003+8n are the **application's** |
 | 0xD7FE-0xD7FF | application entry vector (low byte first), written by the flasher merge or by OTA |
 | 0xD800-0xFA6F | bootloader (8,819 B). Its CRC covers 0xD800-0xFBFF |
 | last 1 KB page | factory calibration |
@@ -92,7 +92,7 @@ ShelfKit-Firmware/
   5. Powers the flash rail and checks for an OTA image (programs it if valid, with blue/green/red LEDs).
   6. Jumps to the vector with SP = 7.
 
-  It does **not** know about `enter_sleep_cont`. That is the main suspect for "never wakes from Sleep".
+  On a wake from Sleep (`PCON.WAKEUP` set and libmf's resume marker in IRAM) `crtstart.asm` skips all of this and jumps straight back into the app (clocks-power.md, *How Sleep works on these tags now*). Tags need this bootloader, installed by wire, for MCU Sleep.
 - The application resets into the bootloader with `ljmp 0x0000` (OTA). **Turn the hardware SPI off first.**
 
 ## Build, flash, update
@@ -100,7 +100,7 @@ ShelfKit-Firmware/
 - **Test builds**: `python ShelfKit-Firmware/tooling/build-all.py --no-record` (add `--targets axsem`, `--define NAME=VALUE`, `--version x.y.z`). Output goes to `Release/` as `<target>-latest.hex` + `.map`, with code and XRAM sizes in the summary. **Don't restore `version.json` / `build-log.md` from git.** Recorded builds (without `--no-record`) bump the version and log a row; do that only when the user asks for a recorded build.
 - **Serial flash (user rule)**: `python ShelfKit-Firmware/tooling/axsem-flasher.py Release/shelfkit-europa-latest.hex -p COM4` (or the port the user names; COM3/COM4 are the tag and the hub). **App-only `shelfkit-europa-*.hex`, never `shelfkit-europa-full-*.hex`** over the serial port, unless the user explicitly asks. The repo READMEs suggest the full image; the user's rule wins, and it's also the safe choice (the vector redirect above). The full image would try to rewrite the bootloader region, which a running bootloader cannot program safely.
   - The flasher holds PB3 low via DTR at reset (the "SW5" of AND9331). The bootloader then stays in its command loop instead of starting the app. The flasher sends `?` (banner "AX8052 Bootloader V1.1"), `K` erase, the hex lines and `R` run. The READMEs call this the "mask-ROM" bootloader; the banner and the redirect logic say it's the flash-resident one at 0xD800.
-- **OTA**: `tooling/ota-send.py` or the server's Reflash button. The tag receives FW_BEGIN/CHUNK/END into the SPI flash, commits the header and resets. The bootloader verifies the CRC and programs. The OTA window is about 43 KB, and an image must not contain a bootloader.
+- **OTA**: `tooling/ota-send.py` or the server's Reflash button. The tag receives FW_BEGIN/CHUNK/END into the SPI flash, commits the header and resets. The bootloader verifies the CRC and programs. The OTA window is about 43 KB (Europa uses ~27.4 KB, ~15.6 KB free), and an image must not contain a bootloader.
 - Logs: the tag at 115200 on PB4 (`[ t ] message` lines), the bootloader at 38400. With the serial adapter attached, DTR sits on PB3 (BOOT and NFC).
 
 ## Runtime behaviour of the tag (default config)
@@ -110,9 +110,12 @@ ShelfKit-Firmware/
 - Frame: length, 3-byte address (dest lo, dest hi, net), payload `[ver|type][flags][src lo][src hi][seq][data 0..32]`.
   - Types: 1 POLL, 2 POLL_RSP, 3 DATA, 4 ACK.
   - The initiator retries up to 4 times with a 60 ms response window and random backoff.
-- Between polls the radio is in **AX5043 deep sleep** (`SHELF_RADIO_DEEPSLEEP 1`) and the MCU in **Standby** in practice (`SHELF_MCU_SLEEP 1`, but `SHELF_FIX_UART_SLEEP 0` keeps libmf from choosing Sleep). Baseline = build B.
+- Between polls the radio is in **AX5043 deep sleep** (`SHELF_RADIO_DEEPSLEEP 1`) and the MCU in **Sleep** (`SHELF_MCU_SLEEP 1`, `SHELF_FIX_UART_SLEEP 1`): ~2 µA with the rail off. While the receiver is on, the MCU uses Standby.
 - A listen window of 2 s after a poll, closed immediately when there is nothing.
-- NFC tap → PB3 falling edge → wake → poll (`SHELF_NFC_POLL 1`, `SHELF_NFC_RAIL_HOLD 1` keeps PA5 on so the NFC chip is powered, which costs current).
+- Rail policy, set at run time by the server's Power mode switch (`SM_OP_SET_RAIL`, `shelf_rail_off` in `src/rail.h`; the tag restarts to apply it):
+  - `rail=hold` (NFC tap, the compile-time default): PA5 stays on so the NFC chip can drive PB3; NFC tap → PB3 → wake → poll. Sleep ~346 µA at 3.0 V, ~74 days on a CR2450.
+  - `rail=off` (battery saver): rail off, pins parked, NFC wake off. Sleep ~2 µA, years on a CR2450.
+- The battery-life estimate the tag reports uses the Hubble-calibrated `SHELF_PWR_*` constants in `shelf_config.h` (clocks-power.md, *Current budget reference*); the server's `app.py`/`app.js`/`diag.js` use the same numbers. Change them together.
 - Battery reading: 4 ADC channels averaged, sent in POLL as volts×256. The server stores the history in `ShelfKit-Server/data/shelfkit.db`.
 
 ## Known traps (collected)
@@ -120,15 +123,19 @@ ShelfKit-Firmware/
 1. XOSC forced on with no crystal (bootloader and old app) → fast battery drain. The app calls `turn_off_xosc()`.
 2. `U0TXIE` left set by `log_putc` → no Sleep ever (silent fallback to Standby).
 3. Writing `PCON` after a software reset → SWRESET re-fires → boot loop.
-4. Sleep wake restarts through the bootloader → state lost and pins frozen. Unresolved.
-5. After deep sleep the radio lost FREQA → `PLLLOOP = 0x89` fix. Wake retries needed.
+4. Sleep wake restarts through the bootloader → state lost and pins frozen. Fixed by the bootloader's `PCON.WAKEUP` redirect; plain `enter_sleep()` still lands in the bootloader's command loop (~4.5 mA).
+5. After deep sleep the radio lost FREQA → `PLLLOOP = 0x89`, write FREQA/PLLRANGINGA, then `PLLLOOP = 0x09`. Wake retries needed.
 6. `PORTR` left at 0xEB (pull-ups on PR6/PR7) after a libmf deep-sleep wake → call `axradio_setup_pincfg2()`.
 7. Radio IRQ (`IE_4`) and `RADIOMUX` not restored after MCU Sleep → TX stalls.
 8. Standby wake needs `IE_1` (wake timer), not the demo's `IE_3`.
 9. Panel needs PA5 low (rail on) and BUSY is active low. PB5 RX vs panel reset.
 10. NFC FD pin floats or oscillates when its rail is off. The FD source is set in the NFC EEPROM (0x38C fdp_conf, 0x391 WIP_FD), not in a register.
 11. The serial adapter's DTR on PB3 makes NFC/boot tests with the adapter attached misleading.
-12. IRAM full: new state goes in `__xdata`. Watch the stack headroom (~140 B).
+12. IRAM full: new state goes in `__xdata`. Watch the stack headroom (~139 B).
 13. The wake timer prescaler was off by one step on hardware (6 gave ~1024 Hz). Prescaler 7 = 512 Hz is measured.
 14. ADC missing codes: treat the last voltage digit as noise.
 15. Comments around `SHELF_XTAL_OFF` still describe OSCFORCERUN bit 2 as "the 26 MHz crystal". That is wrong: it is the MCU XOSC.
+16. `FRCOSCCONFIG` left pointing at LPXOSC after calibration → the 20 MHz FRC runs all through Sleep (+461 µA, the "~500 µA floor" of 2026-12). `frc_calibrate()` clears it.
+17. PB1 (NFC CS) driven low against its ~84 kΩ pull-up with the rail off → +39.5 µA. Park it as a Hi-Z input.
+18. Clearing `OSCFORCERUN` bit 3 while wtimer0 runs on LPXOSC → the tag never wakes from Sleep; recover by wire.
+19. Bank 1 XRAM (0x1000-0x1FFF, the `scratch` union) is not retained in Sleep (`SHELF_XRAM_KEEP 0x04`). Retained state belongs in Bank 0.

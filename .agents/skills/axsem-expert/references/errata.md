@@ -21,4 +21,12 @@ you depend on the revision, log `SILICONREV` once at boot to confirm.
 | Timer clear-on-read precedence | V1, V1C | a flag set during the read can be lost | re-check status after clearing |
 | **GPADC missing codes at mid-scale** | **V1, V1C, V2** | some ADC codes never appear | **applies here**: the battery voltage's last digit is only a hint; four-channel averaging; for accuracy use a per-board two-point calibration |
 
+## Behaviour measured here (documented, but easy to miss)
+
+| Behaviour | Effect | Handling |
+|---|---|---|
+| The FRC calibrator is opportunistic (AND9349, `FRCOSCCONFIG`): it runs whenever `CALSRC` is set and its reference oscillator runs | with `CALSRC = LPXOSC` and LPXOSC kept for wtimer0, the 20 MHz FRC ran through Sleep: +461 µA | `frc_calibrate()` writes `FRCOSCCONFIG = 0x00` when done (hubs keep tracking); `LPOSCCONFIG = 0x00` on LPXOSC builds (+3.8 µA otherwise) |
+| Clearing `OSCFORCERUN` bit 3 with wtimer0 on LPXOSC | wtimer0 no longer wakes the MCU from Sleep | keep bit 3 set |
+| An enabled `EXTIRQ1` edge detector during Sleep | suspected of holding FRCOSC up | `shelfhw_poll()` disables EXTIRQ1 before Sleep and uses the port-change interrupt (`INTCHGB`) for the NFC wake |
+
 When something smells like silicon, grep the errata text for the peripheral name before inventing a workaround.

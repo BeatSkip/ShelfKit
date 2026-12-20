@@ -11,7 +11,7 @@ Sources: AND9347/D (AX5043 Programming Manual), the AX5043 datasheets, ax5043.h,
   - `0x5000 + reg` gives a non-blocking write.
   - The header names are `AX5043_<REG>` (SFRX) in `ax8052f143.h`, e.g. `AX5043_PWRMODE` at 0x4002.
 - libmf `radio_write8(addr, d)` is a macro on the F143: `*(volatile __xdata uint8_t *)((addr & 0xFFF) | 0x4000) = d`. The `AX5043_REG_*` constants in `ax5043.h` use a `0xF` prefix for long-address registers (e.g. `AX5043_REG_IFFREQ1 = 0xF100`). The mask drops it, so `0xF100` lands at X 0x4100.
-- Multi-byte registers are **big-endian** in the radio's address order (e.g. FREQA3 at the lowest address). Use `radio_write16/24/32`, or write each byte, in the order the generated `config.c` does.
+- Multi-byte registers are **big-endian** in the radio's address order (e.g. FREQA3 at the lowest address). Use `radio_write16/24/32`, or write each byte, in the order `phy_init_tbl[]` in `ax5043_phy.c` does.
 - The interface only works while `RADIOMUX` / `RADIOACC` are set up (`ax5043_comminit()`, or `axradio_commsleepexit()` after an MCU Sleep). After an MCU Sleep they are reset, and register accesses silently fail.
 - The radio IRQ reaches the MCU as `INT_RADIO` (4), enable `IE_4`. The engine's `axradio_isr` owns it. Radio-side interrupt sources are enabled in `IRQMASK1:0` and read in `IRQREQUEST1:0`.
 

@@ -1,7 +1,7 @@
 # Clocks, oscillators, power modes, wake-up timers, watchdog
 
 Sources: AND9349/D "Power Modes", "Clock", "Wakeup Timer", the F143 datasheet, LibMF manual §3.3 and §3.10,
-`Documentation/power-findings-2026-11-13.md`, `power-audit.md`, `deepsleep-debugging-fix.md`.
+`Documentation/power-study-hubble-2026-12-15.md` (the measured numbers), `power-findings-2026-11-13.md`, `power-audit.md`, `deepsleep-debugging-fix.md`.
 The MCU and the radio have **separate** power states. This file covers the MCU. The radio is in radio-ax5043.md.
 
 ## Oscillators
@@ -9,30 +9,31 @@ The MCU and the radio have **separate** power states. This file covers the MCU. 
 | Oscillator | Freq | Pins | Use here |
 |---|---|---|---|
 | **FRCOSC** | 20 MHz RC (calibratable) | - | System clock (`CLKCON = 0`), UART baud, wtimer1 |
-| **LPOSC** | 640 Hz or 10.24 kHz RC | - | Fallback wake-timer source (`SHELF_WAKE_LPXOSC` undefined), about 10 % slow uncalibrated |
-| **LPXOSC** | 32.768 kHz crystal | **PA3/PA4** | Wake-up timer 0 (512 Hz with prescaler 7). FRCOSC calibration reference |
+| **LPOSC** | 640 Hz or 10.24 kHz RC | - | Fallback wake-timer source (`SHELF_WAKE_LPXOSC=0`; Galileo), about 10 % slow uncalibrated. In Sleep it measured ~5 µA *more* than LPXOSC |
+| **LPXOSC** | 32.768 kHz crystal | **PA3/PA4** | Wake-up timer 0 on Europa (`SHELF_WAKE_LPXOSC=1`, 512 Hz with prescaler 7), runs through Sleep. FRCOSC calibration reference |
 | **XOSC** | external crystal (MCU's own) | **PA0/PA1** | **Never.** No crystal on this board: PA0 = panel D/C, PA1 = panel CS |
 | **RSYSCLK** | from the AX5043 (its 26 MHz crystal, divided) | internal | Optional precise clock. Costs radio current, so leave it off |
 
 - `CLKCON` (SFR 0xC6): CLKSRC bits 2:0 (000 FRCOSC, 001 LPOSC, 010 XOSC, 011 LPXOSC, 100 RSYSCLK), CLKPRE bits 5:3 (prescaler; the reset value is ÷2), CLKMON bits 7:6. `CLKSTAT` shows the actual source. A clock monitor can fall back to FRCOSC if the selected source stops.
 - `OSCFORCERUN`: bit 0 FRC, bit 1 LPOSC, **bit 2 XOSC**, bit 3 LPXOSC. These force-run an oscillator even when nobody requests it. The manual says never enable a crystal oscillator without a crystal. Once XOSC is running it keeps going until a reset or falling edges on its pins. libmf `turn_off_xosc()` / `turn_off_lpxosc()` clear the force bit and toggle the pins to stop it.
+  - **Keep bit 3 (LPXOSC) set while wtimer0 runs on LPXOSC.** Clearing it (tested on `5F6C`, Sweep #3) stopped wtimer0 waking the MCU from `enter_sleep_cont()`: the tag stayed asleep for good and needed a wired flash. `shelfhw_init()` and `shelfhw_resume_clocks()` set it.
 - `MISCCTRL` bit 0 LPXOSCDIS and bit 1 XOSCDIS permanently disable an oscillator (V1C and later). XOSCDIS is a candidate hardening for this board. Not applied yet: ask before changing.
-- `LPXOSCGM` sets the LPXOSC transconductance (0x90 here).
-- **FRCOSC calibration against LPXOSC** (the bootloader's sequence, repeated in `shelfhw_init`):
+- `LPXOSCGM` sets the LPXOSC transconductance (0x90 here). 0x08 (boost off) saved only ~1 µA in Sleep: not worth the start-up margin.
+- **FRCOSC calibration against LPXOSC** (the bootloader's sequence; in the app it is `frc_calibrate()` in `shelfhw.c`, run by `shelfhw_init()` and after every Sleep wake by `shelfhw_resume_clocks()`):
   - Set `FRCOSCREF = 19531` (the target ratio for 20 MHz against the 32.768 kHz crystal at this divider setting; the formula is under `Register: FRCOSCREF` in AND9349), `FRCOSCKFILT = 2800`, `FRCOSCCONFIG = (6<<3) | CLKSRC_LPXOSC`.
   - Start `OSCCALIB = 0x01` and enable the clock-management interrupt `IE_5`.
   - Loop 128 times: `while (!(OSCCALIB & 0x40)) enter_standby(); (void)FRCOSCFREQ1;`.
   - Then `IE_5 = 0`, `OSCCALIB = 0`, and **`FRCOSCCONFIG = 0x00`** (tags only; hub keeps tracking). **Never leave `FRCOSCCONFIG.CALSRC = CLKSRC_LPXOSC` when entering Sleep**: AND9349/D's opportunistic calibrator runs whenever its reference oscillator (`LPXOSC`) is running, which keeps the 20 MHz `FRCOSC` alive throughout Sleep (`+461 µA`!). Also set `LPOSCCONFIG = 0x00` when `SHELF_WAKE_LPXOSC = 1` (`−3.8 µA`).
 
-  This is needed for exact 38400/115200 baud. **Sleep resets the calibration**, and nothing restores it on wake.
+  This is needed for exact 38400/115200 baud. **Sleep resets the calibration**; `shelfhw_resume_clocks()` reruns it (8 updates from the saved `FRCOSCFREQ` with `SHELF_FRC_FAST_RESUME`, else 128).
 - Errata (V1 only, so not this silicon, but the libmf helpers handle it): switching clock sources could enable XOSC/LPXOSC by accident. `wtimer*_setclksrc` "take care not to accidentally enable a crystal oscillator". Use them rather than writing `WTCFGx` directly.
 
 ## MCU power modes (`PCON` bits 1:0)
 
 | Mode | PCON.PWRMODE | Current (datasheet) | Kept | Wake sources | Restarts at |
 |---|---|---|---|---|---|
-| Running | 00 | ~150 µA/MHz | all | - | - |
-| **Standby** | 01 | **~85 µA** + running peripherals | everything: RAM, all registers | **any enabled interrupt** | continues after the instruction |
+| Running | 00 | ~150 µA/MHz (Europa board measured 4.3 mA on the 20 MHz FRC) | all | - | - |
+| **Standby** | 01 | **~85 µA** + running peripherals (Europa board ~300 µA, FRC and timers running) | everything: RAM, all registers | **any enabled interrupt** | continues after the instruction |
 | **Sleep** | 10 | 0.5-1.5 µA (0.9 µA with 256 B RAM, 1.5 µA with 4 KB XRAM, 2.2 µA with 8 KB) | IRAM, chosen XRAM halves (`PCON` XRAMKEEP 3:2), SCRATCH0-3, wake timer, GPIO logic | wake-up timer, **port change** interrupt | **0x0000** (reset vector) |
 | Deep Sleep | 11 | ~50-100 nA | SCRATCH0-3 only. Pins frozen (`GPIOENABLE=0`) | **only the dedicated pin PB3 going low** (and reset) | 0x0000 |
 
@@ -42,7 +43,7 @@ Facts that matter:
 - **Sleep and Deep Sleep restart at 0x0000.** Peripheral registers are reset "similar to power-on reset". `PCON.WAKEUP` (bit 6) tells a wake from a reset. Peripherals that are reset include the UART, timers, SPI, ADC, radio interface (`RADIOMUX`), FRC calibration, IE/EIE/E2IE, `EXTIRQ`, and `GPIOENABLE` (0 after deep sleep, and `enter_sleep_cont` also clears it).
 - A connected **debugger keeps the MCU domain powered**, so Sleep and Deep Sleep behave differently (and draw more current) with DebugLink attached. Use libmf `enter_sleep()` / `enter_deepsleep()`.
 - `PCON` bits 7:4 are status flags (BROWNOUT, WAKEUP, WDTRESET, SWRESET). **SWRESET is RW: writing 1 resets the chip, and it reads 1 after a software reset.** Any read-modify-write of PCON after a software reset therefore resets again: a boot loop. That happened on this project. Write PCON only as `PCON = SHELF_XRAM_KEEP;` (bits 3:2 only: `0x04` = Bank 0 `0x0000..0x0FFF`, `0x0C` = both banks) and only once at init. Europa places all retained XRAM in Bank 0 (`<1 KB`) and transient buffers in Bank 1 (`scratch` `__at(0x1000)`), setting `SHELF_XRAM_KEEP = 0x04` (`−0.7 µA` in Sleep). The rest of the time use libmf entry functions.
-- **2026-12-20 Hubble Sleep fix (`5F6C`):** Clearing `FRCOSCCONFIG = 0x00` after `frc_calibrate()` (and `LPOSCCONFIG = 0x00` when `SHELF_WAKE_LPXOSC=1`) dropped scheduled Sleep from `485.7 µA` true to **`20.5 µA` true** (`−465 µA`, matching `enter_deepsleep()` while keeping 32.768 kHz `wtimer0` intact — see `Documentation/power-study-hubble-2026-12-15.md` §5).
+- **2026-12-20 Hubble Sleep fix (`5F6C`):** Clearing `FRCOSCCONFIG = 0x00` after `frc_calibrate()` (and `LPOSCCONFIG = 0x00` when `SHELF_WAKE_LPXOSC=1`) dropped scheduled Sleep from `485.7 µA` to `20.5 µA` behind a bench regulator, and to **~2 µA** on a direct supply (see *Measuring Sleep current* below and `Documentation/power-study-hubble-2026-12-15.md` §5-§6).
 - **Brown-out**: the power-management interrupt (`INT_POWERMGMT`, `IE_6`) fires with `PCON.7` set. The project's handler freezes the GPIOs, disables interrupts and parks in standby forever. Brown-out is about 1.3 V. The supply range is 1.8-3.6 V.
 
 ### libmf entry points (AX8052, SDCC)
@@ -56,45 +57,34 @@ Facts that matter:
 | `wtimer_idle(flags)` | Scheduler-aware idle: standby or sleep depending on flags and pending timers. Returns `WTIDLE_WORK` (events pending), `WTIDLE_SLEEP` (came back from sleep_cont: **re-initialise peripherals now**), or 0 |
 | `wtimer_cansleep()` | 0 if wtimer1 has events, or a UART / DebugLink still has TX queued (vetoes linked into section `WTCANSLP*`) |
 
-### The open Sleep problem on these tags (as of 2026-11-13)
+### How Sleep works on these tags now
 
-- **Fault 1 (found)**: `log_putc()` set `U0CTRL` bit 3 (U0TXIE) after every character. Nothing cleared it, so libmf's UART veto made `wtimer_cansleep()` false forever and the MCU only ever reached Standby. Switch: `SHELF_FIX_UART_SLEEP` (default **0** = old behaviour).
-- **Fault 2 (fixed)**: `OSCFORCERUN |= 0x04` forced XOSC on with no crystal. The bootloader still does this on every reset, so the app calls `turn_off_xosc()` (`SHELF_FIX_XOSC=1`). In the comparison test this alone stopped the fast voltage drop.
-- **Root cause found (2026-11-14), fix written, not yet installed or tested on hardware:** the bootloader at 0x0000 ran a full boot on every Sleep wake. Damage:
-  - it clobbered the app's IRAM 0x08-0x7F
-  - it never set `GPIOENABLE`
-  - it forced XOSC on
-  - `run_application()` reset `CLKCON`/`WTCFGB`/`IE`
-  - an NFC tap sent it into the command loop
+Sleep and Deep Sleep restart at 0x0000, which is the bootloader. `platform/ax8052/bootloader/src/crtstart.asm` jumps straight back through `jmp_vector` when `PCON.WAKEUP` is set **and** libmf's resume marker is present (IRAM 0xFF=0xBE, 0xFE=0x37); libmf's startup then resumes after `enter_sleep_cont()`. `ota_rx.c` `ota_cpu_reset()` clears the marker before SWRESET, so a stale WAKEUP flag never skips an OTA update. `__sdcc_gsinit_startup` must stay at 0xD838. This bootloader can only be installed by wire (AXSDB, full image).
 
-  `platform/ax8052/bootloader/src/crtstart.asm` now jumps straight to the app when `PCON.WAKEUP` is set and libmf's marker (IRAM 0xFF=0xBE, 0xFE=0x37) is present. `ota_rx.c` `ota_cpu_reset()` clears the marker before SWRESET. `__sdcc_gsinit_startup` must stay at 0xD838. The new bootloader can't be installed over OTA or the serial bootloader. The history below is kept for context.
-- **With real Sleep enabled the tag never comes back** (builds C/D). Most likely cause, unproven: wake restarts at 0x0000 = **the bootloader**, which knows nothing about `enter_sleep_cont`. It resets SP, rewrites the ports, recalibrates, powers the flash rail and leaves `GPIOENABLE=0`. Other suspects:
-  - the resume marker at IRAM 0xFD-0xFF colliding with a full stack
-  - `wtimer_init()` keeping the queue on a wake
-  - `WTCFGB` being switched off
-  - lost FRC calibration
-- Options, none tried:
-  1. Plain `enter_sleep()`, treating every wake as a restart, with state in SCRATCH0-3 or retained XRAM.
-  2. A new bootloader that checks `PCON.WAKEUP` first and jumps straight to the app. This needs every tag reflashed by wire.
-  3. Stay in Standby.
-- **Baseline: build B** (XOSC fix on, Sleep fix off), so the MCU uses Standby between polls and the radio is in deep sleep. Keep it unless the user says otherwise.
+- `SHELF_MCU_SLEEP 1`: `shelfhw_poll()` asks `wtimer_idle(WTFLAG_CANSLEEPCONT | WTFLAG_CANSLEEP | WTFLAG_CANSTANDBY)` only while the radio is in deep sleep. With the receiver on it uses Standby: Sleep never wakes on the radio interrupt and drops `RADIOMUX`, so the tag went deaf mid-transfer (1.1.0-44).
+- `SHELF_FIX_UART_SLEEP` (default 1) keeps `log_putc` from leaving `U0TXIE` set, which vetoed Sleep forever. `--define SHELF_FIX_UART_SLEEP=0` gives the old Standby baseline (build B) for comparisons.
+- Plain `enter_sleep()` / `enter_deepsleep()` have no resume marker, so the bootloader does a full boot: `GPIOENABLE` stays 0, and with PB3 frozen low it sits in its command loop at ~4.5 mA (seen in Sweep #4). Use them only in a deliberate one-shot test build.
+- History (2026-11-13/14): `U0TXIE` veto, XOSC forced on by the bootloader, and the bootloader's full boot on every wake (clobbered IRAM 0x08-0x7F, never set `GPIOENABLE`, reset `CLKCON`/`WTCFGB`/`IE`). All three are fixed as described above.
 
-### After a Sleep wake (what `shelfhw_poll` restores)
+### Before and after a Sleep (what `shelfhw_poll` does)
 
 ```c
-woke = wtimer_idle(WTFLAG_CANSLEEPCONT | WTFLAG_CANSLEEP | WTFLAG_CANSTANDBY);
+/* before: NFC watch through the port-change interrupt, which Sleep can wake on */
+(void)PINCHGB; INTCHGB |= 0x08; IE_3 = 1;
+if (radio_deep) { IE &= ~0x04; EXTIRQ &= ~0x30; }  /* EXTIRQ1 off: its edge detector must not hold FRCOSC up */
+woke = wtimer_idle(radio_deep ? (WTFLAG_CANSLEEPCONT | WTFLAG_CANSLEEP | WTFLAG_CANSTANDBY)
+                              : WTFLAG_CANSTANDBY);
 if (woke == WTIDLE_SLEEP) {
     GPIOENABLE = 1;              /* pins were frozen */
+    shelfhw_resume_clocks();     /* flash calibration, CLKCON = 0, FRC calibration (clears FRCOSCCONFIG),
+                                    OSCFORCERUN bit 3, wtimer1 source, LPOSCCONFIG, wtimer_init() */
     IE = 0x40;                   /* IE_6 power management; EA set later */
     log_uart_start();            /* UART was reset */
-    if (!radio_deep) {
-        axradio_commsleepexit(); /* RADIOMUX etc. */
-        axradio_setup_pincfg2(); /* PORTR without PR6/PR7 pull-ups */
-        enable_radio_interrupt_in_mcu_pin();
-    }
 }
-/* NFC: re-arm EXTIRQ / INTCHGB, they were reset too */
+/* NFC: PINCHGB bit 3 = a reader moved PB3; shelfhw_nfc_arm() re-arms EXTIRQ1 */
 ```
+
+The radio interface (`DIRR`/`PORTR`/`RADIOMUX`/`RADIOACC`) is rebuilt from scratch by `shelfhw_radio_wake()` → `radio_wakeup_deepsleep()` before the next poll, so nothing radio-side is restored here. Europa's `extflash_power_down()` also turns the SPI master off (`SPMODE = 0`, `SPCLKSRC = 0x07`) after sending the flash to deep power-down.
 
 ## Wake-up timer (WTIMER)
 
@@ -144,4 +134,19 @@ Things outside the MCU dominate idle when enabled:
 - PA5 rail held on (`rail=hold`: `+343 µA` @ `3.0 V`, drops CR2450 life from multi-year to ~74 d)
 - `PB1` (`CS_NFC`) driven low instead of Hi-Z in `rail=off` (`+39.5 µA`, fixed in `pwr.c`)
 - `FRCOSCCONFIG` left at `CLKSRC_LPXOSC` during Sleep (`+461 µA`, fixed in `shelfhw.c`)
+- `LPOSCCONFIG = 0x09` left on an LPXOSC build (`+3.8 µA`), Bank 1 XRAM retained (`+0.7 µA`)
 - LED pulses or forced oscillators (`XOSC` / `LPOSC`)
+
+Charge per event: one idle poll ~705 µAs (36 ms: wake + `frc_calibrate(8)` + ADC, radio wake and settle, 15 dBm TX, FULLRX for the response, radio deep sleep); a config command keeps FULLRX open for its 2 s listen window (~24 mAs); a full ECO picture push ~195 mAs (13 frames in 4.4 s, then 21.6 s of panel refresh). At 300 s polls with NFC off the tag averages ~5.4 µA (CR2450 shelf-life limited); with `rail=hold` ~348 µA (~74 days).
+
+## Measuring Sleep current (Hubble lessons, 2026-12)
+
+Hubble (`telescopes/hubble`, CH552T + INA219, 10 Ω shunt, 1 µA/LSB) in series with the cell terminals, no serial adapter or debugger attached (the debugger keeps the MCU domain powered; DTR sits on PB3). One OTA plus a ~60 s capture per test is enough.
+
+- **Offset**: the INA219's `VIN-` input bias reads ~13.5-16 µA with the tag disconnected. Subtract it or `TARE`; a raw ~15.5 µA reading on a healthy Europa means ~2 µA true.
+- **Averaging wraps**: when shunt samples cross 0 mV (a switching regulator's ripple near zero load), the INA219 hardware averager (`N 9..N 15`) wraps by −65536/N and reports large negative currents. Near zero use unaveraged `N 3` (12-bit) or `N 0` (9-bit) and average on the host.
+- **Supply**: measure on a direct supply (~3.3 V) or the cell. A PFM bench regulator adds its own quiescent current and ~49 Hz bursts, and roughly doubled the `rail=hold` reading (~700 µA instead of ~383 µA). Scale results to 3.0 V for the CR2450 model.
+- **Is it a resistor?** Change the supply voltage: a pull-up's current scales with V (PB1's 84 kΩ: −8.4 % for −7.6 % V); an oscillator or other internal active block barely moves (the 461 µA FRC: −0.66 %).
+- **Is it inside the MCU?** Swap `enter_sleep()` for `enter_deepsleep()` in a one-shot build: they differ only in `PCON` bit 0 and freeze the pins the same way, so a big drop means a clock or block in the Sleep domain, not a pin. `vbus` on the tag side of the shunt rises by ΔI × 10 Ω, a free cross-check.
+- **Already ruled out on `5F6C`** (each <2 µA): every GPIO as Hi-Z, driven low or all outputs, `ANALOGA = 0xFF`, `PINFUNCSYSCLK`, PA5 analog, XOSC/LPXOSC stopped, SPI flash deep power-down (already effective), peripherals/`PALT*`/`PINSEL`/`INTCHG*` zeroed, `LPXOSCGM`, `XRAMKEEP`. `DIRR = 0x01; PORTR = 0x01` was +31 µA worse than libmf's `ax5043_enter_deepsleep()` pin state.
+

@@ -33,10 +33,10 @@ Sources: AND9349/D (AX8052 Programming Manual), AX8052F143 datasheet, SDK header
 
 `ShelfKit-Firmware/boards/axsem-8051.json`: `--model-small`, `--iram-size 256`, `--xram-size 8192`, `--code-size 59389`.
 
-- **IRAM**: full. SDCC places `__data` variables, overlay segments and bit variables there, and the **stack grows up from the end of them to 0xFF**. The tag has about 137-154 B of stack left. Every nested call costs 2 B, and every ISR costs its pushes (up to ~13 B for a bank-0 ISR that calls a function). Running out corrupts silently.
+- **IRAM**: full. SDCC places `__data` variables, overlay segments and bit variables there, and the **stack grows up from the end of them to 0xFF**. The tag has about 139 B of stack left. Every nested call costs 2 B, and every ISR costs its pushes (up to ~13 B for a bank-0 ISR that calls a function). Running out corrupts silently.
 - libmf's `enter_sleep_cont()` stores its resume marker and SP at the top of IRAM (0xFD-0xFF). With a full IRAM the stack can collide with it.
-- **XRAM**: about 7 KB used on the tag. A full BWR frame (2 × 5,624 B) does not fit, so the panel image is streamed.
-- **CODE**: the application must stay below **0xD800** (bootloader) minus the jump vector at 0xD7FE. The OTA window is about 43 KB. Current tag image is about 41 KB. `build-all.py` prints sizes.
+- **XRAM**: two 4 KB banks, retained in Sleep per `PCON` XRAMKEEP (bits 3:2: 0x04 = Bank 0 only, 0x0C = both). Europa sets `SHELF_XRAM_KEEP 0x04` (−0.7 µA): its retained state (~963 B) is in Bank 0, and transient buffers (ECO decode, multicast/dump frames, NFC buffers, ~3.5 KB) share the `scratch` union `__at(0x1000)` in Bank 1 (`src/scratch.h`), which is garbage after every Sleep. A full BWR frame (2 × 5,624 B) does not fit, so the panel image is streamed.
+- **CODE**: the application must stay below **0xD800** (bootloader) minus the jump vector at 0xD7FE. The OTA window is about 43 KB. Europa is about 27.4 KB (Galileo 20.4 KB) since the 2026-12-20 cleanup: native `ax5043_phy.c` instead of easyax5043/config.c, `fw_rx` split into `ota_rx`/`cmd_rx`, muted logs compiled out (`SHELF_LOG_MUTE`). `build-all.py` prints sizes.
 - To see the allocation: the `build/*.mem` file shows the IRAM map and stack start; `.map` shows the segments; `.rst`/`.lst` show the generated assembly.
 
 ## Startup sequence
