@@ -110,14 +110,8 @@
                             c = SPI_DATA;           \
                          } while(0);
 
-/* Function definitions */
-void periph_init(void);
-
+/* SPI transfer lives in spi.c */
 uint8_t spi_transfer(uint8_t c);
-
-void spi_writepacket(uint8_t* data, uint16_t length);
-void spi_readpacket(uint8_t* data, uint16_t length);
-void delay_ms(uint32_t ticks);
 
 
 

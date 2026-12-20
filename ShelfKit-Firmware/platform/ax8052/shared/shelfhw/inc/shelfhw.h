@@ -19,6 +19,19 @@
 
 #include <ax8052f143.h>
 #include <libmftypes.h>
+#include "shelf_config.h"
+
+/* Defaults for logging switches (targets override in shelf_config.h or -D). */
+#ifndef SHELF_LOG_UART
+#define SHELF_LOG_UART 1
+#endif
+#ifndef SHELF_LOG_MUTE
+#define SHELF_LOG_MUTE 0
+#endif
+/* When the log is permanently muted at compile time (SHELF_LOG_MUTE == 1) or
+ * disabled (SHELF_LOG_UART == 0), compile out all log_* calls and string literals
+ * to reclaim ~4.8 KB of ROM. Build with --define SHELF_LOG_MUTE=0 for serial logs. */
+#define SHELF_LOG_COMPILED (SHELF_LOG_UART && (SHELF_LOG_MUTE != 1))
 
 /* wtimer0 runs from the LPOSC at 640 Hz; this is the engine's time base and
  * the one shelflink uses for its timeouts. */
@@ -107,9 +120,9 @@ uint8_t shelfhw_radio_wake(void);   /* AXRADIO_ERR_NOERROR (0) when the receiver
 void host_uart_baud(uint32_t baud);
 extern volatile uint16_t __xdata host_rx_over;
 extern volatile uint16_t __xdata host_rx_ferr;
-#endif
 void host_rx_init(void);
 int16_t host_rx_getc(void);     /* byte 0..255, or -1 if none waiting */
+#endif
 
 /* Drive an LED level directly. Only for exceptional use - every indication must
  * go through shelfhw_led_pulse(), because a level that is not cleared within a
@@ -135,6 +148,7 @@ uint16_t shelfhw_random(void);
 uint16_t shelfhw_measure_vdd(void) __reentrant;
 
 /* UART0 TX debug log. */
+#if SHELF_LOG_COMPILED
 void log_putc(uint8_t c);
 void shelfhw_log_boot_done(void);   /* boot is over: only matters for SHELF_LOG_MUTE 2/3 (a test) */
 void log_puts(const char *s);
@@ -144,5 +158,16 @@ void log_dec(uint16_t v);
 void log_dec32(uint32_t v);
 void log_sdec(int16_t v);
 void log_nl(void);
+#else
+#define log_putc(c)             ((void)0)
+#define shelfhw_log_boot_done() ((void)0)
+#define log_puts(s)             ((void)0)
+#define log_hex8(v)             ((void)0)
+#define log_hex16(v)            ((void)0)
+#define log_dec(v)              ((void)0)
+#define log_dec32(v)            ((void)0)
+#define log_sdec(v)             ((void)0)
+#define log_nl()                ((void)0)
+#endif
 
 #endif /* SHELFHW_H */

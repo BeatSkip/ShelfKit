@@ -182,6 +182,8 @@ def _active_tags_summary(state: dict, active_within_s: float | None = None) -> l
             "avg_ua": fw.get("avg_ua"),
             "life_days": fw.get("life_days"),
             "uptime_s": fw.get("uptime_s"),
+            "est_ua": (info.get("power_est") or {}).get("avg_ua"),
+            "est_life_days": (info.get("power_est") or {}).get("life_days"),
         })
     rows.sort(key=lambda r: (r["seen_age_s"] is None, r["seen_age_s"] or 1e12))
     return rows

@@ -6,7 +6,7 @@
 | **Board ID** | `0x11` |
 | **Kind** | tag |
 | **Model** | Vusion 2.6" BWR shelf label, UU340 variant |
-| **MCU** | Axsem/onsemi AX8052F143: 8051 core + AX5043 sub-GHz radio, 26 MHz; 256 B IRAM, 8 KB XRAM (~7 KB used), 59,389 B code (~41 KB used), ~150 B stack left |
+| **MCU** | Axsem/onsemi AX8052F143: 8051 core + AX5043 sub-GHz radio, 26 MHz; 256 B IRAM, 8 KB XRAM (~963 B retained in Bank 0 + Bank 1 transient scratch), 59,389 B code (~27.4 KB used, ~15.6 KB free in OTA window), ~139 B stack left |
 | **Radio** | AX5043, 868/869 MHz FSK, 100 kchip/s, 25 kHz deviation; radio profiles 0-6 ([radio-profiles.md](../radio-profiles.md)) |
 | **Panel** | Good Display GDEW026Z39: 296×152, black/white/red, IL0373, SPI, OTP waveform; driven rotated (152 × 296) as two 5,624-byte planes |
 | **Power** | 1× CR2450 |
@@ -14,7 +14,7 @@
 | **Release file** | `shelfkit-europa-full-latest.hex` (bootloader + application, first flash); `shelfkit-europa-latest.hex` (application only: serial bootloader or OTA) |
 | **Flash with** | A blank board: the AXSDB debugger with the full image. After that: `axsem-flasher.py` over the serial bootloader (38400 8N1, BOOT pin on the adapter's DTR), or OTA from the server. Never send the full image through the serial bootloader. |
 | **Talks to** | Galileo; Voyager's CC1101 port listens on profiles 3/4 |
-| **Status** | **In service** (2026-12-14: 1.1.0-67/68, ~13–14 µA average, 300 s polls) |
+| **Status** | **In service** (2026-12-20: ~2–3 µA Sleep / ~5.4 µA avg at 300 s polls in `rail=off`, ~348 µA in `rail=hold` NFC tap mode; see [power-study-hubble-2026-12-15.md](../power-study-hubble-2026-12-15.md)) |
 | **Units** | Europa-3DEA, Europa-E1D6, Europa-5F6C, Europa-55FD |
 | **Skill / deep docs** | `axsem-expert` skill; [signal-list.md](../signal-list.md) (pin map), [wireless-link.md](../wireless-link.md), [ota-update.md](../ota-update.md), [tag-identity.md](../tag-identity.md), [power-deepdive.md](../power-deepdive.md), [nfc-field-detect.md](../nfc-field-detect.md) |
 

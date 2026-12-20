@@ -37,9 +37,9 @@
 #define SHELFID_SECTOR      4096UL
 
 /** Fill a record for @p node_id. */
-void shelfid_build(uint8_t *buf, uint16_t node_id, uint8_t flags) __reentrant;
+void shelfid_build(uint8_t __xdata *buf, uint16_t node_id, uint8_t flags) __reentrant;
 
 /** Check magic, version and CRC; fills node_id/flags. 1 = usable record. */
-uint8_t shelfid_parse(const uint8_t *buf, uint16_t *node_id, uint8_t *flags) __reentrant;
+uint8_t shelfid_parse(const uint8_t __xdata *buf, uint16_t __xdata *node_id, uint8_t __xdata *flags) __reentrant;
 
 #endif /* SHELFID_H */

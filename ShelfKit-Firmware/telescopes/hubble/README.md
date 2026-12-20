@@ -127,6 +127,8 @@ scripts can skip them cleanly while parsing CSV data.
 - `pins` — digital marker bitmask (`0..3`: bit 0 = `P1.4`, bit 1 = `P1.5`)
 - `ovf` — `1` if hardware OVF or shunt ADC reached PGA full scale (raise `G` or lower `R_shunt`)
 
+> **INA219 hardware-averaging quirk (`N 9..N 15`):** When measuring a switching/bursty load whose shunt voltage crosses `0 mV` (alternating slightly negative and positive samples within one averaging window), the INA219's hardware averager wraps by `−65536 / N` (`−512·k` at `N 15`, `−32,768` at `N 9`) and reports bogus large negative currents. For near-zero or zero-crossing waveforms (e.g. a PFM regulator at `<50 µA`), use unaveraged `N 3` (12-bit, `532 µs`) or `N 0` (9-bit, `84 µs`) and average on the host.
+
 ### Example Axsem session (4.7 Ω shunt)
 
 ```text

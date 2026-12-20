@@ -10,7 +10,9 @@
     "../sdk/libmf/include",
     "../shared/shelfota/inc"
   ],
-  "defines": [],
+  "defines": [
+    "SHELF_BOOTLOADER=1"
+  ],
   "libraries": [
     "../lib"
   ],

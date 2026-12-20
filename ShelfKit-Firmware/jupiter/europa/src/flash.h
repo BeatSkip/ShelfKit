@@ -23,18 +23,17 @@
 void extflash_release_powerdown(void);
 
 /* Power the flash's switched rail on/off (see SHELF_FLASH_POWER_ON). Call
- * around a whole flash sequence, not per read/write. */
+ * around a whole flash sequence, not per read/write. extflash_open() powers
+ * the rail, initializes SPI and releases deep power-down in one call. */
 void extflash_power_up(void);
+void extflash_open(void);
 void extflash_power_down(void);
 
-/* 1 when the chip answers a JEDEC-ID read (not powered off / not on the bus). */
-uint8_t extflash_probe(void);
-
 /* Read the 3-byte JEDEC ID (manufacturer, memory type, capacity). */
-void extflash_read_jedec_id(uint8_t id[3]);
+void extflash_read_jedec_id(uint8_t __xdata id[3]);
 
 /* Read len bytes from addr into buf using command 0x03. */
-void extflash_read(uint32_t addr, uint8_t *buf, uint16_t len);
+void extflash_read(uint32_t addr, uint8_t __xdata *buf, uint16_t len) __reentrant;
 
 /* Block until the chip's write/erase in progress bit clears. Returns 1 when it
  * did, 0 on timeout: a chip that never answers must not hang the tag.
@@ -47,7 +46,7 @@ uint8_t extflash_wait_ready(uint16_t polls) __reentrant;
 /* Program len bytes at addr (0x02 page program). Splits at the chip's 256-byte
  * page boundaries by itself, so callers only have to erase first.
  * Returns 1 on success, 0 if the chip stayed busy. */
-uint8_t extflash_write(uint32_t addr, const uint8_t *buf, uint16_t len) __reentrant;
+uint8_t extflash_write(uint32_t addr, const uint8_t __xdata *buf, uint16_t len) __reentrant;
 
 /* Erase the 4 KiB sectors covering [addr, addr+len). addr must be aligned.
  * Returns 1 on success, 0 if the chip stayed busy. */

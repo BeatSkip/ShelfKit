@@ -14,6 +14,7 @@
  */
 
 #include <libmf.h>
+#include <libmfwtimer.h>
 #include "flash.h"
 #include "shelf_config.h"
 #include "shelf_id.h"
@@ -94,14 +95,12 @@ uint16_t shelf_id_boot(void) __reentrant
 {
     uint8_t flash_alive;
 
-    extflash_power_up();
-    spi_init();
-    extflash_release_powerdown();
+    extflash_open();
     delay(2000);                    /* tPUW / tRES1: the first read after power-up
                                      * or release-from-power-down can come back bad */
 
     {
-        uint8_t jid[3];
+        static uint8_t __xdata jid[3];
         extflash_read_jedec_id(jid);
         flash_alive = (jid[0] != 0xFF || jid[1] != 0xFF || jid[2] != 0xFF) &&
                       (jid[0] != 0x00 || jid[1] != 0x00 || jid[2] != 0x00);
@@ -163,9 +162,7 @@ uint16_t shelf_id_boot(void) __reentrant
 
 uint8_t shelf_id_factory_reset(void) __reentrant
 {
-    extflash_power_up();
-    spi_init();
-    extflash_release_powerdown();
+    extflash_open();
     wipe_owned_sectors();
     extflash_power_down();
     return 1;
@@ -199,9 +196,7 @@ static uint8_t cfg_parse(void) __reentrant
 
 void shelf_cfg_boot(void) __reentrant
 {
-    extflash_power_up();
-    spi_init();
-    extflash_release_powerdown();
+    extflash_open();
     delay(2000);
     extflash_read(OTA_RESERVED_ADDR, rec, CFG_BYTES);
     if (cfg_parse()) {
@@ -232,9 +227,7 @@ static uint8_t cfg_store(void)
 {
     uint8_t ok;
 
-    extflash_power_up();
-    spi_init();
-    extflash_release_powerdown();
+    extflash_open();
     rec[0] = 'S';
     rec[1] = 'K';
     rec[2] = 'C';
@@ -309,9 +302,7 @@ uint8_t shelf_id_assign(uint16_t node_id) __reentrant
     if (node_id < 2 || node_id == SL_NODE_HUB || node_id >= SM_MC_ADDR(0))
         return 0;
 
-    extflash_power_up();
-    spi_init();
-    extflash_release_powerdown();
+    extflash_open();
 
     if (!store(node_id, SHELFID_FLAG_ASSIGNED)) {
         log_puts("id set FAILED, flash busy\r\n");

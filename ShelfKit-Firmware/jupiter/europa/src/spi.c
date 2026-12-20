@@ -60,7 +60,7 @@ uint8_t spi_transfer(uint8_t byte)
     return SPSHREG;
 }
 
-void spi_write(const uint8_t *buf, uint16_t len)
+void spi_write(const uint8_t __xdata *buf, uint16_t len)
 {
     while (len--) {
         SPSHREG = *buf++;
@@ -70,7 +70,7 @@ void spi_write(const uint8_t *buf, uint16_t len)
     }
 }
 
-void spi_read(uint8_t *buf, uint16_t len)
+void spi_read(uint8_t __xdata *buf, uint16_t len)
 {
     while (len--) {
         SPSHREG = 0x00;

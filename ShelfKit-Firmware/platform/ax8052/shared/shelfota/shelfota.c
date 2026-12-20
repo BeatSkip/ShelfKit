@@ -10,7 +10,7 @@
 
 #include "shelfota.h"
 
-uint16_t ota_crc16(const uint8_t *data, uint16_t len, uint16_t crc) __reentrant
+uint16_t ota_crc16(const uint8_t __xdata *data, uint16_t len, uint16_t crc) __reentrant
 {
     while (len--) {
         uint8_t bit;
@@ -21,7 +21,7 @@ uint16_t ota_crc16(const uint8_t *data, uint16_t len, uint16_t crc) __reentrant
     return crc;
 }
 
-void ota_header_build(uint8_t *buf, uint16_t length, uint16_t crc) __reentrant
+void ota_header_build(uint8_t __xdata *buf, uint16_t length, uint16_t crc) __reentrant
 {
     uint8_t i;
 
@@ -42,7 +42,8 @@ void ota_header_build(uint8_t *buf, uint16_t length, uint16_t crc) __reentrant
         buf[i] = 0;
 }
 
-uint8_t ota_header_parse(const uint8_t *buf, uint16_t *length, uint16_t *crc) __reentrant
+#ifdef SHELF_BOOTLOADER
+uint8_t ota_header_parse(const uint8_t __xdata *buf, uint16_t __xdata *length, uint16_t __xdata *crc) __reentrant
 {
     uint16_t want, got;
 
@@ -61,6 +62,7 @@ uint8_t ota_header_parse(const uint8_t *buf, uint16_t *length, uint16_t *crc) __
         return 0;
     return 1;
 }
+#endif
 
 uint16_t ota_sectors_for(uint16_t length) __reentrant
 {

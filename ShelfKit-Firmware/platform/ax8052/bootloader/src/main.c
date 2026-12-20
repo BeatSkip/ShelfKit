@@ -419,7 +419,7 @@ static void ota_spi_begin(void)
     (void)SPSHREG;                  /* clear any pending flag */
 }
 
-static void ota_flash_read(uint32_t addr, uint8_t *buf, uint8_t len)
+static void ota_flash_read(uint32_t addr, uint8_t __xdata *buf, uint8_t len)
 {
     uint8_t i;
 
@@ -520,7 +520,7 @@ static void ota_power_up(void)
  * flash at all. */
 static uint8_t ota_pending(void)
 {
-    uint8_t header[OTA_HDR_BYTES];
+    static uint8_t __xdata header[OTA_HDR_BYTES];
     uint8_t id[3];
     uint8_t tries;
 

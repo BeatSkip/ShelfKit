@@ -931,7 +931,13 @@ function renderDiagFacts(row) {
     ["Firmware", reported || "Not reported"],
     ["Installed", diagInstalledText()],
     ["Firmware's estimate", row.fw
-      ? `avg ${row.fw.avg_ua} µA, about ${row.fw.life_days} days on a CR2450` : "Not reported"],
+      ? `avg ${row.fw.avg_ua} µA, about ${row.fw.life_days >= 365 ? `${(row.fw.life_days / 365).toFixed(1)} years` : `${row.fw.life_days} days`} on a CR2450`
+      : "Not reported"],
+    ...(row.powerEst ? [[
+      "Modeled (Hubble)",
+      `~${row.powerEst.avg_ua} µA (${row.powerEst.life_days >= 365 ? `${(row.powerEst.life_days / 365).toFixed(1)} yr` : `${row.powerEst.life_days} d`} nominal, `
+        + `${row.powerEst.rail_off ? "NFC off" : "NFC on"} at ${minutesText(row.powerEst.poll_s)})`
+    ]] : []),
     ["Reported", row.fw ? `${ageText(row.fw.age)} ago` : "Never"],
     ["Last push", row.push ? `${ageText(row.push.age)} ago, ${row.push.name}` : "None"],
     ["Place", place],

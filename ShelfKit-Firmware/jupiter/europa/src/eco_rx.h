@@ -7,16 +7,14 @@
 
 #include <libmftypes.h>
 #include "shelfmsg.h"
+#include "scratch.h"
 
 /* The compressed file of the plane being received (img_rx.c fills it). */
-extern uint8_t __xdata eco_buf[SM_ECO_MAX];
-/* Its length in bytes; set before eco_decode(). A global, not a parameter: the
- * tag's internal RAM has no room for one more overlaid local. */
+#define eco_buf (scratch.eco.buf)
 extern uint16_t __xdata eco_len;
 
 /* Decode eco_buf into the panel: the caller has already selected the plane with
- * epd_stream_begin(). Writes all EPD_PLANE_BYTES bytes. 1 = ok, 0 = bad file
- * (what reached the panel by then is garbage; the image will be "incomplete"). */
+ * epd_stream_begin(). Writes all EPD_PLANE_BYTES bytes. 1 = ok, 0 = bad file. */
 uint8_t eco_decode(void);
 
 #endif /* ECO_RX_H */

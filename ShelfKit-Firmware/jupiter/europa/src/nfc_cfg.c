@@ -116,8 +116,8 @@ static uint8_t __xdata nfc_uid[9];  /* SN0..2, BCC0, SN3..6, BCC1 */
  * internal RAM for a parameter block. */
 uint16_t __xdata nfc_addr;
 uint8_t __xdata nfc_len;
-uint8_t __xdata nfc_buf[64];
 const uint8_t __xdata * __xdata nfc_wsrc;
+#define nfc_ee (scratch.misc.nfc_ee)
 
 /* Read nfc_len bytes at nfc_addr into nfc_buf. No arguments: see above. */
 static void nfc_read_block(void)
@@ -206,25 +206,21 @@ void nfc_probe(void)
 #define NFC_CMD_WRITE_EE 0x40       /* 010_000xx */
 #define NFC_FDP_FIELD   0x03
 
-static uint8_t __xdata nfc_ee[8];   /* 0x38C..0x393: pages E3h and E4h */
-
 static void nfc_ee_read(void)
 {
+    uint8_t i;
+
     nfc_addr = NFC_EE_E3;
     nfc_len = 8;
     nfc_read_block();
-    {
-        static uint8_t __xdata i;
-
-        for (i = 0; i < 8; i++)
-            nfc_ee[i] = nfc_buf[i];
-    }
+    for (i = 0; i < 8; i++)
+        nfc_ee[i] = nfc_buf[i];
 }
 
 /* write one 4-byte page (src = nfc_ee + off) at addr */
 static void nfc_ee_write_page(uint16_t addr, uint8_t off)
 {
-    static uint8_t __xdata i;
+    uint8_t i;
 
     NFC_CS = 0;
     delay(NFC_WAKE_US);
@@ -243,22 +239,8 @@ static void nfc_ee_write_page(uint16_t addr, uint8_t off)
         delay(1000);
 }
 
-/* ── what a phone finds when it reads the tag ─────────────────────────────────────────────
- * The chip is an NFC Forum Type 2 tag: the capability container (E1 ..) sits at 0x00C and the
- * TLV area with the NDEF message starts at 0x010. SHELF_NFC_URL "" keeps that message empty
- * (03 00 FE): the phone sees a tag and nothing to open. With a URL it is one URI record
- * (03 len D1 01 len+1 55 00 <url> FE). Only differing pages are written, so after the first
- * boot this is one read. Pages are 4 bytes; file-scope variables because there is no spare
- * internal RAM. */
 #define NFC_EE_USER     0x010
-static uint8_t __xdata nfc_i;
-static uint8_t __xdata nfc_page;
 
-/* ── reads and writes the server asks for (SM_OP_NFC_WRITE, SM_OP_FLASH_DUMP with
- * SM_DUMP_NFC) ──────────────────────────────────────────────────────────────────────
- * The bit-banged pads are taken and given back around each call, so the panel and the
- * flash find the hardware SPI as they left it. With SHELF_NFC_RAIL_HOLD the rail is
- * already up; powering it up again would glitch it (pwr_init() drives it off first). */
 static void nfc_take(void)
 {
     if (!RAIL_HOLD())
@@ -282,16 +264,18 @@ void nfc_read(void)
 
 uint8_t nfc_write(void)
 {
+    uint8_t page, i;
+
     nfc_take();
-    for (nfc_page = 0; nfc_page < nfc_len; nfc_page += 4) {
-        for (nfc_i = 0; nfc_i < 4; nfc_i++)
-            nfc_ee[nfc_i] = nfc_wsrc[nfc_page + nfc_i];
-        nfc_ee_write_page(nfc_addr + nfc_page, 0);
+    for (page = 0; page < nfc_len; page += 4) {
+        for (i = 0; i < 4; i++)
+            nfc_ee[i] = nfc_wsrc[page + i];
+        nfc_ee_write_page(nfc_addr + page, 0);
     }
     nfc_read_block();
     nfc_give();
-    for (nfc_i = 0; nfc_i < nfc_len; nfc_i++)
-        if (nfc_buf[nfc_i] != nfc_wsrc[nfc_i])
+    for (i = 0; i < nfc_len; i++)
+        if (nfc_buf[i] != nfc_wsrc[i])
             return 0;
     return 1;
 }
@@ -303,6 +287,8 @@ typedef char nfc_url_fits[(NFC_URL_LEN <= 48) ? 1 : -1];
 
 static const char __code nfc_url[] = SHELF_NFC_URL;
 static uint8_t __xdata nfc_state;   /* 0 ok, 1 written, 2 failed, 3 no Type 2 header */
+static uint8_t __xdata nfc_i;
+static uint8_t __xdata nfc_page;
 
 /* wanted byte nfc_i of the NDEF TLV (bytes past its end: the old content is kept) */
 static uint8_t nfc_ndef_byte(void)
@@ -365,7 +351,7 @@ static void nfc_ndef_sync(void)
 
 void nfc_cfg_fd(void)
 {
-    static uint8_t __xdata wrote, ok;
+    uint8_t wrote = 0, ok;
 
     extflash_power_up();
     nfc_bb_init();

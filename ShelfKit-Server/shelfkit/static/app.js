@@ -565,6 +565,7 @@ function tagRows() {
       batteryLast: detail.vdd ? detail.vdd.last ?? null : null,
       batteryLoad: detail.vdd ? detail.vdd.load || null : null,
       fw: detail.fw || null,
+      powerEst: detail.power_est || null,
       seen,
       count: detail.count ?? count,
       push: detail.push || null,
@@ -1799,7 +1800,15 @@ function renderInspector() {
     ["Firmware", row.fw
       ? `${row.fw.version}-${row.fw.build}${outdated ? `, Release/ has ${newest.build}` : newest ? ", up to date" : ""}`
       : "Not reported (tap the tag with a phone)", outdated],
-    ["Power", row.fw ? `avg ${row.fw.avg_ua} \u00b5A, about ${row.fw.life_days} days on a CR2450` : "Not reported"],
+    ["Power", row.fw
+      ? `avg ${row.fw.avg_ua} \u00b5A, about ${row.fw.life_days >= 365 ? `${(row.fw.life_days / 365).toFixed(1)} years` : `${row.fw.life_days} days`} on a CR2450`
+      : "Not reported"],
+    ...(row.powerEst ? [[
+      "Estimated life",
+      `~${row.powerEst.avg_ua} \u00b5A (${row.powerEst.life_days >= 365 ? `${(row.powerEst.life_days / 365).toFixed(1)} yr` : `${row.powerEst.life_days} d`} nominal, `
+        + `${row.powerEst.usable_days >= 365 ? `${(row.powerEst.usable_days / 365).toFixed(1)} yr` : `${row.powerEst.usable_days} d`} usable; `
+        + `+${row.powerEst.push_ua_per_day} \u00b5A per daily image)`
+    ]] : []),
     ["Reported", row.fw ? `${ageText(row.fw.age)} ago` : "Never"],
     ["Last push", row.push ? `${ageText(row.push.age)} ago` : "None"],
     ["Image", row.push ? row.push.name : "None"],
@@ -1834,11 +1843,18 @@ function renderInspector() {
     ui.inspectorRail.value = off ? "off" : "hold";
   }
   ui.inspectorRail.disabled = !row.railSupported && row.railPending == null;
+  const est = row.powerEst;
+  const estSpan = (d) => (d >= 365 ? `${(d / 365).toFixed(1)} yr` : `${d} d`);
   const railNote = row.railPending != null
     ? "Queued. The tag restarts into it at its next check-in."
     : !row.railSupported ? "Needs tag firmware 1.1.0-62 or later (reported after a reset or a tap)."
-    : row.railOff == null ? "Firmware default, not set from here yet."
-    : row.railOff ? "No NFC tap wake: changes reach the tag only at its check-ins." : "";
+    : row.railOff == null
+      ? (est ? `Firmware default (NFC tap, ~${est.avg_ua} \u00b5A / ~${estSpan(est.life_days)}). Battery saver drops to ~${est.alt_avg_ua} \u00b5A (~${estSpan(est.alt_life_days)}).`
+        : "Firmware default, not set from here yet.")
+    : row.railOff
+      ? (est ? `No NFC tap wake (~${est.avg_ua} \u00b5A, ~${estSpan(est.life_days)}). NFC tap adds +${est.nfc_delta_ua} \u00b5A (~${estSpan(est.alt_life_days)}).`
+        : "No NFC tap wake: changes reach the tag only at its check-ins.")
+      : (est ? `NFC tap active (~${est.avg_ua} \u00b5A, ~${estSpan(est.life_days)}). Battery saver drops to ~${est.alt_avg_ua} \u00b5A (~${estSpan(est.alt_life_days)}).` : "");
   ui.inspectorRailNote.hidden = !railNote;
   setText(ui.inspectorRailNote, railNote);
   if (document.activeElement !== ui.inspectorRadio) {

@@ -63,14 +63,16 @@
 
 #define OTA_CRC_INIT        0xFFFF
 
-/** CRC-16/CCITT over a RAM buffer, continuing from @p crc (pass OTA_CRC_INIT). */
-uint16_t ota_crc16(const uint8_t *data, uint16_t len, uint16_t crc) __reentrant;
+/** CRC-16/CCITT over an XRAM buffer, continuing from @p crc (pass OTA_CRC_INIT). */
+uint16_t ota_crc16(const uint8_t __xdata *data, uint16_t len, uint16_t crc) __reentrant;
 
 /** Fill @p buf (OTA_HDR_BYTES) with a committed header. */
-void ota_header_build(uint8_t *buf, uint16_t length, uint16_t crc) __reentrant;
+void ota_header_build(uint8_t __xdata *buf, uint16_t length, uint16_t crc) __reentrant;
 
+#ifdef SHELF_BOOTLOADER
 /** Check a header's magic, version and own CRC; fills length/crc on success. */
-uint8_t ota_header_parse(const uint8_t *buf, uint16_t *length, uint16_t *crc) __reentrant;
+uint8_t ota_header_parse(const uint8_t __xdata *buf, uint16_t __xdata *length, uint16_t __xdata *crc) __reentrant;
+#endif
 
 /** Bytes of SPI flash a sector-wise erase must cover for an image of @p length. */
 uint16_t ota_sectors_for(uint16_t length) __reentrant;

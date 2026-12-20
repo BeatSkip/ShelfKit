@@ -10,7 +10,7 @@
 #include "shelfid.h"
 #include "shelfota.h"
 
-void shelfid_build(uint8_t *buf, uint16_t node_id, uint8_t flags) __reentrant
+void shelfid_build(uint8_t __xdata *buf, uint16_t node_id, uint8_t flags) __reentrant
 {
     uint16_t crc;
 
@@ -27,7 +27,7 @@ void shelfid_build(uint8_t *buf, uint16_t node_id, uint8_t flags) __reentrant
     buf[9] = (uint8_t)(crc >> 8);
 }
 
-uint8_t shelfid_parse(const uint8_t *buf, uint16_t *node_id, uint8_t *flags) __reentrant
+uint8_t shelfid_parse(const uint8_t __xdata *buf, uint16_t __xdata *node_id, uint8_t __xdata *flags) __reentrant
 {
     uint16_t want, got;
 

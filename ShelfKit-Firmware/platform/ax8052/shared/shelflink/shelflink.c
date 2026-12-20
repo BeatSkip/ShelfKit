@@ -29,7 +29,11 @@ static uint8_t __xdata net_id;
 static uint16_t __xdata req_dst;
 static uint8_t __xdata req_len;
 static uint8_t __xdata req_frame[SL_HDR_LEN + SL_MAX_PAYLOAD];
+#ifdef SL_SEND_ONCE
 static uint8_t __xdata rsp_frame[SL_HDR_LEN + SL_MAX_PAYLOAD];
+#else
+static uint8_t __xdata rsp_frame[SL_HDR_LEN + 8];
+#endif
 static struct sl_rx __xdata rx_info;
 static struct wtimer_desc __xdata timer;
 static sl_rx_handler on_rx;
@@ -157,7 +161,7 @@ static struct axradio_address_mask __xdata local_addr;
 
 uint8_t sl_set_local(uint16_t id, uint8_t net)
 {
-    struct axradio_address_mask *local = &local_addr;
+    struct axradio_address_mask __xdata *local = &local_addr;
 
     node_id = id;
     net_id = net;
@@ -259,18 +263,22 @@ static void handle_rx(struct axradio_status __xdata *st)
     if (flen >= SL_RX_TRAILER)
         flen -= SL_RX_TRAILER;
     if (!sl_frame_parse(st->u.rx.pktdata, flen, &rx_info)) {
-        static uint8_t __xdata dbg_bad;
         sl_stats.rx_bad++;
-        if (st->u.rx.pktlen > 9 && dbg_bad < 6) {
-            dbg_bad++;
-            log_puts("badfrm len=");
-            log_dec(st->u.rx.pktlen);
-            log_puts(" b0=");
-            log_hex8(st->u.rx.pktdata[0]);
-            log_puts(" b4=");
-            log_hex8(st->u.rx.pktdata[4]);
-            log_nl();
+#if SHELF_LOG_COMPILED
+        {
+            static uint8_t __xdata dbg_bad;
+            if (st->u.rx.pktlen > 9 && dbg_bad < 6) {
+                dbg_bad++;
+                log_puts("badfrm len=");
+                log_dec(st->u.rx.pktlen);
+                log_puts(" b0=");
+                log_hex8(st->u.rx.pktdata[0]);
+                log_puts(" b4=");
+                log_hex8(st->u.rx.pktdata[4]);
+                log_nl();
+            }
         }
+#endif
         return;
     }
     rx_info.rssi = st->u.rx.phy.rssi;

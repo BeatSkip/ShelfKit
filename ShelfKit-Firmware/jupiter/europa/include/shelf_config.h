@@ -140,27 +140,31 @@
 #define SHELF_LOG_MUTE          1       /* P4 (2026-12-13, 1.1.0-56): muted, as documented */
 #endif
 
-/* ── the power estimate's currents ────────────────────────────────────────
+/* ── the power estimate's currents (Hubble-calibrated 2026-12-20) ───────────
  * The tag cannot measure its own current. It counts how long it spent in each state and
  * multiplies by the figures below (main.c, pow_update), which gives the `avg=`/`life=` it
- * logs and reports on a tapped poll. They are datasheet-class numbers, NOT measurements:
- * put a meter on a battery board and correct them here, SHELF_PWR_SLEEP_UA first.
+ * logs and reports on extended polls.
  *
- * SHELF_PWR_SLEEP_UA is the whole board between polls, not just the MCU: with
- * SHELF_NFC_RAIL_HOLD the switched rail stays up, so the flash (in deep power-down since
- * the P1a fix), the NFC chip, the panel (deep sleep from boot) and the pull-up PA5 is held low
- * against all draw through it. Firmware cannot see any of that, and at a 300 s poll
- * interval this one figure decides the result - see Documentation/power-audit.md.
- * The three large ones are used in steps of 100 uA. MCU Standby (85 uA, only while the
- * receiver is on) is counted at 100 uA and has no switch. */
-#define SHELF_PWR_MCU_UA        3000u   /* CPU running from the 20 MHz FRC                  */
-#define SHELF_PWR_SLEEP_UA      3u      /* board total in Sleep, radio in deep sleep        */
-#define SHELF_PWR_RADIO_UA      9500u   /* AX5043 powered and receiving, on top of the MCU  */
-#define SHELF_PWR_PANEL_UA      8000u   /* panel supply during a refresh waveform           */
-/* One frame on air at 15 dBm, in uA*s, on top of the radio-on current: ~3 ms (112 bit
- * preamble + sync + ~18 bytes at 100 kbit/s, plus the PA ramp) at ~55 mA minus the 9.5 mA
- * already counted = ~140. */
-#define SHELF_PWR_TX_UAS        140u
+ * Calibrated directly on Hubble (INA219, 10 ohm shunt, 12-bit unaveraged, 3.335 V direct
+ * supply, no switching regulator) on Europa 5F6C (Documentation/power-study-hubble-2026-12-15.md):
+ *   - Sleep, rail=off  (NFC off): 15.53 uA raw (~1.5-2.5 uA true after ~13.5-14 uA INA219
+ *     VIN- bias at 3.335 V; rounded to 3 uA including ~1 uA CR2450 self-discharge).
+ *   - Sleep, rail=hold (NFC on): 396.74 uA raw -> +381.2 uA delta at 3.331 V = +343.3 uA
+ *     scaled to 3.0 V CR2450 (+ 3 uA base = 346 uA: PA5 10 kOhm pull-up + rail loads).
+ *   - Idle check-in (36.2 ms): ~4.3 mA MCU awake, ~11.5 mA AX5043 wake/RX on top of MCU,
+ *     ~300 uA Standby, ~240 uAs TX crest -> ~705 uAs total per poll.
+ *   - BWR panel refresh (21.6 s): 117.9 mAs total -> ~5.2 mA panel waveform avg.
+ * The large currents are scaled in steps of 100 uA inside pow_update(). */
+#define SHELF_PWR_MCU_UA         4300u   /* CPU running from the 20 MHz FRC (Hubble: 4.3-4.4 mA) */
+#define SHELF_PWR_STANDBY_UA      300u   /* MCU Standby while radio/timers wait                  */
+#define SHELF_PWR_SLEEP_OFF_UA      3u   /* Sleep, rail=off (~2 uA tag + ~1 uA cell self-disch.) */
+#define SHELF_PWR_SLEEP_HOLD_UA   346u   /* Sleep, rail=hold (+343 uA PA5 10k & rail @ 3.0 V)    */
+#define SHELF_PWR_SLEEP_UA       SHELF_PWR_SLEEP_OFF_UA
+#define SHELF_PWR_RADIO_UA      11500u   /* AX5043 wake/RX on top of MCU (Hubble: 11.5-11.7 mA)  */
+#define SHELF_PWR_PANEL_UA       5200u   /* IL0373 BWR refresh waveform (Hubble: 118 mAs / 21.6s)*/
+/* One frame on air at 15 dBm, in uA*s, on top of MCU+radio-on current: calibrated so
+ * one 36.2 ms idle poll sums to ~705 uAs (matching Hubble's 702-711 uAs measurement). */
+#define SHELF_PWR_TX_UAS          240u
 
 /* Print the link statistics every this many polls */
 #define SHELF_STATS_EVERY       2   /* one power summary every 2 polls */
@@ -184,8 +188,8 @@
  * path powers the panel itself around each image. See Documentation/pa2-pa5-findings.md. */
 #define SHELF_POWER_LINES   0
 
-/* P10: the tag never reads host commands over the UART (that is the hub's job), so the
- * shared 2 KB receive ring shrinks to a token 16 bytes and the XRAM is freed. */
-#define SHELFHW_HOST_RX_RING    16u
+/* P10: all retained XRAM lives in Bank 0 (< 1.2 KB); Bank 1 (0x1000..0x1FFF) holds
+ * transient scratch buffers only, so Sleep retains only Bank 0 (0x04: -0.7 uA). */
+#define SHELF_XRAM_KEEP         0x04
 
 #endif /* SHELF_CONFIG_H */

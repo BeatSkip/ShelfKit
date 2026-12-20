@@ -13,9 +13,8 @@
 #include <libmftypes.h>
 #include <libmfflash.h>
 #include <libmfwtimer.h>
+#if SHELF_HOST_RX_ISR
 #include <libmfuart.h>
-#if !SHELF_HOST_RX_ISR
-#include <libmfuart0.h>
 #endif
 #include "shelfver.h"
 #include "shelfboard.h"
@@ -216,15 +215,13 @@ uint16_t shelfhw_random(void)
 #ifndef SHELF_FIX_UART_SLEEP
 #define SHELF_FIX_UART_SLEEP 1
 #endif
-#if SHELF_LOG_UART
+#if SHELF_LOG_COMPILED
 static uint8_t __xdata log_quiet;
 
 void shelfhw_log_boot_done(void)
 {
     log_quiet = (uint8_t)(SHELF_LOG_MUTE == 1 || SHELF_LOG_MUTE == 2);
 }
-#else
-void shelfhw_log_boot_done(void) {}
 #endif
 
 /* The AX8052 UART has a ONE byte receive buffer, and the hub prints a line for
@@ -284,46 +281,15 @@ static void host_dma_start(void)
     DMA0ADDR = (uint16_t)dma_bd;
     DMA0CONFIG = 0x92;          /* D0RUN (0x80) | D0SOURCE = 10010 (UART 0 Receive) */
 }
-#else
-#ifdef SHELFHW_HOST_RX_RING
-#define HOST_RX_RING    SHELFHW_HOST_RX_RING
-#else
-#define HOST_RX_RING    2048u
-#endif
-static uint8_t __xdata host_rx_buf[HOST_RX_RING];
-static volatile uint16_t __xdata host_rx_head;
-static volatile uint16_t __xdata host_rx_tail;
-
-static void host_rx_pump(void)
-{
-    while (U0STATUS & 0x01) {
-        uint8_t c = U0SHREG;
-        uint16_t next;
-
-        U0CTRL |= 0x04;             /* re-arm the RX flag, like iocore */
-        next = (uint16_t)((host_rx_head + 1u) & (HOST_RX_RING - 1u));
-        if (next != host_rx_tail) { /* full: drop, the frame will be retried */
-            host_rx_buf[host_rx_head] = c;
-            host_rx_head = next;
-        }
-    }
-}
 #endif
 
+#if SHELF_LOG_COMPILED
 void log_putc(uint8_t c)
 {
-#if !SHELF_LOG_UART
-    (void)c;
-    return;
-#else
     if (log_quiet)
         return;
     while (!(U0STATUS & 0x04))      /* wait for U0TXEMPTY */
-#if !SHELF_HOST_RX_ISR
-        host_rx_pump();             /* free time: swallow anything arriving */
-#else
         ;
-#endif
     U0SHREG = c;
 #if !SHELF_FIX_UART_SLEEP
     /* U0TXIE. No UART interrupt is enabled to clear it again, and libmf's wtimer_cansleep()
@@ -332,15 +298,10 @@ void log_putc(uint8_t c)
      * with SHELF_FIX_UART_SLEEP=0, the Standby baseline. */
     U0CTRL |= 0x08;
 #endif
-#endif
 }
 
 void log_puts(const char *s)
 {
-#if !SHELF_LOG_UART
-    (void)s;
-    return;
-#endif
     while (*s)
         log_putc((uint8_t)*s++);
 }
@@ -411,6 +372,7 @@ void log_nl(void)
     log_putc('\r');
     log_putc('\n');
 }
+#endif /* SHELF_LOG_COMPILED */
 
 /* ── bring-up ─────────────────────────────────────────────────────────── */
 
@@ -433,27 +395,23 @@ static uint32_t __xdata meter_radio;
 #if SHELF_LOG_UART
 /* The UART and its baud timer. Called at boot and again after every wake from Sleep: Sleep
  * powers the peripherals down and their registers come back at reset values, and log_putc()
- * waits for U0TXEMPTY, so a UART left unconfigured would hang the tag on its next log line. */
+ * waits for U0TXEMPTY, so a UART left unconfigured would hang the tag on its next log line.
+ * Direct register setup avoids linking libmf's uart0init (FIFO tables, WTCANSLP1, 4 B DSEG)
+ * and, on the tag, uart_timer0_baud (32-bit divider). */
 static void log_uart_start(void)
 {
-    uart_timer0_baud(CLKSRC_FRCOSC, 115200, 20000000);
 #if SHELF_HOST_RX_ISR
-    /* Same register setup as libmf's uart0_init(0, 8, 1) without pulling in its
-     * uart0_irq / FIFO tables: Timer 0 BRG, 8N1, RX deglitch on, RX+TX enabled,
-     * U0TXIE off. host_rx_init() enables EIE_4 once the hub's boot is done. */
+    uart_timer0_baud(CLKSRC_FRCOSC, 115200, 20000000);
     U0MODE = 0x41;
     U0CTRL = 0x07;
     EIE_4 = 0;
 #else
-    uart0_init(0, 8, 1);
-    /* libmf's uart0_init() ends with EIE_4 = 1: it enables the UART0 interrupt for its own
-     * buffered driver, with the receive interrupt armed (U0CTRL = 0x07). This firmware polls
-     * the UART and has NO handler at that vector (0x5B is in the middle of other code), so
-     * the first received byte would jump into garbage. At boot shelfhw_init() happened to
-     * clear EIE afterwards; the wake from Sleep did not, and PB5 - the UART's RX pin - is
-     * also the panel's reset line: the reset pulse of an image BEGIN is a start bit. That
-     * crashed the tag on the first image transfer after any Sleep (1.1.0-44/-45: BEGIN
-     * acked, then "no ack" for ever). Switch it off right here, for every caller. */
+    /* Exact Timer 0 sigma-delta BRG constants from uart_timer0_baud(FRCOSC, 115200, 20 MHz) */
+    T0CLKSRC = 0x10 | CLKSRC_FRCOSC;
+    T0MODE = 0x04;
+    T0PERIOD = 12081u;
+    U0MODE = 0x41;
+    U0CTRL = 0x03;              /* RX+TX enabled, U0RXIE=0, U0TXIE=0 */
     EIE_4 = 0;
 #endif
 }
@@ -476,11 +434,19 @@ static uint16_t __xdata frc_saved;  /* 0 = no calibration finished yet */
 #endif
 
 /* Let the FRC's calibration loop against the 32 kHz crystal settle: `updates` calibration
- * updates, idling in Standby between them (the clock-management interrupt wakes it). */
+ * updates, idling in Standby between them (the clock-management interrupt wakes it).
+ *
+ * CRITICAL (2026-12-20 Hubble power study): AND9349/D's opportunistic FRC calibrator runs
+ * whenever FRCOSCCONFIG.CALSRC != 0 AND its reference clock is active. Because wtimer0
+ * keeps LPXOSC running in Sleep (SHELF_WAKE_LPXOSC=1), leaving FRCOSCCONFIG pointed at
+ * CLKSRC_LPXOSC kept the 20 MHz FRCOSC running continuously during Sleep (~465 uA!).
+ * Clear FRCOSCCONFIG = 0x00 as soon as calibration finishes (except on the always-powered
+ * hub, which keeps continuous tracking for 460800 baud). */
 static void frc_calibrate(uint8_t updates)
 {
     uint8_t i = updates;
 
+    FRCOSCCONFIG = (6 << 3) | CLKSRC_LPXOSC;
     OSCCALIB = 0x01;
     IE_5 = 1;
     do {
@@ -490,18 +456,23 @@ static void frc_calibrate(uint8_t updates)
     } while (--i);
     IE_5 = 0;
     OSCCALIB = 0x00;
+#if !SHELF_HOST_RX_ISR
+    FRCOSCCONFIG = 0x00;
+#endif
 #if SHELF_FRC_FAST_RESUME
     frc_saved = FRCOSCFREQ;
 #endif
 }
 
 #if SHELF_MCU_SLEEP
+#if SHELF_LOG_COMPILED
 /* What the first wake from Sleep found, logged once so the next build can drop whatever
  * turns out to survive Sleep (see shelfhw_poll()). */
 static uint8_t __xdata wake_logged;
 static uint8_t __xdata wake_clkcon;
 static uint8_t __xdata wake_force;
 static uint16_t __xdata wake_frq;
+#endif
 
 /* After a wake from Sleep. enter_sleep_cont() now really comes back here: the bootloader
  * steps aside on a wake (platform/ax8052/bootloader/src/crtstart.asm), so none of its setup runs and the
@@ -522,7 +493,6 @@ static void shelfhw_resume_clocks(void)
     FRCOSCKFILT = 2800;
     LPXOSCGM = 0x90;
     OSCFORCERUN |= 0x08;
-    FRCOSCCONFIG = (6 << 3) | CLKSRC_LPXOSC;
     wtimer1_setclksrc(CLKSRC_FRCOSC, 7);
 #if SHELF_FRC_FAST_RESUME
     if (frc_saved) {
@@ -536,7 +506,11 @@ static void shelfhw_resume_clocks(void)
      * always-powered hub so warming up never drifts the 460800-baud clock. */
     OSCCALIB = 0x01;
 #endif
+#if SHELF_WAKE_LPXOSC
+    LPOSCCONFIG = 0x00;
+#else
     LPOSCCONFIG = 0x09;
+#endif
     /* PCON.WAKEUP is set, so this is libmf's wake path: it keeps wake-up timer 0's queue,
      * re-enables both timer interrupts in WTIRQEN and re-reads timer 1's counter */
     wtimer_init();
@@ -596,11 +570,13 @@ void shelfhw_init(void)
     FRCOSCREF = 19531;
     FRCOSCKFILT = 2800;
     LPXOSCGM = 0x90;
-    /* Keep both XRAM halves across Sleep, or the tag loses its whole state on the
-     * first sleep. Only the low nibble is kept: PCON.SWRESET reads back 1 after a
-     * software reset, and writing that bit back re-arms the reset (that mistake
-     * boot-looped the tag; never write PCON from the poll path). */
-    PCON = (uint8_t)((PCON & 0x0C) | 0x0C);
+    /* Keep retained XRAM banks across Sleep (0x04 = Bank 0 only, 0x0C = both banks).
+     * Never OR old PCON bits here: PCON.SWRESET (bit 4) reads back 1 after a software
+     * reset and writing it back triggers an immediate reset loop. */
+#ifndef SHELF_XRAM_KEEP
+#define SHELF_XRAM_KEEP 0x0C
+#endif
+    PCON = SHELF_XRAM_KEEP;
     OSCFORCERUN |= 0x08;            /* force the 32 kHz LPX crystal (wake timer) */
     /* Bit 2 (XOSC FRUN) is NOT the radio's 26 MHz crystal: it is the MCU's own fast crystal
      * oscillator on PA0/PA1, which on this board are the panel's D/C and chip select.
@@ -614,7 +590,6 @@ void shelfhw_init(void)
 #else
     OSCFORCERUN |= 0x04;            /* the old behaviour, for comparison builds only */
 #endif
-    FRCOSCCONFIG = (6 << 3) | CLKSRC_LPXOSC;
     WTCFGB = (1 << 3) | CLKSRC_LPXOSC;
     frc_calibrate(128);
 #if SHELF_HOST_RX_ISR
@@ -624,14 +599,15 @@ void shelfhw_init(void)
 #endif
 
     /* Wake-up timers as the radio engine expects them */
-    LPOSCCONFIG = 0x09;
 #if SHELF_WAKE_LPXOSC
+    LPOSCCONFIG = 0x00;
     /* 32.768 kHz / 64 = 512 Hz. Prescaler 6 measured ~1024 Hz on hardware
      * (60 counted seconds in 30 real ones), i.e. one divider step lower, which
      * halved every interval and timeout; 7 is the step that matches
      * SHELFHW_TICKS_PER_S. */
     wtimer0_setclksrc(CLKSRC_LPXOSC, 7);
 #else
+    LPOSCCONFIG = 0x09;
     wtimer0_setclksrc(CLKSRC_LPOSC, 0x01); /* internal RC at 640 Hz */
 #endif
     wtimer1_setclksrc(CLKSRC_FRCOSC, 7);
@@ -642,7 +618,9 @@ void shelfhw_init(void)
      * have to agree, so the baud lives next to the UART setup on both sides. */
 #if SHELF_LOG_UART
     log_uart_start();
+#if SHELF_LOG_COMPILED
     log_quiet = (uint8_t)(SHELF_LOG_MUTE == 1 || SHELF_LOG_MUTE == 3);
+#endif
 #endif
 
     IE = 0x40;
@@ -662,11 +640,11 @@ void shelfhw_poll_awake(void)
     wtimer_runcallbacks();
 }
 
+#if SHELF_HOST_RX_ISR
 void host_rx_init(void)
 {
     DIRB &= (uint8_t)~0x20;         /* PB5 input ... */
     PORTB |= 0x20;                  /* ... with pull-up, UART0 RX is enabled by U0CTRL */
-#if SHELF_HOST_RX_ISR
     EIE_4 = 0;                      /* DMA0 services U0SHREG; no CPU UART0 IRQ */
     while (U0STATUS & 0x01) {       /* drop any byte latched before RX was enabled */
         (void)U0SHREG;
@@ -674,13 +652,8 @@ void host_rx_init(void)
     }
     U0CTRL = 0x07;                  /* U0RXEN | U0TXEN | U0RXIE (U0TXIE stays 0) */
     host_dma_start();
-#else
-    host_rx_head = 0;
-    host_rx_tail = 0;
-#endif
 }
 
-#if SHELF_HOST_RX_ISR
 void host_uart_baud(uint32_t baud)
 {
     /* Wait until the final byte and its stop bit have left the shift register before
@@ -699,12 +672,10 @@ void host_uart_baud(uint32_t baud)
     }
     host_dma_start();
 }
-#endif
 
 int16_t host_rx_getc(void)
 {
     uint8_t c;
-#if SHELF_HOST_RX_ISR
     uint8_t st = dma_bd[dma_tail].actlen_hi;
 
     if (st & 0x80) {                /* DMA DONE */
@@ -719,16 +690,8 @@ int16_t host_rx_getc(void)
     if (U0STATUS & 0x02)
         host_rx_over++;
     return -1;
-#else
-    host_rx_pump();
-    if (host_rx_tail != host_rx_head) {
-        c = host_rx_buf[host_rx_tail];
-        host_rx_tail = (uint16_t)((host_rx_tail + 1u) & (HOST_RX_RING - 1u));
-        return c;
-    }
-    return -1;
-#endif
 }
+#endif /* SHELF_HOST_RX_ISR */
 
 /* ── radio power ──────────────────────────────────────────────────────────
  *
@@ -914,10 +877,16 @@ void shelfhw_poll(void)
     if (nfc_armed) {
         /* Sleep wakes only on the wake-up timer or a port-change interrupt (AND9349/D, power
          * modes); standby wakes on any enabled interrupt, which EXTIRQ1 already is. So also
-         * watch PB3 for a change: the field-detect line is quiet unless a reader is there. */
+         * watch PB3 for a change: the field-detect line is quiet unless a reader is there.
+         * Disable EXTIRQ1 while entering Sleep (restored by shelfhw_nfc_arm() on wake) so
+         * its synchronous edge detector cannot hold FRCOSC alive during Sleep. */
         (void)PINCHGB;              /* clear the old change flags */
         INTCHGB |= 0x08;
         IE_3 = 1;
+        if (radio_deep) {
+            IE &= (uint8_t)~0x04;
+            EXTIRQ &= (uint8_t)~0x30;
+        }
     }
 #endif
 #if SHELF_MCU_SLEEP
@@ -943,9 +912,11 @@ void shelfhw_poll(void)
          * continue-after-sleep path restores them, so the radio interrupt stayed
          * disabled and the radio SPI mux was gone: the transmit FIFO never got
          * fed and every poll after the first sleep went unheard. */
+#if SHELF_LOG_COMPILED
         wake_clkcon = CLKCON;       /* before anything is restored: see the wake log */
         wake_force = OSCFORCERUN;
         wake_frq = FRCOSCFREQ;
+#endif
         GPIOENABLE = 1;
         shelfhw_resume_clocks();
         IE = 0x40;
@@ -956,6 +927,7 @@ void shelfhw_poll(void)
         /* Sleep is only chosen with the radio in deep sleep (above), and
          * shelfhw_radio_wake() -> radio_wakeup_deepsleep() sets DIRR/PORTR/RADIOMUX/RADIOACC
          * up from scratch, so the radio interface needs nothing here. */
+#if SHELF_LOG_COMPILED
         if (!wake_logged) {
             wake_logged = 1;
             log_puts("wake clk=");
@@ -968,6 +940,7 @@ void shelfhw_poll(void)
             log_hex16(FRCOSCFREQ);
             log_nl();
         }
+#endif
     }
 #endif
 #if SHELF_NFC_POLL
@@ -989,8 +962,13 @@ void shelfhw_poll(void)
     t0 = (uint16_t)((uint16_t)wtimer0_curtime() - t0);
     if (woke == WTIDLE_SLEEP) {
         meter_asleep_frac += t0;
+#if SHELF_WAKE_LPXOSC
+        meter_asleep_s += (uint32_t)(meter_asleep_frac >> 9);
+        meter_asleep_frac &= 511u;
+#else
         meter_asleep_s += meter_asleep_frac / SHELFHW_TICKS_PER_S;
         meter_asleep_frac %= SHELFHW_TICKS_PER_S;
+#endif
     } else {
         /* Standby - or work was already waiting and it did not idle at all, which is
          * less than a tick either way */

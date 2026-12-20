@@ -200,6 +200,52 @@ def firmware_spans(rows) -> list[dict]:
 def battery_percent(volts: float) -> int:
     """Remaining capacity of an average CR2450, in percent, from its voltage."""
     return round(battery_level(volts))
+
+
+# Hubble-calibrated Europa (0x11, AX8052F143 + Vusion 2.6" BWR) steady-state power model.
+# Measured directly on 5F6C without a switching regulator (Documentation/power-study-hubble-2026-12-15.md):
+#   rail=off sleep:    ~1.5-2.5 uA true + ~1 uA CR2450 self-discharge -> 3.0 uA
+#   rail=hold sleep:   +381.2 uA delta @ 3.331 V -> +343.3 uA @ 3.0 V CR2450 -> 346.0 uA
+#   idle check-in:     705 uAs per 36.2 ms poll (wake + radio + 15 dBm TX + FULLRX)
+#   ECO image push:    195 mAs (~76 mAs ECO RX + 117.9 mAs 21.6 s IL0373 BWR refresh)
+#   CR2450 capacity:   620 mAh nominal (85 % = 527 mAh usable to 2.0 V)
+EUROPA_CELL_MAH = 620.0
+EUROPA_USABLE_FRAC = 0.85
+EUROPA_SLEEP_OFF_UA = 3.0
+EUROPA_SLEEP_HOLD_UA = 346.0
+EUROPA_POLL_UAS = 705.0
+EUROPA_PUSH_UAS = 195_000.0
+
+
+def estimate_europa_power(poll_s: float | None, rail_off: bool | int | None,
+                          pushes_per_day: float = 0.0) -> dict:
+    """Steady-state average current and CR2450 life estimate for a Europa tag."""
+    interval = max(10.0, float(poll_s or POLL_DEFAULT_S))
+    off = bool(rail_off)
+    sleep_ua = EUROPA_SLEEP_OFF_UA if off else EUROPA_SLEEP_HOLD_UA
+    poll_ua = EUROPA_POLL_UAS / interval
+    push_ua = max(0.0, float(pushes_per_day)) * EUROPA_PUSH_UAS / 86400.0
+    avg_ua = sleep_ua + poll_ua + push_ua
+    life_days = round((EUROPA_CELL_MAH * 1000.0) / avg_ua / 24.0)
+    usable_days = round((EUROPA_CELL_MAH * EUROPA_USABLE_FRAC * 1000.0) / avg_ua / 24.0)
+    alt_sleep = EUROPA_SLEEP_HOLD_UA if off else EUROPA_SLEEP_OFF_UA
+    alt_avg = alt_sleep + poll_ua + push_ua
+    alt_days = round((EUROPA_CELL_MAH * 1000.0) / alt_avg / 24.0)
+    return {
+        "avg_ua": round(avg_ua, 1),
+        "sleep_ua": round(sleep_ua, 1),
+        "poll_ua": round(poll_ua, 1),
+        "push_ua": round(push_ua, 1),
+        "life_days": life_days,
+        "usable_days": usable_days,
+        "cell_mah": EUROPA_CELL_MAH,
+        "rail_off": off,
+        "poll_s": round(interval),
+        "alt_avg_ua": round(alt_avg, 1),
+        "alt_life_days": alt_days,
+        "nfc_delta_ua": round(EUROPA_SLEEP_HOLD_UA - EUROPA_SLEEP_OFF_UA, 1),
+        "push_ua_per_day": round(EUROPA_PUSH_UAS / 86400.0, 2),
+    }
 # V: the hub prints its banner again; firmware without it says "ERR cmd"
 RE_VERSION_ANSWER = re.compile(r"^(\*\*\* ShelfKit hub|ERR )")
 RE_PONG = re.compile(r"^PONG\b")
@@ -1550,6 +1596,10 @@ class App:
                          and j["state"] in ("pending", "running")), None),
                     "vdd": self._vdd_of(addr, now),
                     "fw": self._fw_of(addr, now),
+                    "power_est": (
+                        estimate_europa_power(meta.get("poll_s"), meta.get("rail_off"))
+                        if self._board_of(addr) in (None, 0x11) else None
+                    ),
                     "push": (
                         {
                             "name": push[0],

@@ -34,6 +34,13 @@ void extflash_power_up(void)
 #endif
 }
 
+void extflash_open(void)
+{
+    extflash_power_up();
+    spi_init();
+    extflash_release_powerdown();
+}
+
 void extflash_power_down(void)
 {
 #if SHELF_FLASH_POWER_ON
@@ -60,17 +67,18 @@ void extflash_power_down(void)
     spi_select(SPI_DEV_FLASH);
     spi_transfer(CMD_DEEP_PD);
     spi_deselect(SPI_DEV_FLASH);
+    SPMODE = 0x00;
+    SPCLKSRC = 0x07;
     }
 }
 
-uint8_t extflash_probe(void)
+static void flash_cmd_addr(uint8_t cmd, uint32_t addr)
 {
-    uint8_t id[3];
-
-    extflash_read_jedec_id(id);
-    /* a chip that is not powered, or not on the bus, reads back all 0xFF or 0x00 */
-    return (id[0] != 0xFF || id[1] != 0xFF || id[2] != 0xFF) &&
-           (id[0] != 0x00 || id[1] != 0x00 || id[2] != 0x00);
+    spi_select(SPI_DEV_FLASH);
+    spi_transfer(cmd);
+    spi_transfer((uint8_t)(addr >> 16));
+    spi_transfer((uint8_t)(addr >> 8));
+    spi_transfer((uint8_t)addr);
 }
 
 void extflash_release_powerdown(void)
@@ -81,7 +89,7 @@ void extflash_release_powerdown(void)
     delay(50);                  /* tRES1: 3-35 us depending on the part */
 }
 
-void extflash_read_jedec_id(uint8_t id[3])
+void extflash_read_jedec_id(uint8_t __xdata id[3])
 {
     spi_select(SPI_DEV_FLASH);
     spi_transfer(CMD_JEDEC_ID);
@@ -91,13 +99,9 @@ void extflash_read_jedec_id(uint8_t id[3])
     spi_deselect(SPI_DEV_FLASH);
 }
 
-void extflash_read(uint32_t addr, uint8_t *buf, uint16_t len)
+void extflash_read(uint32_t addr, uint8_t __xdata *buf, uint16_t len) __reentrant
 {
-    spi_select(SPI_DEV_FLASH);
-    spi_transfer(CMD_READ);
-    spi_transfer((uint8_t)(addr >> 16));
-    spi_transfer((uint8_t)(addr >> 8));
-    spi_transfer((uint8_t)addr);
+    flash_cmd_addr(CMD_READ, addr);
     spi_read(buf, len);             /* clocks len bytes out of the chip */
     spi_deselect(SPI_DEV_FLASH);
 }
@@ -127,7 +131,7 @@ static void flash_write_enable(void)
     spi_deselect(SPI_DEV_FLASH);
 }
 
-uint8_t extflash_write(uint32_t addr, const uint8_t *buf, uint16_t len) __reentrant
+uint8_t extflash_write(uint32_t addr, const uint8_t __xdata *buf, uint16_t len) __reentrant
 {
     while (len) {
         uint16_t room = (uint16_t)(FLASH_PAGE - (addr & (FLASH_PAGE - 1)));
@@ -136,11 +140,7 @@ uint8_t extflash_write(uint32_t addr, const uint8_t *buf, uint16_t len) __reentr
         if (!extflash_wait_ready(FLASH_POLL_MS_PROGRAM))
             return 0;
         flash_write_enable();
-        spi_select(SPI_DEV_FLASH);
-        spi_transfer(CMD_PP);
-        spi_transfer((uint8_t)(addr >> 16));
-        spi_transfer((uint8_t)(addr >> 8));
-        spi_transfer((uint8_t)addr);
+        flash_cmd_addr(CMD_PP, addr);
         spi_write(buf, n);
         spi_deselect(SPI_DEV_FLASH);
 
@@ -157,11 +157,7 @@ uint8_t extflash_erase(uint32_t addr, uint16_t len) __reentrant
         if (!extflash_wait_ready(FLASH_POLL_MS_PROGRAM))
             return 0;
         flash_write_enable();
-        spi_select(SPI_DEV_FLASH);
-        spi_transfer(CMD_SE);
-        spi_transfer((uint8_t)(addr >> 16));
-        spi_transfer((uint8_t)(addr >> 8));
-        spi_transfer((uint8_t)addr);
+        flash_cmd_addr(CMD_SE, addr);
         spi_deselect(SPI_DEV_FLASH);
 
         addr += FLASH_SECTOR;

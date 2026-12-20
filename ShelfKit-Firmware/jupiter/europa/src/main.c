@@ -45,9 +45,12 @@ static uint16_t __xdata polls_done;
 /* the power summary's arithmetic, kept in XRAM: the tag has no internal RAM to
  * spare for 32-bit locals. pow_total_ms holds seconds inside pow_update() and is reused
  * as scratch by poll_cb(). */
-static uint32_t __xdata pow_awake_ms, pow_radio_ms, pow_asleep_s, pow_total_ms, pow_ua;
-static uint32_t __xdata pow_t, pow_q;   /* scratch: a span in ticks, and what it was scaled to */
-static uint32_t __xdata pow_uas;        /* charge since boot: 0.1 mA * ticks, then uA*s */
+static uint32_t __xdata pow_asleep_s, pow_total_ms, pow_ua;
+static uint32_t __xdata pow_t;
+static uint32_t __xdata pow_uas;
+#if SHELF_LOG_COMPILED
+static uint32_t __xdata pow_awake_ms, pow_radio_ms, pow_q;
+#endif
 /* work that must not run while the receiver is on: done by listen_cb() once it is parked */
 static uint8_t __xdata stats_due;
 static uint8_t __xdata fail_led_due;
@@ -119,13 +122,17 @@ static uint8_t __xdata cooldown_left;
 /* Arm the next check-in `seconds` from now, capped to one timer arm. */
 static void arm_poll(uint32_t seconds) __reentrant
 {
-    uint32_t arm = (seconds > SHELF_POLL_ARM_MAX_S) ? SHELF_POLL_ARM_MAX_S : seconds;
+    uint16_t arm = (seconds > SHELF_POLL_ARM_MAX_S) ? SHELF_POLL_ARM_MAX_S : (uint16_t)seconds;
 
     if (!arm)
         arm = 1;
     poll_due_s = seconds;
     wtimer0_remove(&poll_timer);
-    poll_timer.time = arm * SHELFHW_TICKS_PER_S;
+#if SHELF_WAKE_LPXOSC
+    poll_timer.time = (uint32_t)arm << 9;
+#else
+    poll_timer.time = (uint32_t)arm * SHELFHW_TICKS_PER_S;
+#endif
     wtimer0_addrelative(&poll_timer);
 }
 
@@ -133,7 +140,11 @@ static void arm_poll(uint32_t seconds) __reentrant
 static uint32_t next_interval(void) __reentrant
 {
     uint32_t interval = SHELF_POLL_INTERVAL_S;
+#if SHELF_WAKE_LPXOSC
+    uint32_t uptime_s = wtimer0_curtime() >> 9;
+#else
     uint32_t uptime_s = wtimer0_curtime() / SHELFHW_TICKS_PER_S;
+#endif
 
     if (fails) {
         if (fails >= SHELF_FAIL_TO_HOUR) {
@@ -181,47 +192,55 @@ static uint32_t next_interval(void) __reentrant
     return interval;
 }
 
+#if SHELF_LOG_COMPILED
 /* pow_q = pow_t wake-up-timer ticks in milliseconds (1000/512 = 125/64, 1000/640 = 125/80) */
 static void pow_ms(void)
 {
+#if SHELF_WAKE_LPXOSC
+    pow_q = (pow_t * 125u) >> 6;
+#else
     pow_q = pow_t * 125u / (SHELFHW_TICKS_PER_S / 8u);
+#endif
 }
+#endif
 
-/* The software ammeter's numbers, refreshed from the counters (currents: shelf_config.h).
- *
- * The currents of the active states are summed as ticks * 0.1 mA, which stays inside 32
- * bits for a day of receiver time, and only then turned into uA*s. Standby goes in at
- * 0.1 mA (85 uA in the datasheet): it only happens while the receiver is on, so it is a
- * rounding error next to that. Sleep and the transmitter bursts are added in uA*s directly.
- * The average is charge / uptime in seconds; the old sum in uA*ms wrapped after 16 days
- * asleep, and from then on the average came out far too low. Everything is file-scope
- * XRAM: a local or a parameter here costs internal RAM the tag does not have. */
 static void pow_update(void)
 {
     pow_t = shelfhw_radio_on_ticks();
+#if SHELF_LOG_COMPILED
     pow_ms();
     pow_radio_ms = pow_q;
+#endif
     pow_uas = pow_t * (SHELF_PWR_RADIO_UA / 100u)
             + img_rx_panel_ticks() * (SHELF_PWR_PANEL_UA / 100u);
 
     pow_t = shelfhw_awake_ticks();
+#if SHELF_LOG_COMPILED
     pow_ms();
     pow_awake_ms = pow_q;
+#endif
     pow_uas += pow_t * (SHELF_PWR_MCU_UA / 100u);
     pow_t += shelfhw_standby_ticks();               /* every tick not spent in Sleep */
-    pow_uas += shelfhw_standby_ticks();             /* Standby at 0.1 mA */
+    pow_uas += shelfhw_standby_ticks() * (SHELF_PWR_STANDBY_UA / 100u);
 
     pow_asleep_s = shelfhw_asleep_s();
-    pow_uas = pow_uas / SHELFHW_TICKS_PER_S * 100u
-            + pow_asleep_s * SHELF_PWR_SLEEP_UA
+#if SHELF_WAKE_LPXOSC
+    pow_uas = (pow_uas >> 9) * 100u
+            + pow_asleep_s * (RAIL_HOLD() ? SHELF_PWR_SLEEP_HOLD_UA : SHELF_PWR_SLEEP_OFF_UA)
             + sl_tx_frames * SHELF_PWR_TX_UAS;
-
-    pow_total_ms = pow_t / SHELFHW_TICKS_PER_S + pow_asleep_s;      /* uptime, in seconds */
+    pow_total_ms = (pow_t >> 9) + pow_asleep_s;
+#else
+    pow_uas = pow_uas / SHELFHW_TICKS_PER_S * 100u
+            + pow_asleep_s * (RAIL_HOLD() ? SHELF_PWR_SLEEP_HOLD_UA : SHELF_PWR_SLEEP_OFF_UA)
+            + sl_tx_frames * SHELF_PWR_TX_UAS;
+    pow_total_ms = pow_t / SHELFHW_TICKS_PER_S + pow_asleep_s;
+#endif
     pow_ua = pow_total_ms ? pow_uas / pow_total_ms : 0;
 }
 
 static void log_stats(void)
 {
+#if SHELF_LOG_COMPILED
     log_puts("stats req=");
     log_dec(sl_stats.tx_req);
     log_puts(" ok=");
@@ -238,9 +257,6 @@ static void log_stats(void)
     log_dec(sl_stats.rx_stray);
     log_nl();
 
-    /* Software ammeter: awake/radio in ms, asleep in s, counted since boot. pow_update()
-     * multiplies them - and the standby time, the frames sent and the panel's refresh
-     * time - by the currents in shelf_config.h. */
     pow_update();
 
     log_puts("pow awake=");
@@ -253,12 +269,12 @@ static void log_stats(void)
     log_dec32(pow_ua);
     log_puts("uA");
     if (pow_ua) {
-        /* 620 mAh CR2450 -> 620000 uAh; days = 620000 / uA / 24 */
         log_puts(" life=");
         log_dec32(25833u / pow_ua);
         log_puts("d");
     }
     log_nl();
+#endif
 }
 
 /* The listening window is over and nothing arrived: park the radio until the

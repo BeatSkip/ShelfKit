@@ -51,9 +51,9 @@ void spi_deselect(spi_dev_t dev);
 uint8_t spi_transfer(uint8_t byte);
 
 /* Write len bytes (received data is discarded). */
-void spi_write(const uint8_t *buf, uint16_t len);
+void spi_write(const uint8_t __xdata *buf, uint16_t len);
 
 /* Read len bytes, sending 0x00 on MOSI. */
-void spi_read(uint8_t *buf, uint16_t len);
+void spi_read(uint8_t __xdata *buf, uint16_t len);
 
 #endif /* SPI_H */

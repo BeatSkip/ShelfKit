@@ -126,14 +126,6 @@ void epd_open(void)
     epd_data(0x77);
 }
 
-void epd_init(void)
-{
-    epd_open();
-
-    /* Start with a clean white screen */
-    epd_clear(0xFF, 0xFF);
-}
-
 void epd_stream_begin(uint8_t cmd)
 {
     epd_cmd(cmd);
@@ -181,26 +173,6 @@ void epd_boot_sleep(void)
     epd_data(0xA5);
 }
 
-void epd_upload(uint8_t cmd, const uint8_t *plane, uint16_t len)
-{
-    epd_cmd(cmd);
-    spi_select(SPI_DEV_EPD);
-    while (len--)
-        spi_transfer(*plane++);
-    spi_deselect(SPI_DEV_EPD);
-}
-
-uint8_t epd_refresh(void)
-{
-    /* A BWR refresh takes ~15 s at room temperature and distinctly longer when
-     * the panel is cold, so the ceiling has to be generous: giving up early is
-     * not just a lost wait, the caller would then power the panel off in the
-     * middle of the waveform and the glass would keep the old image. 60000 is
-     * the largest value the uint16_t parameter can express; libmf's delay() is
-     * only roughly calibrated, so treat it as "up to a minute, and bounded". */
-    return epd_cmd_wait(0x12, 3000, 60000);     /* display refresh */
-}
-
 static uint8_t __xdata refresh_idle;
 
 void epd_refresh_begin(void)
@@ -212,30 +184,4 @@ void epd_refresh_begin(void)
 uint8_t epd_busy_active(void)
 {
     return EPD_BUSY != refresh_idle;
-}
-
-void epd_clear(uint8_t bw_byte, uint8_t red_byte)
-{
-    uint16_t i;
-
-    epd_cmd(0x10);                      /* black/white plane */
-    spi_select(SPI_DEV_EPD);
-    for (i = 0; i < EPD_PLANE_BYTES; i++)
-        spi_transfer(bw_byte);
-    spi_deselect(SPI_DEV_EPD);
-
-    epd_cmd(0x13);                      /* red plane */
-    spi_select(SPI_DEV_EPD);
-    for (i = 0; i < EPD_PLANE_BYTES; i++)
-        spi_transfer(red_byte);
-    spi_deselect(SPI_DEV_EPD);
-
-    (void)epd_refresh();
-}
-
-void epd_display(const uint8_t *bw_plane, const uint8_t *red_plane)
-{
-    epd_upload(0x10, bw_plane, EPD_PLANE_BYTES);
-    epd_upload(0x13, red_plane, EPD_PLANE_BYTES);
-    (void)epd_refresh();
 }
