@@ -4,10 +4,12 @@
 > Fleet name: **AXSDB**. Board card and current hardware status:
 > [Documentation/fleet/axsdb.md](../../../Documentation/fleet/axsdb.md)
 
-AXSDB replaces the FTDI MPSSE adapter with an RP2350. The firmware is only a pinned, timed bit
-bridge: the Python host in `../../tooling/axsdb_tool/` owns AX8052 opcodes, injected instructions,
-memory algorithms, normal unlock, page erase, word programming, and verification. It is not
-command-compatible with the vendor `axsdb.exe` and needs no FTDI driver.
+AXSDB replaces the FTDI MPSSE adapter with an RP2350. Protocol v1 exposes pinned, timed bit
+primitives (`S`/`R`/`I`/`H`/`P`/`D`/`V`), while protocol v2 adds a unified 15 MHz bidirectional
+PIO transceiver (`pio1`) and binary-framed batched debug, memory, and normal-unlock flash
+operations so flashing and debugging run at wire speed without per-instruction USB round-trips.
+The Python host in `../../tooling/axsdb_tool/` owns unlock keys, calibration protection, and image
+planning. It is not command-compatible with the vendor `axsdb.exe` and needs no FTDI driver.
 
 ## Target wiring
 
@@ -49,7 +51,9 @@ Normal enumeration is USB `CAFE:4014`, product `ShelfKit AXSDB (RP2350)`, with t
 as serial. `V` returns seven bytes: protocol version, firmware major/minor/patch, build low/high,
 and board ID `0xE2`.
 
-## USB-CDC line protocol
+## USB-CDC protocol
+
+### Protocol v1 (ASCII lines)
 
 Send ASCII lines terminated by `\n` (`\r` is ignored). Replies are `OK`, `OK <hex>`, or
 `ERR <text>`.
@@ -62,11 +66,34 @@ Send ASCII lines terminated by `\n` (`\r` is ignored). Replies are `OK`, `OK <he
 | `H <clocks>` | Generate idle clocks while driving DATA high |
 | `P <mask>` | Set the output mask: DBG_EN `01`, RST_N `02`, pull-up `04`, PB3 `08`, LEDs `10`/`20` |
 | `D` | Disconnect and release the target pins |
-| `V` | Return protocol/firmware/board version bytes |
+| `V` | Return protocol/firmware/board version bytes (`02 ...` for protocol v2) |
 
 Host frames contain six idle-one bits, a zero start bit, eight data bits LSB-first, and a one stop
 bit. Target replies use the same start/data/stop framing without the six idle bits. Reply frames
 can span read windows; the Python decoder handles that alignment.
+
+### Protocol v2 (binary packets)
+
+When a command starts with `0x02` (`STX`), the firmware switches to a binary frame
+`[0x02][op][len_lo][len_hi][payload...]` (up to 4096 bytes) and responds with
+`[0x02][status][len_lo][len_hi][payload...]` (`status = 0x00` OK, `0x01` ERR). Operations execute
+on a unified 15 MHz bidirectional PIO state machine (`axsdb_fast` on `pio1`, 10 cycles/clock at
+150 MHz) that switches `DBG_DATA` direction in a single PIO cycle and hardware-decodes target reply
+frames:
+
+| Opcode | Name | Purpose |
+|---|---|---|
+| `0x01` | `EXCHANGE` | Single send + hardware-decoded reply exchange in one USB round-trip |
+| `0x02` | `BATCH` | Execute multiple debug commands back-to-back with optional `0x01` ACK checks |
+| `0x10` | `READ_CODE` | Bulk code read (up to 4 KiB/packet) via `MOVC A,@A+PC`, saving/restoring `PC`, `ACC`, `CODECONFIG` |
+| `0x11` / `0x12` | `READ_XRAM` / `WRITE_XRAM` | Bulk XRAM access using `INC DPTR`, saving/restoring active `DPTR` and `ACC` |
+| `0x13` / `0x14` | `READ_IRAM` / `WRITE_IRAM` | Bulk IRAM access (direct `< 0x80`, `INC R0` `>= 0x80`, restoring `R0`) |
+| `0x15` / `0x16` | `READ_SFR` / `WRITE_SFR` | Contiguous SFR block read/write |
+| `0x20` | `FLASH_ERASE_PAGE` | Normal `NVKEY 41 → 78` unlock + 1 KiB page erase with local `NVBUSY` polling |
+| `0x21` | `FLASH_PROGRAM` | Normal unlock + `CODECONFIG = 0xD0` word programming (skips `0xFFFF`, caches `NVADDR1`/`NVDATA0`/`NVDATA1`, local `NVBUSY` polling) |
+
+`SerialTransport.probe_fast()` checks `V` once and uses protocol v2 automatically when
+`version[0] >= 2`, falling back to v1 on older adapters or fake transports.
 
 ## AX8052 host operations
 
@@ -107,13 +134,16 @@ rejected.
 
 ## Hardware verification
 
-On COM16, the full Europa image was flashed and read back through both the production CLI and the
-real server `Flasher` runner. All 63 application pages passed: 64,512 bytes compared, 17,901
-non-`0xFFFF` words, calibration unchanged, and the target left reset and running. The independent
-CLI `verify --full Release/shelfkit-europa-full-latest.hex` exited 0 with `verify ok`. The HTTP
-route is covered by the server smoke suite with a stubbed runner. The live server was restarted
-after the hardware run; the served Flash assets and RP2350-specific API validation were checked,
-with no flash active.
+On COM16 with RP2350 firmware `1.1.1-80` (protocol v2), a full Europa + bootloader image
+(`Release/shelfkit-europa-full-latest.hex`) was erased, programmed, and verified on real hardware:
+
+- Connect + unlock + halt: **7.3 ms**; `status()` round-trip: **0.15 ms/call**
+- Debug reads: XRAM 8 KiB in **127 ms** (64.3 KB/s), IRAM 256 B in **2.9 ms**, SFR 16 B in **0.5 ms**
+- Full 63-page erase (**356 ms**, 5.65 ms/page) + 17,901-word program (**923 ms**, 51.6 µs/word) +
+  64,512-byte readback verify (**1.24 s**, 51.9 KB/s) = **2.52 s total**
+- Calibration page unchanged (1,024 B) and target left reset and running (`status=20/0a`)
+- Independent CLI `verify --full` completed in **1.43 s** (`verify ok`), CLI incremental
+  `flash --full` in **1.97 s**, and server `rp2350.run_flash` in **2.67 s** (`result=ok`)
 
 ## Tests
 

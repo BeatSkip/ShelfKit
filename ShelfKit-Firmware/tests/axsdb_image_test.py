@@ -147,6 +147,14 @@ class FlashPlanTests(unittest.TestCase):
             verify_image(client, {0: client.flash[0] ^ 0xFF})
         verify_image(client, {0: client.flash[0], 1: client.flash[1]})
 
+    def test_flash_skips_pages_that_already_match(self) -> None:
+        client = MemoryClient()
+        image = {offset: client.flash[offset] for offset in range(p.FLASH_PAGE_SIZE)}
+        pages, words = flash_image(client, image)
+        self.assertEqual((pages, words), (0, 0))
+        self.assertEqual(client.erased, [])
+        self.assertEqual(client.programmed, [])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

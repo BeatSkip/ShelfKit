@@ -183,14 +183,17 @@ def flash_image(
     plans: list[tuple[int, bytes]] = []
     for page in pages:
         current = client.read_memory("code", page, p.FLASH_PAGE_SIZE)
-        plans.append((page, merge_page(image, page, current)))
+        merged = merge_page(image, page, current)
+        if merged != current:
+            plans.append((page, merged))
 
     words = 0
     for page, merged in plans:
         client.erase_page(page, **options)
         for offset in range(0, p.FLASH_PAGE_SIZE, FLASH_WRITE_CHUNK):
             chunk = merged[offset:offset + FLASH_WRITE_CHUNK]
-            words += client.program_block(page + offset, chunk, **options)
+            if chunk != b"\xFF" * len(chunk):
+                words += client.program_block(page + offset, chunk, **options)
         page_image = {page + offset: value for offset, value in enumerate(merged)}
         verify_image(client, page_image, allow_calibration=allow_calibration)
     return len(plans), words

@@ -46,28 +46,33 @@ def run_flash(flasher, port: str, file: Path, *, loader=_load_tooling) -> tuple[
         flasher._say(f"Connected to AX8052 through {port}; adapter response {version.hex()}")
 
         calibration = client.read_memory("code", p.CALIBRATION_PAGE, p.FLASH_PAGE_SIZE)
+        preflight: dict[int, bytes] = {}
         for index, page in enumerate(pages, 1):
             if flasher._cancel.is_set():
                 return "cancelled", None
-            client.read_memory("code", page, p.FLASH_PAGE_SIZE)
+            preflight[page] = client.read_memory("code", page, p.FLASH_PAGE_SIZE)
             flasher._step("connect", "running", f"Preflight {index}/{len(pages)} pages")
 
+        changed_pages = [
+            page for page in pages
+            if preflight[page] != expected[page:page + p.FLASH_PAGE_SIZE]
+        ]
+        skipped = len(pages) - len(changed_pages)
+        if skipped:
+            flasher._say(
+                f"Preflight complete · {len(changed_pages)} pages to write, {skipped} unchanged"
+            )
+
         flasher._advance("erase")
-        for index, page in enumerate(pages, 1):
+        for index, page in enumerate(changed_pages, 1):
             if flasher._cancel.is_set():
                 return "cancelled", None
-            flasher._step("erase", "running", f"Page {index}/{len(pages)} · 0x{page:04X}")
+            flasher._step("erase", "running", f"Page {index}/{len(changed_pages)} · 0x{page:04X}")
             client.erase_page(page)
             if flasher._cancel.is_set():
                 return "cancelled", None
-            words = 0
             page_image = expected[page:page + p.FLASH_PAGE_SIZE]
-            for offset in range(0, p.FLASH_PAGE_SIZE, image_mod.FLASH_WRITE_CHUNK):
-                if flasher._cancel.is_set():
-                    return "cancelled", None
-                words += client.program_block(
-                    page + offset, page_image[offset:offset + image_mod.FLASH_WRITE_CHUNK]
-                )
+            words = client.program_block(page, page_image)
             client.verify_block(page, page_image)
             flasher._say(f"Page 0x{page:04X} verified · {words} words")
 

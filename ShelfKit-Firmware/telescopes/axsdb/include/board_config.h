@@ -39,14 +39,44 @@
 #define AXSDB_MASK_LED_GREEN 0x10u
 #define AXSDB_MASK_LED_RED  0x20u
 
-#define AXSDB_PROTOCOL_VERSION 0x01u
-#define AXSDB_CLOCK_HZ        15000000u
-/* Two PIO instructions make one clock period (rising then falling). */
-#define AXSDB_SM_HZ           30000000u
-#define AXSDB_MAX_SEND_BYTES  32u
-#define AXSDB_MAX_READ_CLOCKS 1024u
-#define AXSDB_MAX_READ_BYTES  (AXSDB_MAX_READ_CLOCKS / 8u)
-#define AXSDB_MAX_IDLE_CLOCKS 1000000u
-#define AXSDB_PIO_TIMEOUT_MS  1000u
+#define AXSDB_PROTOCOL_VERSION  0x02u
+#define AXSDB_CLOCK_HZ          15000000u
+/* Two PIO instructions make one clock period in the v1 programs. */
+#define AXSDB_SM_HZ             30000000u
+/* Ten PIO cycles (5 high, 5 low) make one clock period in the v2 fast program. */
+#define AXSDB_FAST_SM_HZ        (AXSDB_CLOCK_HZ * 10u)
+#define AXSDB_MAX_SEND_BYTES    32u
+#define AXSDB_MAX_READ_CLOCKS   1024u
+#define AXSDB_MAX_READ_BYTES    (AXSDB_MAX_READ_CLOCKS / 8u)
+#define AXSDB_MAX_IDLE_CLOCKS   1000000u
+#define AXSDB_PIO_TIMEOUT_MS    1000u
+#define AXSDB_FLASH_TIMEOUT_MS  2000u
+#define AXSDB_USB_RX_TIMEOUT_MS 2000u
+#define AXSDB_REPLY_TIMEOUT_CLKS 128u
+#define AXSDB_AUTO_TAIL_CLKS    32u
+
+/* Binary v2 USB-CDC framing: [0x02][op/status][len_lo][len_hi][payload...]. */
+#define AXSDB_BIN_MAGIC         0x02u
+#define AXSDB_BIN_OK            0x00u
+#define AXSDB_BIN_ERR           0x01u
+#define AXSDB_BIN_MAX_PAYLOAD   4096u
+
+/* Binary v2 opcodes. */
+#define AXSDB_BIN_OP_EXCHANGE         0x01u
+#define AXSDB_BIN_OP_BATCH            0x02u
+#define AXSDB_BIN_OP_READ_CODE        0x10u
+#define AXSDB_BIN_OP_READ_XRAM        0x11u
+#define AXSDB_BIN_OP_WRITE_XRAM       0x12u
+#define AXSDB_BIN_OP_READ_IRAM        0x13u
+#define AXSDB_BIN_OP_WRITE_IRAM       0x14u
+#define AXSDB_BIN_OP_READ_SFR         0x15u
+#define AXSDB_BIN_OP_WRITE_SFR        0x16u
+#define AXSDB_BIN_OP_FLASH_ERASE_PAGE 0x20u
+#define AXSDB_BIN_OP_FLASH_PROGRAM    0x21u
+
+/* BIN_OP_BATCH sub-op control flags (bits 3:0 hold expected reply count). */
+#define AXSDB_BATCH_COUNT_MASK  0x0Fu
+#define AXSDB_BATCH_OMIT_REPLY  0x40u
+#define AXSDB_BATCH_CHECK_ACK   0x80u
 
 #endif /* AXSDB_BOARD_CONFIG_H */

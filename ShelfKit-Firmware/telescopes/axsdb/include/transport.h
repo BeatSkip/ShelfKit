@@ -14,4 +14,21 @@ const char *transport_set_pins(uint8_t mask);
 const char *transport_disconnect(void);
 void transport_version(uint8_t *output, size_t *output_length);
 
+/* High-speed v2 operations executed on the unified PIO transceiver. */
+const char *transport_exchange(const uint8_t *tx, size_t tx_len,
+                               uint8_t expected_replies, uint16_t timeout_clocks,
+                               uint8_t *rx, size_t *rx_len);
+const char *transport_batch(const uint8_t *cmds, size_t cmds_len,
+                            uint8_t *out, size_t out_cap, size_t *out_len);
+const char *transport_read_code(uint16_t addr, uint16_t length, uint8_t *out);
+const char *transport_read_xram(uint16_t addr, uint16_t length, uint8_t *out);
+const char *transport_write_xram(uint16_t addr, const uint8_t *data, uint16_t length);
+const char *transport_read_iram(uint8_t addr, uint16_t length, uint8_t *out);
+const char *transport_write_iram(uint8_t addr, const uint8_t *data, uint16_t length);
+const char *transport_read_sfr(uint8_t addr, uint8_t length, uint8_t *out);
+const char *transport_write_sfr(uint8_t addr, const uint8_t *data, uint8_t length);
+const char *transport_flash_erase_page(uint16_t addr);
+const char *transport_flash_program(uint16_t addr, const uint8_t *data,
+                                    uint16_t length, uint16_t *written_out);
+
 #endif /* AXSDB_TRANSPORT_H */

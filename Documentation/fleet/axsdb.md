@@ -14,7 +14,7 @@
 | **Flash with** | RP2350 BOOTSEL or a 1200-baud touch, then `picotool load -v -x Release/shelfkit-axsdb-latest.uf2`; AX8052 targets through `python ShelfKit-Firmware/tooling/axsdb.py --port COMx ...` or the server Flash method **RP2350 AXSDB** (`rp2350`) |
 | **USB identity** | `CAFE:4014`, product `ShelfKit AXSDB (RP2350)`, serial = RP2350 unique ID |
 | **Talks to** | AX8052 debug targets; the PC over USB CDC |
-| **Status** | **Verified:** RP2350 firmware 1.1.1-77 on COM16; full AX8052 application + bootloader flash and readback passed through both the CLI and the real server runner (64,512 bytes, calibration unchanged, target running) |
+| **Status** | **Verified:** RP2350 firmware 1.1.1-80 (protocol v2) on COM16; full 63-page Europa erase + 17,901-word program + 64,512-byte verify in 2.52 s (calibration unchanged, target running) |
 | **Units** | one RP2350 adapter, serial `040451C243BB27B3` |
 | **Skill / deep docs** | [`telescopes/axsdb/README.md`](../../ShelfKit-Firmware/telescopes/axsdb/README.md): wiring, line protocol, build and host commands |
 
@@ -74,17 +74,16 @@ adapter port is closed during the transfer and reopened afterwards.
 
 ## Status
 
-- RP2350 firmware 1.1.1-77 is flashed; USB version responses and AX8052 connect/unlock work.
-- The full `Release/shelfkit-europa-full-latest.hex` image was programmed and independently
-  verified through the CLI: all 63 application pages, 64,512 bytes compared, 17,901 non-`0xFFFF`
-  words, calibration unchanged, and the target reset and running. The production
-  `axsdb.py verify --full ...` command exited 0 with `verify ok`.
-- The real server `Flasher.start("rp2350", ..., port="COM16")` run also finished with `result=ok`,
-  all four steps done, 64,512 bytes verified, calibration unchanged, and `Target running`.
-  HTTP `POST /api/flash` coverage uses a stubbed runner in the smoke suite. The live server was
-  restarted after the hardware run; its served Flash assets and RP2350-specific API validation
-  were checked, with no flash active.
-- Host protocol/client/image/serial/CLI suites pass.
+- RP2350 firmware `1.1.1-80` (protocol v2 binary framing + unified 15 MHz `pio1` transceiver) is
+  flashed on COM16; backwards-compatible with v1 ASCII commands.
+- Full `Release/shelfkit-europa-full-latest.hex` hardware benchmark on COM16:
+  - Connect/unlock/halt **7.3 ms**, `status()` **0.15 ms/call**, XRAM 8 KiB **127 ms** (64.3 KB/s),
+    IRAM 256 B **2.9 ms**, SFR 16 B **0.5 ms**.
+  - Full 63-page erase (**356 ms**) + 17,901-word program (**923 ms**, 51.6 µs/word) + 64,512-byte
+    verify (**1.24 s**, 51.9 KB/s) = **2.52 s total**; calibration unchanged; target reset and running.
+- CLI `axsdb.py verify --full` passed in **1.43 s** (`verify ok`), CLI incremental `flash --full`
+  passed in **1.97 s**, and server `rp2350.run_flash` passed in **2.67 s** (`result=ok`).
+- Host protocol/client/image/serial/CLI and server RP2350/smoke suites pass.
 
 ## Sources
 

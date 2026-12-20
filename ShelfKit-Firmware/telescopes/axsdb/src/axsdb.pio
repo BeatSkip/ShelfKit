@@ -1,7 +1,13 @@
-; AX8052 debug-wire bit transport.  The state-machine clock is twice the
-; DBG_CLK frequency: each clock has a rising-edge instruction and a
-; falling-edge instruction.  Host data changes on rising edges; target data
-; is sampled on falling edges.
+; AX8052 debug-wire bit transport.
+;
+; The v1 programs (axsdb_send, axsdb_read, axsdb_idle) run on pio0 at twice
+; the DBG_CLK frequency (30 MHz for 15 MHz DBG_CLK): host data changes on
+; rising edges and target data is sampled on falling edges.
+;
+; The v2 program (axsdb_fast) runs on pio1 at 10x DBG_CLK (150 MHz, clkdiv 1
+; on RP2350): 5 cycles HIGH and 5 cycles LOW per DBG_CLK with identical rising
+; drive and falling sample points, bidirectional pindirs switching without
+; GPIO remuxing, and hardware start/data/stop reply decoding.
 
 .program axsdb_send
 .side_set 1
@@ -48,3 +54,57 @@ loop:
     mov isr, null side 0
     push block side 0
     jmp start side 0
+
+; Unified 15 MHz bidirectional transceiver for v2 bulk and batched commands.
+; TX FIFO words (right-shifted OSR):
+;   bit 0 == 0, bits [16:1] != 0: send 16-bit host frame (LSB first).
+;   bit 0 == 0, bits [16:1] == 0: release DBG_DATA and push 0 completion word.
+;   bit 0 == 1: release DBG_DATA, wait up to (bits [16:1] + 1) clocks for a
+;               zero start bit, sample 8 data bits + 1 stop bit into ISR[31:23]
+;               (bit 31 = stop bit, bits [30:23] = data), and push. Pushes
+;               0xFFFFFFFF on timeout.
+.program axsdb_fast
+.side_set 1
+start:
+    pull block          side 0
+    out x, 1            side 0
+    jmp !x, do_send     side 0
+
+do_read:
+    set pindirs, 0      side 0
+    out x, 16           side 0
+    mov isr, null       side 0
+wait_start:
+    nop                 side 1 [4]
+    jmp pin, still_idle side 0 [2]
+    set y, 8            side 0 [1]
+read_bits:
+    nop                 side 1 [4]
+    in pins, 1          side 0 [3]
+    jmp y--, read_bits  side 0
+    push block          side 0
+    jmp start           side 0
+
+still_idle:
+    jmp x--, wait_start side 0 [1]
+    mov isr, ~null      side 0
+    push block          side 0
+    jmp start           side 0
+
+do_send:
+    out y, 16           side 0
+    jmp !y, do_sync     side 0
+    mov osr, y          side 0
+    set pins, 1         side 0
+    set pindirs, 1      side 0
+    set x, 15           side 0
+send_bits:
+    out pins, 1         side 1 [4]
+    jmp x--, send_bits  side 0 [4]
+    jmp start           side 0
+
+do_sync:
+    set pindirs, 0      side 0
+    mov isr, null       side 0
+    push block          side 0
+    jmp start           side 0

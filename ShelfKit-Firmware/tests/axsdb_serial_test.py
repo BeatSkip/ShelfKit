@@ -19,6 +19,7 @@ class FakeSerial:
         self.responses = list(responses)
         self.written: list[bytes] = []
         self.closed = False
+        self._rx_buf = bytearray()
 
     def write(self, data: bytes) -> int:
         self.written.append(data)
@@ -30,8 +31,21 @@ class FakeSerial:
     def readline(self) -> bytes:
         return self.responses.pop(0) if self.responses else b""
 
+    def read(self, size: int = 1) -> bytes:
+        if not self._rx_buf and self.responses:
+            self._rx_buf.extend(self.responses.pop(0))
+        if not self._rx_buf:
+            return b""
+        chunk = bytes(self._rx_buf[:size])
+        del self._rx_buf[:size]
+        return chunk
+
     def close(self) -> None:
         self.closed = True
+
+
+def bin_reply(status: int, payload: bytes = b"") -> bytes:
+    return bytes((0x02, status, len(payload) & 0xFF, len(payload) >> 8)) + payload
 
 
 class SerialTransportTests(unittest.TestCase):
@@ -85,6 +99,62 @@ class SerialTransportTests(unittest.TestCase):
             transport.read(7)
         with self.assertRaises(DebugError):
             transport.read(32)
+
+    def test_probe_fast_detects_v1_and_v2(self) -> None:
+        s1 = FakeSerial([b"OK 010101014d00e2\n"])
+        t1 = SerialTransport("FAKE", serial_factory=lambda **kwargs: s1)
+        self.assertFalse(t1.probe_fast())
+        self.assertEqual(s1.written, [b"V\n"])
+
+        s2 = FakeSerial([b"OK 020101014e00e2\n"])
+        t2 = SerialTransport("FAKE", serial_factory=lambda **kwargs: s2)
+        self.assertTrue(t2.probe_fast())
+        self.assertTrue(t2.probe_fast())  # cached, no second V command
+        self.assertEqual(s2.written, [b"V\n"])
+
+    def test_binary_v2_exchange_batch_and_bulk_ops(self) -> None:
+        serial = FakeSerial([
+            bin_reply(0x00, b"\x55\x01"),         # exchange
+            bin_reply(0x00, b"\x22\x08"),         # batch
+            bin_reply(0x00, b"\xAA" * 4096),      # read_code chunk 1
+            bin_reply(0x00, b"\xBB" * 4),         # read_code chunk 2
+            bin_reply(0x00, b""),                 # flash_erase_page
+            bin_reply(0x00, b"\x02\x00"),         # flash_program (2 words)
+        ])
+        transport = SerialTransport("FAKE", serial_factory=lambda **kwargs: serial)
+        self.assertEqual(
+            transport.exchange(b"\x62\x85\x91\x8F", expected_replies=2, timeout_clocks=128),
+            b"\x55\x01",
+        )
+        self.assertEqual(
+            transport.batch([(b"\x35", 1, False, False), (b"\x36", 1, False, False)]),
+            b"\x22\x08",
+        )
+        self.assertEqual(transport.read_code(0x0000, 4100), b"\xAA" * 4096 + b"\xBB" * 4)
+        transport.flash_erase_page(0x0400)
+        self.assertEqual(transport.flash_program(0x0400, b"\xFF\xFF\xFF\xFF"), 0)
+        self.assertEqual(transport.flash_program(0x0400, b"\x11\x22\x33\x44"), 2)
+        self.assertEqual(len(serial.written), 6)
+        self.assertEqual(serial.written[0][:2], b"\x02\x01")
+        self.assertEqual(serial.written[1][:2], b"\x02\x02")
+        self.assertEqual(serial.written[2], b"\x02\x10\x04\x00\x00\x00\x00\x10")
+        self.assertEqual(serial.written[3], b"\x02\x10\x04\x00\x00\x10\x04\x00")
+        self.assertEqual(serial.written[4], b"\x02\x20\x02\x00\x00\x04")
+        self.assertEqual(serial.written[5], b"\x02\x21\x06\x00\x00\x04\x11\x22\x33\x44")
+
+    def test_binary_v2_errors_and_timeouts_raise_debug_error(self) -> None:
+        serial = FakeSerial([
+            bin_reply(0x01, b"target reply timeout"),
+            b"\x99\x00\x00\x00",
+            b"",
+        ])
+        transport = SerialTransport("FAKE", serial_factory=lambda **kwargs: serial)
+        with self.assertRaisesRegex(DebugError, "target reply timeout"):
+            transport.flash_erase_page(0x0400)
+        with self.assertRaisesRegex(DebugError, "magic"):
+            transport.flash_erase_page(0x0400)
+        with self.assertRaisesRegex(DebugError, "timeout"):
+            transport.flash_erase_page(0x0400)
 
 
 if __name__ == "__main__":

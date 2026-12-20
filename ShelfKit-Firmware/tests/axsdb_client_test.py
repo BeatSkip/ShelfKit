@@ -416,5 +416,131 @@ class ClientTests(unittest.TestCase):
             self.client.read_sfr(0xB1)
 
 
+class FastFakeTarget(FakeTarget):
+    """FakeTarget extended with protocol v2 fast-path methods."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.fast_calls: list[str] = []
+        self.fail_flash = False
+
+    def probe_fast(self) -> bool:
+        return True
+
+    def exchange(
+        self, command: bytes, *, expected_replies: int = 0xFF, timeout_clocks: int = 128
+    ) -> bytes:
+        self.fast_calls.append("exchange")
+        self.send(command)
+        decoder = p.ReplyDecoder()
+        values = decoder.feed(self.read(max(timeout_clocks, 64)))
+        decoder.finish()
+        if not values:
+            raise DebugError("target reply timeout")
+        return bytes(values)
+
+    def batch(self, ops) -> bytes:
+        self.fast_calls.append("batch")
+        out = bytearray()
+        for tx, exp_rx, check_ack, omit in ops:
+            rx = self.exchange(tx, expected_replies=exp_rx)
+            if check_ack:
+                if rx[-1] != 0x01:
+                    raise DebugError("unexpected batch ack")
+                if not omit:
+                    out.extend(rx[:-1])
+            elif not omit:
+                out.extend(rx)
+        return bytes(out)
+
+    def read_code(self, address: int, length: int) -> bytes:
+        self.fast_calls.append("read_code")
+        return bytes(self.flash[address:address + length])
+
+    def read_xram(self, address: int, length: int) -> bytes:
+        self.fast_calls.append("read_xram")
+        return bytes(self.xram[address:address + length])
+
+    def write_xram(self, address: int, data: bytes) -> None:
+        self.fast_calls.append("write_xram")
+        self.xram[address:address + len(data)] = data
+
+    def read_iram(self, address: int, length: int) -> bytes:
+        self.fast_calls.append("read_iram")
+        return bytes(self.iram[address:address + length])
+
+    def write_iram(self, address: int, data: bytes) -> None:
+        self.fast_calls.append("write_iram")
+        self.iram[address:address + len(data)] = data
+
+    def read_sfr_block(self, address: int, length: int) -> bytes:
+        self.fast_calls.append("read_sfr_block")
+        return bytes(self.sfr.get(address + i, 0) for i in range(length))
+
+    def write_sfr_block(self, address: int, data: bytes) -> None:
+        self.fast_calls.append("write_sfr_block")
+        for i, value in enumerate(data):
+            self.sfr[address + i] = value
+
+    def flash_erase_page(self, address: int) -> None:
+        self.fast_calls.append("flash_erase_page")
+        if self.fail_flash:
+            raise DebugError("the flash controller is locked")
+        self.flash[address:address + p.FLASH_PAGE_SIZE] = b"\xFF" * p.FLASH_PAGE_SIZE
+
+    def flash_program(self, address: int, data: bytes) -> int:
+        self.fast_calls.append("flash_program")
+        if self.fail_flash:
+            raise DebugError("timed out waiting for NVBUSY to clear")
+        written = 0
+        for offset in range(0, len(data), 2):
+            if data[offset] == 0xFF and data[offset + 1] == 0xFF:
+                continue
+            self.flash[address + offset] &= data[offset]
+            self.flash[address + offset + 1] &= data[offset + 1]
+            written += 1
+        return written
+
+
+class FastClientTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.target = FastFakeTarget()
+        self.client = AxdbgClient(self.target, poll_interval=0)
+
+    def test_fast_path_debug_and_memory_ops(self) -> None:
+        version = self.client.connect()
+        self.assertEqual(version, b"\x01\x02\x03")
+        self.assertEqual(self.client.status()[0] & p.STATUS_DBGUNLOCK, p.STATUS_DBGUNLOCK)
+        self.client.write_pc(0x2345)
+        self.assertEqual(self.client.read_pc(), 0x2345)
+        self.client.write_memory("sfr", 0xB1, b"\x12\x34")
+        self.assertEqual(self.client.read_memory("sfr", 0xB1, 2), b"\x12\x34")
+        self.client.write_memory("iram", 0x7E, b"\xAA\xBB\xCC\xDD")
+        self.assertEqual(self.client.read_memory("iram", 0x7E, 4), b"\xAA\xBB\xCC\xDD")
+        self.client.write_memory("xram", 0x0100, b"\xDE\xAD\xBE\xEF")
+        self.assertEqual(self.client.read_memory("xram", 0x0100, 4), b"\xDE\xAD\xBE\xEF")
+        for expected_call in (
+            "batch", "read_sfr_block", "write_sfr_block",
+            "read_iram", "write_iram", "read_xram", "write_xram",
+        ):
+            self.assertIn(expected_call, self.target.fast_calls)
+
+    def test_fast_path_flash_erase_program_verify_and_errors(self) -> None:
+        self.client.connect()
+        self.client.erase_page(0x0400)
+        self.assertEqual(self.client.program_block(0x0400, b"\xFF" * 16), 0)
+        self.assertNotIn("flash_program", self.target.fast_calls)
+        written = self.client.program_block(0x0400, b"\x11\x22\xFF\xFF\x33\x44")
+        self.assertEqual(written, 2)
+        self.client.verify_block(0x0400, b"\x11\x22\xFF\xFF\x33\x44")
+        with self.assertRaises(FlashError):
+            self.client.erase_page(p.CALIBRATION_PAGE)
+        self.target.fail_flash = True
+        with self.assertRaises(FlashError):
+            self.client.erase_page(0x0400)
+        with self.assertRaises(FlashError):
+            self.client.program_block(0x0400, b"\x00\x00")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

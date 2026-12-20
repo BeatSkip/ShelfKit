@@ -87,6 +87,50 @@ FLASH_SIZE = 0x10000
 FLASH_PAGE_SIZE = 0x400
 CALIBRATION_PAGE = 0xFC00
 
+# Binary v2 USB-CDC framing and opcodes (must match telescopes/axsdb/include/board_config.h).
+BIN_MAGIC = 0x02
+BIN_OK = 0x00
+BIN_ERR = 0x01
+BIN_MAX_PAYLOAD = 4096
+
+BIN_OP_EXCHANGE = 0x01
+BIN_OP_BATCH = 0x02
+BIN_OP_READ_CODE = 0x10
+BIN_OP_READ_XRAM = 0x11
+BIN_OP_WRITE_XRAM = 0x12
+BIN_OP_READ_IRAM = 0x13
+BIN_OP_WRITE_IRAM = 0x14
+BIN_OP_READ_SFR = 0x15
+BIN_OP_WRITE_SFR = 0x16
+BIN_OP_FLASH_ERASE_PAGE = 0x20
+BIN_OP_FLASH_PROGRAM = 0x21
+
+BATCH_COUNT_MASK = 0x0F
+BATCH_OMIT_REPLY = 0x40
+BATCH_CHECK_ACK = 0x80
+
+
+def encode_batch(ops: Iterable[tuple[bytes, int, bool, bool]]) -> bytes:
+    """Encode (tx_bytes, expected_replies, check_ack, omit_reply) tuples for BIN_OP_BATCH."""
+    out = bytearray()
+    for tx, expected_replies, check_ack, omit_reply in ops:
+        tx = bytes(tx)
+        if not 1 <= len(tx) <= 32:
+            raise ValueError("batch command length must be 1..32 bytes")
+        if not 0 <= expected_replies <= 15:
+            raise ValueError("batch expected_replies must be 0..15")
+        if check_ack and expected_replies == 0:
+            raise ValueError("batch check_ack requires at least one reply byte")
+        ctrl = expected_replies
+        if check_ack:
+            ctrl |= BATCH_CHECK_ACK
+        if omit_reply:
+            ctrl |= BATCH_OMIT_REPLY
+        out.append(len(tx))
+        out.append(ctrl)
+        out.extend(tx)
+    return bytes(out)
+
 
 class ReplyError(ValueError):
     """A target reply was malformed, truncated, or absent."""

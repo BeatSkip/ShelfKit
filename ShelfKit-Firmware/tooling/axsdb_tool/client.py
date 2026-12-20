@@ -67,6 +67,7 @@ class AxdbgClient:
         self._monotonic = monotonic
         self._connected = False
         self._halted = False
+        self._fast = False
         self.version = b""
 
     def _require_connected(self) -> None:
@@ -79,6 +80,12 @@ class AxdbgClient:
             raise DebugError("the CPU is running; halt it before memory or flash access")
 
     def _exchange(self, command: bytes, clocks: int) -> list[int]:
+        if self._fast:
+            return list(
+                self.transport.exchange(
+                    bytes(command), expected_replies=0xFF, timeout_clocks=max(clocks, 128)
+                )
+            )
         self.transport.send(bytes(command))
         decoder = p.ReplyDecoder()
         try:
@@ -89,7 +96,14 @@ class AxdbgClient:
         return values
 
     def _command(self, command: bytes, *, replies: int = 1, clocks: int = 32) -> list[int]:
-        values = self._exchange(command, clocks)
+        if self._fast:
+            values = list(
+                self.transport.exchange(
+                    bytes(command), expected_replies=replies, timeout_clocks=max(clocks, 128)
+                )
+            )
+        else:
+            values = self._exchange(command, clocks)
         if len(values) != replies:
             raise DebugError(
                 f"target returned {len(values)} reply bytes for {command.hex()}, expected {replies}"
@@ -122,6 +136,8 @@ class AxdbgClient:
         if len(key) != 8:
             raise ValueError("the AX8052 debug key is exactly 8 bytes")
         self.disconnect()
+        probe_fast = getattr(self.transport, "probe_fast", None)
+        self._fast = bool(probe_fast()) if callable(probe_fast) else False
         try:
             base = p.PIN_RST_N | p.PIN_DBG_EN | p.PIN_DATA_PULL
             self.transport.set_pins(base)  # PB3 low: wake a deep-sleeping target.
@@ -131,18 +147,36 @@ class AxdbgClient:
             self.transport.send(b"\xFF" * 16)
             self.transport.idle(128, drive_high=True)
             self._read_resync()
-            self._command(bytes((p.OP_GET_STATUS,)))
-            self._command(bytes((p.OP_GET_STATUS2,)))
-            unlock = self._command(bytes((p.OP_UNLOCK,)) + key, clocks=64)
+            if self._fast:
+                self.transport.batch([
+                    (bytes((p.OP_GET_STATUS,)), 1, False, False),
+                    (bytes((p.OP_GET_STATUS2,)), 1, False, False),
+                ])
+            else:
+                self._command(bytes((p.OP_GET_STATUS,)))
+                self._command(bytes((p.OP_GET_STATUS2,)))
+            unlock = self._command(bytes((p.OP_UNLOCK,)) + key, clocks=256 if self._fast else 64)
             if unlock != [0x01]:
                 raise LockedError("the target rejected the 64-bit debug key")
-            status = self._command(bytes((p.OP_GET_STATUS,)))[0]
-            if not status & p.STATUS_DBGUNLOCK:
-                raise LockedError("the target is still debug locked after the unlock command")
-            self.version = bytes(
-                self._command(bytes((opcode,)))[0]
-                for opcode in (p.OP_GET_VERSION_A, p.OP_GET_VERSION_B, p.OP_GET_VERSION_C)
-            )
+            if self._fast:
+                reply = self.transport.batch([
+                    (bytes((p.OP_GET_STATUS,)), 1, False, False),
+                    (bytes((p.OP_GET_VERSION_A,)), 1, False, False),
+                    (bytes((p.OP_GET_VERSION_B,)), 1, False, False),
+                    (bytes((p.OP_GET_VERSION_C,)), 1, False, False),
+                ])
+                status = reply[0]
+                if not status & p.STATUS_DBGUNLOCK:
+                    raise LockedError("the target is still debug locked after the unlock command")
+                self.version = bytes(reply[1:4])
+            else:
+                status = self._command(bytes((p.OP_GET_STATUS,)))[0]
+                if not status & p.STATUS_DBGUNLOCK:
+                    raise LockedError("the target is still debug locked after the unlock command")
+                self.version = bytes(
+                    self._command(bytes((opcode,)))[0]
+                    for opcode in (p.OP_GET_VERSION_A, p.OP_GET_VERSION_B, p.OP_GET_VERSION_C)
+                )
             self._halt()
         except Exception:
             self.disconnect()
@@ -161,6 +195,12 @@ class AxdbgClient:
 
     def status(self) -> tuple[int, int]:
         self._require_connected()
+        if self._fast:
+            reply = self.transport.batch([
+                (bytes((p.OP_GET_STATUS,)), 1, False, False),
+                (bytes((p.OP_GET_STATUS2,)), 1, False, False),
+            ])
+            return reply[0], reply[1]
         status = self._command(bytes((p.OP_GET_STATUS,)))[0]
         status2 = self._command(bytes((p.OP_GET_STATUS2,)))[0]
         return status, status2
@@ -212,6 +252,12 @@ class AxdbgClient:
 
     def read_pc(self) -> int:
         self._require_connected()
+        if self._fast:
+            reply = self.transport.batch([
+                (bytes((p.OP_READ_PC_H,)), 1, False, False),
+                (bytes((p.OP_READ_PC_L,)), 1, False, False),
+            ])
+            return (reply[0] << 8) | reply[1]
         high = self._command(bytes((p.OP_READ_PC_H,)))[0]
         low = self._command(bytes((p.OP_READ_PC_L,)))[0]
         return (high << 8) | low
@@ -220,6 +266,12 @@ class AxdbgClient:
         self._require_halted()
         if not 0 <= address <= 0xFFFF:
             raise ValueError("PC is a 16-bit address")
+        if self._fast:
+            self.transport.batch([
+                (bytes((p.OP_WRITE_PC_L, address & 0xFF)), 1, True, True),
+                (bytes((p.OP_WRITE_PC_H, address >> 8)), 1, True, True),
+            ])
+            return
         self._command(bytes((p.OP_WRITE_PC_L, address & 0xFF)))
         self._command(bytes((p.OP_WRITE_PC_H, address >> 8)))
 
@@ -227,6 +279,13 @@ class AxdbgClient:
         self._require_halted()
         if not 0x80 <= address <= 0xFF:
             raise ValueError("an SFR address is 0x80..0xFF")
+        if self._fast:
+            reply = self.transport.exchange(
+                p.exec_instruction(bytes((0x85, address, p.WBTEST))), expected_replies=2
+            )
+            if len(reply) != 2 or reply[1] != 0x01:
+                raise DebugError(f"SFR 0x{address:02X} read returned unexpected reply {reply.hex()}")
+            return reply[0]
         value = self._exec(bytes((0x85, address, p.WBTEST)))
         if value is None:
             raise DebugError(f"SFR 0x{address:02X} read returned no WBTEST value")
@@ -236,6 +295,13 @@ class AxdbgClient:
         self._require_halted()
         if not 0x80 <= address <= 0xFF or not 0 <= value <= 0xFF:
             raise ValueError("SFR writes need an SFR address and a byte value")
+        if self._fast:
+            reply = self.transport.exchange(
+                p.exec_instruction(bytes((0x75, address, value))), expected_replies=1
+            )
+            if reply != b"\x01":
+                raise DebugError(f"SFR 0x{address:02X} write returned unexpected reply {reply.hex()}")
+            return
         self._exec(bytes((0x75, address, value)))
 
     def _save_dptr_acc(self) -> tuple[int, int, int, int, int]:
@@ -277,12 +343,22 @@ class AxdbgClient:
             if address < 0x80:
                 raise ValueError("an SFR address is 0x80..0xFF")
             self._range(address, length, 0x100, space)
+            if not length:
+                return b""
+            if self._fast:
+                return self.transport.read_sfr_block(address, length)
             return bytes(self.read_sfr(address + offset) for offset in range(length))
         if space not in ("xram", "iram", "code"):
             raise ValueError("space must be 'sfr', 'xram', 'iram', or 'code'")
         self._range(address, length, 0x100 if space == "iram" else 0x10000, space)
         if not length:
             return b""
+        if self._fast:
+            if space == "code":
+                return self.transport.read_code(address, length)
+            if space == "xram":
+                return self.transport.read_xram(address, length)
+            return self.transport.read_iram(address, length)
 
         if space == "iram":
             saved_r0 = self._save_r0()
@@ -343,6 +419,11 @@ class AxdbgClient:
             if address < 0x80:
                 raise ValueError("an SFR address is 0x80..0xFF")
             self._range(address, len(data), 0x100, space)
+            if not data:
+                return
+            if self._fast:
+                self.transport.write_sfr_block(address, data)
+                return
             for offset, value in enumerate(data):
                 self.write_sfr(address + offset, value)
             return
@@ -350,6 +431,12 @@ class AxdbgClient:
             raise ValueError("write space must be 'sfr', 'xram', or 'iram'")
         self._range(address, len(data), 0x100 if space == "iram" else 0x10000, space)
         if not data:
+            return
+        if self._fast:
+            if space == "xram":
+                self.transport.write_xram(address, data)
+            else:
+                self.transport.write_iram(address, data)
             return
 
         if space == "iram":
@@ -404,6 +491,12 @@ class AxdbgClient:
         if address & (p.FLASH_PAGE_SIZE - 1):
             raise ValueError("a flash page address must be 1 KiB aligned")
         self._check_flash_range(address, p.FLASH_PAGE_SIZE, allow_calibration)
+        if self._fast:
+            try:
+                self.transport.flash_erase_page(address)
+            except DebugError as exc:
+                raise FlashError(str(exc)) from exc
+            return
         self._require_flash_unlocked()
         self.write_sfr(p.NVADDR1, address >> 8)
         self.write_sfr(p.NVADDR0, address & 0xFF)
@@ -419,8 +512,13 @@ class AxdbgClient:
         if address & 1 or len(data) & 1:
             raise ValueError("flash words require an even address and even byte count")
         self._check_flash_range(address, len(data), allow_calibration)
-        if not data:
+        if not data or data == b"\xFF" * len(data):
             return 0
+        if self._fast:
+            try:
+                return self.transport.flash_program(address, data)
+            except DebugError as exc:
+                raise FlashError(str(exc)) from exc
         self._require_flash_unlocked()
         saved_codeconfig = self.read_sfr(p.CODECONFIG)
         written = 0
