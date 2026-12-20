@@ -34,6 +34,7 @@ Use the `shelfkit_*` tools to look at or control tags and hubs. Start with `shel
 | **Juno** | hub, USB stick, 2.4 GHz 802.15.4 | CC2531 | `probes/juno` | Ganymede |
 | **Voyager**, **Mariner** | hubs for Io, never run | RP2350, CC2510 | `probes/…` | Io |
 | **Hubble** | USB power meter | CH552T | `telescopes/hubble` | measures any board |
+| **AXSDB** | AX8052 debug/flash adapter | RP2350 | `telescopes/axsdb` | AX8052 targets over the debug wire |
 
 Planets are manufacturers, moons are tag models, probes are hubs, telescopes are tools. Status, pins and
 how to flash each board: `Documentation/fleet/<name>.md`. Tags are named by a 4-digit hex id, like `B0CD`.

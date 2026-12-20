@@ -276,7 +276,7 @@ BOARDS = {
     0x20: "Saturn", 0x21: "Saturn-1.54", 0x22: "Saturn-2.9", 0x23: "Saturn-4.2",
     0x24: "Saturn-7.4", 0x25: "Saturn-2.2", 0x26: "Saturn-1.6",
     0xA1: "Galileo", 0xA2: "Juno", 0xA3: "Voyager", 0xA4: "Pioneer", 0xA5: "Mariner",
-    0xE1: "Hubble",
+    0xE1: "Hubble", 0xE2: "AXSDB",
 }
 
 

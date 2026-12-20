@@ -10,6 +10,7 @@ Python 3 helpers that build and flash the boards over their serial link. The hos
 | `build-all.py` | Builds every firmware target and writes ready-to-flash Intel HEX files to `Release/` at the repository root |
 | `check-setup.py` | Lists which build and flash tools this computer has, and how to get the rest. Run it through `setup.cmd` / `setup.sh` in the repository root |
 | `axsem-flasher.py` | Programs an Intel HEX file over the AX8052 serial bootloader: `?` banner → `K` erase → hex lines → `R` run |
+| `axsdb.py` + `axsdb_tool/` | Normal AX8052 debug-wire client for the RP2350 `telescopes/axsdb` adapter: connect/unlock, memory access, page-aware HEX flashing and verification over USB CDC. This is not command-compatible with the vendor `axsdb.exe` |
 | `ota-send.py` | Sends a new application to a tag over the wireless link (OTA): converts the HEX, sends BEGIN/CHUNK/END, checks the image first with `--dry-run`. The server's Reflash button does the same through the same code (`ShelfKit-Server/shelfkit/firmware.py`) |
 | `flash-read.py` | Reads a tag's SPI flash back over the radio (identity, OTA header, reserved sector, or any range) and writes a `.bin` plus a hexdump; `--from-log` reassembles a saved console log |
 | `set-id.py` | Gives a tag its wireless id over the air (`current_id new_id`), which it stores in SPI flash and keeps across updates. The server's Fleet drawer does the same thing with a button |
@@ -112,6 +113,28 @@ On Linux, `--gpio-reset PIN` and `--gpio-boot PIN` drive RESET and BOOT from GPI
 a Raspberry Pi; asserted = low, `PIN:high` for the opposite) instead of RTS and DTR. It uses the
 server's `shelfkit/gpio_lines.py` and needs `python3-libgpiod`; see
 [the server README](../../ShelfKit-Server/README.md#reset-and-boot-on-raspberry-pi-gpio-pins).
+
+## AXSDB debug-wire adapter
+
+The RP2350 adapter in `telescopes/axsdb` uses a small ASCII USB-CDC bridge; the Python client owns
+AX8052 opcodes and flash algorithms. Build its firmware with `--targets axsdb`, then run, for example:
+
+```
+python ShelfKit-Firmware/tooling/axsdb.py --port COMx info
+python ShelfKit-Firmware/tooling/axsdb.py --port COMx dump --space code --addr 0 --len 0x10000 --out dump.bin
+python ShelfKit-Firmware/tooling/axsdb.py --port COMx flash --full image.hex
+python ShelfKit-Firmware/tooling/axsdb.py --port COMx verify --full image.hex
+```
+
+The default unlock key is eight `FF` bytes; override it with `--key <16 hex digits>`. Flashing merges
+each dirty 1 KiB page with its current contents, programs in 128-byte chunks, and verifies the merged
+page. `--full` instead expands every application gap through `0xFBFF` to `0xFF` for an exact first
+flash and rejects calibration-page input. The factory calibration page at `0xFC00` is refused unless
+`--allow-calibration` is explicit. There is no bulk/secure erase or lock bypass. See
+`telescopes/axsdb/README.md` for wiring and the line protocol; the vendor `axsdb.exe` cannot drive
+this adapter unchanged. The server Flash screen also exposes the client as **RP2350 AXSDB**
+(`method="rp2350"`), with in-process progress, cancellation, full readback, and calibration
+comparison.
 
 ## Requirements
 

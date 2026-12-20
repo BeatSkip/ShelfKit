@@ -25,7 +25,7 @@ Planets with no tags yet are reserved, so new brands land in a predictable place
 
 | Name | Tag | MCU / radio | Air interface | Firmware (`build-all` target) | Release file | Flashed with | Hub | Status |
 |---|---|---|---|---|---|---|---|---|
-| [**Europa**](europa.md) (Jupiter) | SES-imagotag Vusion 2.6" BWR (UU340) | AX8052F143 (8051 + AX5043) | 868 MHz FSK, ShelfLink | `jupiter/europa` (`europa`) + `platform/ax8052/bootloader` | `shelfkit-europa-full-*.hex` (first flash), `shelfkit-europa-*.hex` (OTA) | AXSDB debugger (blank board), serial bootloader, OTA | Galileo | **In service:** Europa-3DEA, -E1D6, -5F6C, -55FD |
+| [**Europa**](europa.md) (Jupiter) | SES-imagotag Vusion 2.6" BWR (UU340) | AX8052F143 (8051 + AX5043) | 868 MHz FSK, ShelfLink | `jupiter/europa` (`europa`) + `platform/ax8052/bootloader` | `shelfkit-europa-full-*.hex` (first flash), `shelfkit-europa-*.hex` (OTA) | AXSDB debugger (blank board; original FTDI or the RP2350 `axsdb` tool), serial bootloader, OTA | Galileo | **In service:** Europa-3DEA, -E1D6, -5F6C, -55FD |
 | [**Io**](io.md) (Jupiter) | SES-imagotag G1 4.4" BWR (RFRTx006H) | CC2510F32 + LPC1114 display co-processor | 2.4 GHz 250 kBaud MSK, ch 125 | `jupiter/io` (`io`); pin finder `jupiter/io-probe` (`io-probe`) | `shelfkit-io-*.hex`, `shelfkit-io-probe-*.hex` | CC Debugger + SmartRF Flash Programmer | Voyager (CC2500) | One unit erased, running g1probe; pins unverified; label not yet run |
 | [**Ganymede**](ganymede.md) (Jupiter) | SES-imagotag V300 7.4" BWRY (GU140, RFRTx026D) | EFR32FG22C121 (Cortex-M33) | IEEE 802.15.4, ch 25, PAN 0x535A | `jupiter/ganymede` (`ganymede`) + `platform/efr32xg22/bootloader` (`ganymede-boot`) | `shelfkit-ganymede-full-*.hex` (first flash), `shelfkit-ganymede-*.hex` (OTA) | SWD (Pico debugprobe + pyOCD; unlock = mass erase first), OTA | Juno | 2 units working: radio, compressed images, EM2 sleep and OTA verified |
 | *Callisto* (Jupiter) | free: the next SES-imagotag model | | | | | | | |
@@ -39,6 +39,7 @@ Planets with no tags yet are reserved, so new brands land in a predictable place
 | [**Juno**](juno.md) -1 / -2 | CC2531 USB stick | CC2531, 802.15.4 | Ganymede, later Saturn | `probes/juno` (`juno`) | `shelfkit-juno-*.hex` | CC Debugger + SmartRF Flash Programmer | Juno-1 in use with Ganymede (fw 1.1.1-71) |
 | [**Voyager**](voyager.md) | RP2350 (Pico 2) + CC2500 + CC1101 modules | CC2500 2.4 GHz, CC1101 868 MHz | Io (hub), Europa (listens only) | `probes/voyager` (`voyager`) | `shelfkit-voyager-*.uf2` | BOOTSEL drive, or open a port at 1200 baud | Built, not run |
 | [**Hubble**](hubble.md) | CH552T + INA219 power meter | none | measures any board | `telescopes/hubble` (`hubble`) | `shelfkit-hubble-*.hex` | WCH ROM bootloader (`wchisp`) | In use on the bench (fw 1.1.1-71) |
+| [**AXSDB**](axsdb.md) | RP2350 (Pico 2) USB-CDC/PIO debug-wire adapter | none | AX8052 debug and flashing targets | `telescopes/axsdb` (`axsdb`) | `shelfkit-axsdb-*.uf2` | BOOTSEL drive or 1200-baud touch; target via `tooling/axsdb.py` or server Flash **RP2350 AXSDB** | **Verified:** RP2350 fw 1.1.1-77; full AX8052 flash/readback passed through CLI and the real server runner |
 | **Mariner** | CC2510 USB adapter | CC2510, 2.4 GHz | Io | `probes/mariner` (`mariner`) | `shelfkit-mariner-*.hex` | CC Debugger | No hardware owned (the "CC2510 adapter" turned out to be a CC2531); Voyager does this job |
 
 ## Which hub can talk to which tag
@@ -67,6 +68,7 @@ The high nibble is the planet or class, the low nibble the moon. 0x00 means unkn
 | `0x14` | Callisto (reserved) | | `0xA4` | Pioneer (reserved, ESP32-S3) |
 | `0x20` | Saturn, model not chosen | | `0xA5` | Mariner |
 | `0x21`–`0x26` | Saturn moons (reserved, by size) | | `0xE1` | Hubble |
+| | | | `0xE2` | AXSDB |
 
 The ID is used in three places:
 

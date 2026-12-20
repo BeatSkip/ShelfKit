@@ -58,6 +58,8 @@ brackets, and the folder path works as a target name too, e.g. ``--targets probe
   Writes a ``.uf2`` (drag onto the RP2350's USB drive) beside the ``.hex``.
 * ``hubble`` (telescopes/hubble: WCH CH552T + INA219 USB CDC power analyzer): SDCC, from its own
   board file.
+* ``axsdb`` (telescopes/axsdb: RP2350 USB-CDC/PIO AX8052 debug-wire adapter): the Pico SDK
+  2.x with CMake and Ninja, like ``voyager``. Writes a ``.uf2`` beside the ``.hex``.
 * ``every``: all of the above.
 
 The names before the fleet layout (``axsem``, ``axsem-hub``, ``texas``, ``silabs``, ``solum``,
@@ -101,6 +103,7 @@ TARGETS = {"europa": "jupiter/europa", "io": "jupiter/io", "io-probe": "jupiter/
            "ganymede": "jupiter/ganymede", "saturn": "saturn/zbs243",
            "galileo": "probes/galileo", "juno": "probes/juno", "voyager": "probes/voyager",
            "mariner": "probes/mariner", "hubble": "telescopes/hubble",
+           "axsdb": "telescopes/axsdb",
            "bootloader": "platform/ax8052/bootloader",
            "ganymede-boot": "platform/efr32xg22/bootloader"}
 # folder -> release file name: shelfkit-<fleet name>
@@ -475,7 +478,7 @@ def find_pico() -> dict[str, str]:
         candidates += sorted(home.glob("ninja/*/ninja.exe"))
         ninja = str(candidates[-1]) if candidates else None
     if not cmake or not ninja:
-        raise SystemExit("the voyager target needs cmake and ninja on PATH")
+        raise SystemExit("Pico targets need cmake and ninja on PATH")
     return {"sdk": sdk, "picotool": picotool, "cmake": cmake, "ninja": ninja}
 
 

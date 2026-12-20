@@ -1,0 +1,50 @@
+; AX8052 debug-wire bit transport.  The state-machine clock is twice the
+; DBG_CLK frequency: each clock has a rising-edge instruction and a
+; falling-edge instruction.  Host data changes on rising edges; target data
+; is sampled on falling edges.
+
+.program axsdb_send
+.side_set 1
+    set y, 0 side 0
+    set pins, 1 side 0
+start:
+    pull block side 0
+    mov x, osr side 0
+    jmp x!=y, frame side 0
+    mov isr, null side 0
+    push block side 0
+    jmp start side 0
+frame:
+    set x, 15 side 0
+loop:
+    out pins, 1 side 1
+    jmp x-- loop side 0
+    jmp start side 0
+
+.program axsdb_read
+.side_set 1
+start:
+    pull block side 0
+    mov x, osr side 0
+word:
+    set y, 30 side 0
+    nop side 1
+loop:
+    in pins, 1 side 0
+    jmp y-- loop side 1
+    in pins, 1 side 0
+    jmp x-- word side 0
+    jmp start side 0
+
+.program axsdb_idle
+.side_set 1
+    set pins, 1 side 0
+start:
+    pull block side 0
+    mov x, osr side 0
+loop:
+    nop side 1
+    jmp x-- loop side 0
+    mov isr, null side 0
+    push block side 0
+    jmp start side 0

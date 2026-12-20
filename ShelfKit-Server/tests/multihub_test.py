@@ -630,21 +630,26 @@ def test_windows_names() -> None:
     print("Windows: the board's own name")
     hubble = info("COM7", "USB Serial Device (COM7)", "USB VID:PID=CAFE:4013", 0xCAFE, 0x4013, "H")
     voyager = info("COM8", "USB Serial Device (COM8)", "USB VID:PID=CAFE:4012", 0xCAFE, 0x4012, "V")
+    axsdb = info("COM10", "USB Serial Device (COM10)", "USB VID:PID=CAFE:4014", 0xCAFE, 0x4014, "A")
     other = info("COM9", "USB Serial Device (COM9)", "USB VID:PID=1234:5678", 0x1234, 0x5678, "O")
     ftdi = info("COM4", "USB-Enhanced-SERIAL CH9102 (COM4)", "USB VID:PID=1A86:55D4",
                 0x1A86, 0x55D4, "F")
     records = [REC_JUNO,
                WinPort("COM7", r"USB\VID_CAFE&PID_4013\H", "ShelfKit Hubble (INA219)", "p7"),
                WinPort("COM8", r"USB\VID_CAFE&PID_4012&MI_00\7&1", "USB Serial Device", "p8"),
+               WinPort("COM10", r"USB\VID_CAFE&PID_4014\A", "ShelfKit AXSDB (RP2350)", "p10"),
                WinPort("COM9", r"USB\VID_1234&PID_5678\O", "Somebody's gadget", "p9"),
                WinPort("COM4", r"USB\VID_1A86&PID_55D4\F", "USB Single Serial", "p4")]
-    p1, p2, p3 = windows([JUNO_INFO, hubble, voyager, other, ftdi], records)
+    p1, p2, p3 = windows([JUNO_INFO, hubble, voyager, axsdb, other, ftdi], records)
     with p1, p2, p3:
         got = dict(serial_link.available_ports())
         check("the USB product string replaces the driver's name",
               got["COM3"] == "ShelfKit Juno (CC2531) (COM3)"
               and got["COM7"] == "ShelfKit Hubble (INA219) (COM7)", got)
         check("a generic one falls back to the known USB ids", got["COM8"] == "Voyager (RP2350) (COM8)")
+        check("the RP2350 AXSDB is named and identified",
+              got["COM10"] == "ShelfKit AXSDB (RP2350) (COM10)"
+              and serial_link.usb_board("COM10") == "AXSDB (RP2350)", got)
         check("other CDC boards get their name too", got["COM9"] == "Somebody's gadget (COM9)")
         check("a driver with a name of its own keeps it", got["COM4"] == ftdi.description)
         check("the board behind a port is known",

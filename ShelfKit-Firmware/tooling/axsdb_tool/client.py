@@ -1,0 +1,453 @@
+"""High-level AX8052 debugger client, independent of the USB transport."""
+
+from __future__ import annotations
+
+import time
+from collections.abc import Callable
+from typing import Protocol as TypingProtocol
+
+from . import protocol as p
+
+
+class DebugError(RuntimeError):
+    """The adapter or target rejected an operation."""
+
+
+class NotConnectedError(DebugError):
+    """An operation needs a successful connect/unlock first."""
+
+
+class LockedError(DebugError):
+    """The target did not accept the supplied 64-bit debug key."""
+
+
+class FlashError(DebugError):
+    """A flash controller operation failed or timed out."""
+
+
+class Transport(TypingProtocol):
+    """The small interface implemented by the RP2350 serial transport and fakes."""
+
+    def send(self, data: bytes) -> None:
+        """Send one complete target command as 16-clock host frames."""
+
+    def read(self, clocks: int) -> list[int]:
+        """Release DBG_DATA, generate clocks, and return chronological sampled bits."""
+
+    def idle(self, clocks: int, drive_high: bool = False) -> None:
+        """Generate idle-high clocks, optionally driving DBG_DATA high."""
+
+    def set_pins(self, mask: int) -> None:
+        """Set the host-to-firmware PIN_* output mask."""
+
+    def disconnect(self) -> None:
+        """Return every target pin to its safe disconnected state."""
+
+
+class AxdbgClient:
+    """Normal AX8052 debug operations over a Transport.
+
+    No secure/bulk erase or key-bypass operation is provided. Memory and flash
+    operations require a successful normal unlock and a halted CPU.
+    """
+
+    def __init__(
+        self,
+        transport: Transport,
+        *,
+        timeout: float = 2.0,
+        poll_interval: float = 0.001,
+        sleep: Callable[[float], None] = time.sleep,
+        monotonic: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self.transport = transport
+        self.timeout = timeout
+        self.poll_interval = poll_interval
+        self._sleep = sleep
+        self._monotonic = monotonic
+        self._connected = False
+        self._halted = False
+        self.version = b""
+
+    def _require_connected(self) -> None:
+        if not self._connected:
+            raise NotConnectedError("connect and unlock the target first")
+
+    def _require_halted(self) -> None:
+        self._require_connected()
+        if not self._halted:
+            raise DebugError("the CPU is running; halt it before memory or flash access")
+
+    def _exchange(self, command: bytes, clocks: int) -> list[int]:
+        self.transport.send(bytes(command))
+        decoder = p.ReplyDecoder()
+        try:
+            values = decoder.feed(self.transport.read(clocks))
+            decoder.finish()
+        except p.ReplyError as exc:
+            raise DebugError(str(exc)) from exc
+        return values
+
+    def _command(self, command: bytes, *, replies: int = 1, clocks: int = 32) -> list[int]:
+        values = self._exchange(command, clocks)
+        if len(values) != replies:
+            raise DebugError(
+                f"target returned {len(values)} reply bytes for {command.hex()}, expected {replies}"
+            )
+        return values
+
+    def _read_resync(self, clocks: int = 32) -> None:
+        decoder = p.ReplyDecoder()
+        try:
+            values = decoder.feed(self.transport.read(clocks))
+            decoder.finish()
+        except p.ReplyError as exc:
+            raise DebugError(str(exc)) from exc
+        if values:
+            raise DebugError("unexpected target reply during the connect resync window")
+
+    def _exec(self, instruction: bytes) -> int | None:
+        values = self._exchange(p.exec_instruction(instruction), 64)
+        if not values:
+            raise DebugError(f"target reply timeout for instruction {instruction.hex()}")
+        if len(values) == 1 and values[0] == 0x01:
+            return None
+        if len(values) == 2 and values[1] == 0x01:
+            return values[0]
+        raise DebugError(f"unexpected instruction reply {bytes(values).hex()} for {instruction.hex()}")
+
+    def connect(self, key: bytes = b"\xFF" * 8) -> bytes:
+        """Connect, resync, unlock with the normal 64-bit key, and halt the CPU."""
+        key = bytes(key)
+        if len(key) != 8:
+            raise ValueError("the AX8052 debug key is exactly 8 bytes")
+        self.disconnect()
+        try:
+            base = p.PIN_RST_N | p.PIN_DBG_EN | p.PIN_DATA_PULL
+            self.transport.set_pins(base)  # PB3 low: wake a deep-sleeping target.
+            self._sleep(0.001)
+            self.transport.set_pins(base | p.PIN_PB3)
+            self.transport.idle(15000, drive_high=False)
+            self.transport.send(b"\xFF" * 16)
+            self.transport.idle(128, drive_high=True)
+            self._read_resync()
+            self._command(bytes((p.OP_GET_STATUS,)))
+            self._command(bytes((p.OP_GET_STATUS2,)))
+            unlock = self._command(bytes((p.OP_UNLOCK,)) + key, clocks=64)
+            if unlock != [0x01]:
+                raise LockedError("the target rejected the 64-bit debug key")
+            status = self._command(bytes((p.OP_GET_STATUS,)))[0]
+            if not status & p.STATUS_DBGUNLOCK:
+                raise LockedError("the target is still debug locked after the unlock command")
+            self.version = bytes(
+                self._command(bytes((opcode,)))[0]
+                for opcode in (p.OP_GET_VERSION_A, p.OP_GET_VERSION_B, p.OP_GET_VERSION_C)
+            )
+            self._halt()
+        except Exception:
+            self.disconnect()
+            raise
+        self._connected = True
+        self._halted = True
+        return self.version
+
+    def disconnect(self) -> None:
+        self._connected = False
+        self._halted = False
+        self.transport.disconnect()
+
+    def _status_unlocked(self) -> int:
+        return self._command(bytes((p.OP_GET_STATUS,)))[0]
+
+    def status(self) -> tuple[int, int]:
+        self._require_connected()
+        status = self._command(bytes((p.OP_GET_STATUS,)))[0]
+        status2 = self._command(bytes((p.OP_GET_STATUS2,)))[0]
+        return status, status2
+
+    def _halt(self) -> None:
+        self._command(bytes((p.OP_CFG_SET_HALT,)))
+        deadline = self._monotonic() + self.timeout
+        while True:
+            if self._status_unlocked() & p.STATUS_CPUHALT:
+                return
+            if self._monotonic() >= deadline:
+                break
+            self._sleep(self.poll_interval)
+        self._command(bytes((p.OP_CFG_SET_FORCE_HALT,)))
+        deadline = self._monotonic() + self.timeout
+        while True:
+            if self._status_unlocked() & p.STATUS_CPUHALT:
+                return
+            if self._monotonic() >= deadline:
+                raise DebugError("the target did not enter halt state")
+            self._sleep(self.poll_interval)
+
+    def halt(self) -> None:
+        self._require_connected()
+        self._halt()
+        self._halted = True
+
+    def run(self) -> None:
+        self._require_connected()
+        self._command(bytes((p.OP_CFG_CLR_HALT,)))
+        self._halted = False
+
+    def step(self) -> None:
+        self._require_halted()
+        self._command(bytes((p.OP_CFG_EXEC_STEP,)))
+        self._halted = True
+
+    def reset(self, on: bool) -> None:
+        self._require_connected()
+        opcode = p.OP_CFG_SET_CPU_RESET if on else p.OP_CFG_CLR_CPU_RESET
+        self._command(bytes((opcode,)))
+
+    def reset_pulse(self) -> None:
+        self.reset(True)
+        try:
+            self._sleep(0.01)
+        finally:
+            self.reset(False)
+
+    def read_pc(self) -> int:
+        self._require_connected()
+        high = self._command(bytes((p.OP_READ_PC_H,)))[0]
+        low = self._command(bytes((p.OP_READ_PC_L,)))[0]
+        return (high << 8) | low
+
+    def write_pc(self, address: int) -> None:
+        self._require_halted()
+        if not 0 <= address <= 0xFFFF:
+            raise ValueError("PC is a 16-bit address")
+        self._command(bytes((p.OP_WRITE_PC_L, address & 0xFF)))
+        self._command(bytes((p.OP_WRITE_PC_H, address >> 8)))
+
+    def read_sfr(self, address: int) -> int:
+        self._require_halted()
+        if not 0x80 <= address <= 0xFF:
+            raise ValueError("an SFR address is 0x80..0xFF")
+        value = self._exec(bytes((0x85, address, p.WBTEST)))
+        if value is None:
+            raise DebugError(f"SFR 0x{address:02X} read returned no WBTEST value")
+        return value
+
+    def write_sfr(self, address: int, value: int) -> None:
+        self._require_halted()
+        if not 0x80 <= address <= 0xFF or not 0 <= value <= 0xFF:
+            raise ValueError("SFR writes need an SFR address and a byte value")
+        self._exec(bytes((0x75, address, value)))
+
+    def _save_dptr_acc(self) -> tuple[int, int, int, int, int]:
+        dps = self.read_sfr(p.DPS)
+        low_reg, high_reg = (p.DPL1, p.DPH1) if dps & 1 else (p.DPL, p.DPH)
+        low = self.read_sfr(low_reg)
+        high = self.read_sfr(high_reg)
+        acc = self.read_sfr(p.ACC)
+        return low_reg, high_reg, low, high, acc
+
+    def _restore_dptr_acc(self, saved: tuple[int, int, int, int, int]) -> None:
+        low_reg, high_reg, low, high, acc = saved
+        self.write_sfr(low_reg, low)
+        self.write_sfr(high_reg, high)
+        self.write_sfr(p.ACC, acc)
+
+    def _save_r0(self) -> tuple[int, int]:
+        address = self.read_sfr(p.PSW) & 0x18
+        value = self._exec(bytes((0x85, address, p.WBTEST)))
+        if value is None:
+            raise DebugError("could not save R0")
+        return address, value
+
+    def _restore_r0(self, saved: tuple[int, int]) -> None:
+        address, value = saved
+        self._exec(bytes((0x75, address, value)))
+
+    @staticmethod
+    def _range(address: int, length: int, limit: int, space: str) -> None:
+        if not isinstance(address, int) or not isinstance(length, int):
+            raise ValueError("address and length must be integers")
+        if address < 0 or length < 0 or address + length > limit:
+            raise ValueError(f"{space} range 0x{address:X}+0x{length:X} exceeds 0x{limit:X}")
+
+    def read_memory(self, space: str, address: int, length: int) -> bytes:
+        self._require_halted()
+        space = space.lower()
+        if space == "sfr":
+            if address < 0x80:
+                raise ValueError("an SFR address is 0x80..0xFF")
+            self._range(address, length, 0x100, space)
+            return bytes(self.read_sfr(address + offset) for offset in range(length))
+        if space not in ("xram", "iram", "code"):
+            raise ValueError("space must be 'sfr', 'xram', 'iram', or 'code'")
+        self._range(address, length, 0x100 if space == "iram" else 0x10000, space)
+        if not length:
+            return b""
+
+        if space == "iram":
+            saved_r0 = self._save_r0()
+            try:
+                out = bytearray()
+                for current in range(address, address + length):
+                    self._exec(bytes((0x78, current)))
+                    value = self._exec(b"\x86\x8F")
+                    if value is None:
+                        raise DebugError(f"IRAM 0x{current:02X} read returned no value")
+                    out.append(value)
+                return bytes(out)
+            finally:
+                self._restore_r0(saved_r0)
+
+        if space == "code":
+            saved_pc = self.read_pc()
+            saved_acc = self.read_sfr(p.ACC)
+            saved_codeconfig = self.read_sfr(p.CODECONFIG)
+            try:
+                self.write_sfr(p.CODECONFIG, saved_codeconfig & 0xF0)
+                out = bytearray()
+                for current in range(address, address + length):
+                    self.write_sfr(p.ACC, 0)
+                    self.write_pc(current)
+                    self._exec(b"\x83")  # MOVC A,@A+PC with a zero ACC offset.
+                    value = self._exec(b"\xF5\x8F")
+                    if value is None:
+                        raise DebugError(f"code 0x{current:04X} read returned no value")
+                    out.append(value)
+                return bytes(out)
+            finally:
+                self.write_sfr(p.ACC, saved_acc)
+                self.write_pc(saved_pc)
+                self.write_sfr(p.CODECONFIG, saved_codeconfig)
+
+        saved = self._save_dptr_acc()
+        try:
+            out = bytearray()
+            for current in range(address, address + length):
+                self._exec(bytes((0x90, current >> 8, current & 0xFF)))
+                self._exec(b"\xE0")
+                value = self._exec(b"\xF5\x8F")
+                if value is None:
+                    raise DebugError(f"{space} 0x{current:04X} read returned no value")
+                out.append(value)
+            return bytes(out)
+        finally:
+            self._restore_dptr_acc(saved)
+
+    def write_memory(self, space: str, address: int, data: bytes) -> None:
+        self._require_halted()
+        space = space.lower()
+        data = bytes(data)
+        if space == "code":
+            raise ValueError("use erase_page/program_block for flash, not a raw code write")
+        if space == "sfr":
+            if address < 0x80:
+                raise ValueError("an SFR address is 0x80..0xFF")
+            self._range(address, len(data), 0x100, space)
+            for offset, value in enumerate(data):
+                self.write_sfr(address + offset, value)
+            return
+        if space not in ("xram", "iram"):
+            raise ValueError("write space must be 'sfr', 'xram', or 'iram'")
+        self._range(address, len(data), 0x100 if space == "iram" else 0x10000, space)
+        if not data:
+            return
+
+        if space == "iram":
+            saved_r0 = self._save_r0()
+            try:
+                for offset, value in enumerate(data):
+                    self._exec(bytes((0x78, address + offset)))
+                    self._exec(bytes((0x76, value)))
+            finally:
+                self._restore_r0(saved_r0)
+            return
+
+        saved = self._save_dptr_acc()
+        try:
+            for offset, value in enumerate(data):
+                current = address + offset
+                self._exec(bytes((0x90, current >> 8, current & 0xFF)))
+                self._exec(bytes((0x74, value)))
+                self._exec(b"\xF0")
+        finally:
+            self._restore_dptr_acc(saved)
+
+    def _require_flash_unlocked(self) -> None:
+        status = self.read_sfr(p.NVSTATUS)
+        if not status & p.NV_UNLOCK:
+            self.write_sfr(p.NVKEY, 0x41)
+            self.write_sfr(p.NVKEY, 0x78)
+            status = self.read_sfr(p.NVSTATUS)
+        if not status & p.NV_UNLOCK:
+            raise FlashError("the flash controller is locked (NVUNLOCK is clear)")
+
+    def _wait_flash(self) -> int:
+        deadline = self._monotonic() + self.timeout
+        while True:
+            status = self.read_sfr(p.NVSTATUS)
+            if not status & p.NV_UNLOCK:
+                raise FlashError("the flash controller lost NVUNLOCK during the operation")
+            if not status & p.NV_BUSY:
+                return status
+            if self._monotonic() >= deadline:
+                raise FlashError("timed out waiting for NVBUSY to clear")
+            self._sleep(self.poll_interval)
+
+    def _check_flash_range(self, address: int, length: int, allow_calibration: bool) -> None:
+        self._range(address, length, p.FLASH_SIZE, "flash")
+        if not allow_calibration and address < p.CALIBRATION_PAGE + p.FLASH_PAGE_SIZE \
+                and address + length > p.CALIBRATION_PAGE:
+            raise FlashError("the factory calibration page is protected; pass allow_calibration=True to override")
+
+    def erase_page(self, address: int, *, allow_calibration: bool = False) -> None:
+        self._require_halted()
+        if address & (p.FLASH_PAGE_SIZE - 1):
+            raise ValueError("a flash page address must be 1 KiB aligned")
+        self._check_flash_range(address, p.FLASH_PAGE_SIZE, allow_calibration)
+        self._require_flash_unlocked()
+        self.write_sfr(p.NVADDR1, address >> 8)
+        self.write_sfr(p.NVADDR0, address & 0xFF)
+        self.write_sfr(p.NVDATA1, 0)
+        self.write_sfr(p.NVDATA0, 0)
+        self.write_sfr(p.NVSTATUS, p.NV_CMD_PAGE_ERASE)
+        self._wait_flash()
+
+    def program_block(self, address: int, data: bytes, *, allow_calibration: bool = False) -> int:
+        """Program even-addressed 16-bit words and return the number written."""
+        self._require_halted()
+        data = bytes(data)
+        if address & 1 or len(data) & 1:
+            raise ValueError("flash words require an even address and even byte count")
+        self._check_flash_range(address, len(data), allow_calibration)
+        if not data:
+            return 0
+        self._require_flash_unlocked()
+        saved_codeconfig = self.read_sfr(p.CODECONFIG)
+        written = 0
+        try:
+            self.write_sfr(p.CODECONFIG, 0xD0)
+            for offset in range(0, len(data), 2):
+                value = data[offset] | (data[offset + 1] << 8)
+                if value == 0xFFFF:
+                    continue
+                current = address + offset
+                self.write_sfr(p.NVADDR1, current >> 8)
+                self.write_sfr(p.NVADDR0, current & 0xFF)
+                self.write_sfr(p.NVDATA1, value >> 8)
+                self.write_sfr(p.NVDATA0, value & 0xFF)
+                self.write_sfr(p.NVSTATUS, p.NV_CMD_WORD_WRITE)
+                self._wait_flash()
+                written += 1
+        finally:
+            self.write_sfr(p.CODECONFIG, saved_codeconfig)
+        return written
+
+    def verify_block(self, address: int, expected: bytes) -> None:
+        expected = bytes(expected)
+        actual = self.read_memory("code", address, len(expected))
+        if actual != expected:
+            offset = next(index for index, (a, b) in enumerate(zip(actual, expected)) if a != b)
+            raise FlashError(
+                f"verify failed at 0x{address + offset:04X}: got 0x{actual[offset]:02X}, "
+                f"expected 0x{expected[offset]:02X}"
+            )

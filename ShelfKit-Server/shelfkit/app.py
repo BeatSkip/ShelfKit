@@ -449,7 +449,7 @@ class App:
         self.supervised: bool = False           # True when launched under shelfkit.supervisor
         self._restart_cb = None                 # registered by shelfkit-server.py
         self.prefs = dict(prefs_mod.DEFAULTS)   # the Settings screen's values
-        self.flash = Flasher(self)              # firmware flashing: debugger or bootloader
+        self.flash = Flasher(self)              # firmware flashing: debugger, RP2350, or bootloader
         self.keys: list[str] = []
         self.panes: dict[str, Pane] = {}
         self._restart_open: list[str] = []

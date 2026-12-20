@@ -7,7 +7,7 @@ long-lived poll connection per browser tab. The API is small and boring:
     GET  /app.js /style.css    its assets
     GET  /api/state            everything the UI needs to draw itself
     GET  /api/flash            the flash status and log, plus the .hex files in Release/
-    POST /api/flash            {"method": "debugger"|"serial", "path": "...hex", "port": "COM5",
+    POST /api/flash            {"method": "debugger"|"rp2350"|"serial", "path": "...hex", "port": "COM5",
                                "allow_partial": false}  start flashing (one at a time); "port"
                                is any serial port ("pane": "tag" still works)
     POST /api/flash/cancel     stop it (the chip may be left half-programmed)

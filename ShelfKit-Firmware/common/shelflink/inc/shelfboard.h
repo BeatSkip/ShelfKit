@@ -49,6 +49,7 @@
 
 /* Telescopes = tools */
 #define SHELF_BOARD_HUBBLE      0xE1    /* CH552T + INA219 power meter (telescopes/hubble) */
+#define SHELF_BOARD_AXSDB       0xE2    /* RP2350 AX8052 debug adapter (telescopes/axsdb) */
 
 #define SHELF_BOARD_INFO_LEN    6
 

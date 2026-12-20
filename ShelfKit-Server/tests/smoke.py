@@ -1031,6 +1031,36 @@ def main() -> int:
         check("the failure carries the tool's own words",
               "code 3" in (done["error"] or "") and "debugger lost" in (done["error"] or ""), done)
 
+        # the RP2350 method is available through the same HTTP API and progress view
+        original_rp2350 = app.flash._run_rp2350
+        original_usb_board = serial_link.usb_board
+
+        def fake_rp2350(pane, spec, file):
+            for key in ("connect", "erase", "program", "run"):
+                app.flash._advance(key)
+                app.flash._step(key, "running", "fake RP2350")
+            app.flash._say(f"RP2350 {spec.port} {file.name}")
+            return "ok", None
+
+        app.flash._run_rp2350 = fake_rp2350
+        serial_link.usb_board = lambda port: "AXSDB (RP2350)"
+        try:
+            started = post("/api/flash", {"method": "rp2350", "path": str(full_hex),
+                                          "port": "SMOKE9"})
+            check("the HTTP API starts an RP2350 flash",
+                  started.get("ok") is True
+                  and started["state"]["flash"]["method"] == "rp2350"
+                  and started["state"]["flash"]["port"] == "SMOKE9", started)
+            done = wait_flash()
+            check("the HTTP RP2350 flash finishes every step",
+                  done["result"] == "ok" and done["method"] == "rp2350"
+                  and all(x["state"] == "done" for x in done["steps"]), done)
+            check("the HTTP RP2350 output is served",
+                  any("RP2350 SMOKE9" in line for line in get("/api/flash")["flash"]["log"]))
+        finally:
+            app.flash._run_rp2350 = original_rp2350
+            serial_link.usb_board = original_usb_board
+
         # a page on another site must not be able to start any of this
         request = urllib.request.Request(
             base + "/api/prefs", data=b"{}", method="POST",

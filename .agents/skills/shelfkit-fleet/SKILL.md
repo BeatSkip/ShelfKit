@@ -1,6 +1,6 @@
 ---
 name: shelfkit-fleet
-description: The map of every ShelfKit board, by its fleet name (planets = manufacturers, moons = tag models, probes = hubs, telescopes = tools): Europa, Io, Ganymede, Saturn, Galileo, Juno, Voyager, Mariner, Hubble, and their one-byte board IDs (shelfboard.h). Says which firmware folder, build-all target, release file, programmer and hub belongs to each board, and which radio links must stay in step. Load it whenever a task names a board, tag, hub, chip or brand (Vusion, G1, V300, SES-imagotag, Solum, AX8052, CC2510, CC2531, EFR32, ZBS243, RP2350, CC2500, CC1101, CH552), before building or flashing anything, and before adding a new board.
+description: The map of every ShelfKit board, by its fleet name (planets = manufacturers, moons = tag models, probes = hubs, telescopes = tools): Europa, Io, Ganymede, Saturn, Galileo, Juno, Voyager, Mariner, Hubble, AXSDB, and their one-byte board IDs (shelfboard.h). Says which firmware folder, build-all target, release file, programmer and hub belongs to each board, and which radio links must stay in step. Load it whenever a task names a board, tag, hub, chip or brand (Vusion, G1, V300, SES-imagotag, Solum, AX8052, CC2510, CC2531, EFR32, ZBS243, RP2350, CC2500, CC1101, CH552), before building or flashing anything, and before adding a new board.
 ---
 
 # ShelfKit fleet
@@ -24,6 +24,7 @@ Release file, Flash with, Talks to, Status, Units, Skill / deep docs. Read the c
 | Voyager | 0xA3 | RP2350 + CC2500 + CC1101 hub | `probes/voyager` | `voyager` | `shelfkit-voyager-*.uf2` | Io; listens to Europa |
 | Mariner | 0xA5 | CC2510 USB adapter hub (no hardware owned) | `probes/mariner` | `mariner` | `shelfkit-mariner-*.hex` | Io |
 | Hubble | 0xE1 | CH552T + INA219 power meter | `telescopes/hubble` | `hubble` (= `telescopes/hubble`) | `shelfkit-hubble-*.hex` | (tool) |
+| AXSDB | 0xE2 | RP2350 AX8052 debug/flash adapter | `telescopes/axsdb` | `axsdb` | `shelfkit-axsdb-*.uf2` | AX8052 targets; Python host tool |
 
 Build: `python ShelfKit-Firmware/tooling/build-all.py --targets <name> [--no-record]`.
 Status, units and flashing commands are on each page; they change, so read them there

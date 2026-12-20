@@ -129,7 +129,7 @@ The **layout playground** (`/inkapps.html`) renders InkLayout as you type, and
 | ![Queue](Documentation/screenshots/queue.png) | ![Hub](Documentation/screenshots/hub.png) |
 | **Queue**: every command waits for its tag's next check-in, with live progress and **Cancel all**. | **Hubs**: every hub and debug port with its serial port, live log, handshake lines, a reset button, and the hub's own e-paper panel. |
 | ![Flash](Documentation/screenshots/flash.png) | ![Settings](Documentation/screenshots/settings.png) |
-| **Flash**: program a chip from the page, via the AXSDB debugger or the serial bootloader. | **Settings**: thresholds, fleet layout, the address phones use for tag pages, the USB debugger, CSV import/export and the AI services. |
+| **Flash**: program a chip from the page, via the vendor AXSDB debugger, the RP2350 AXSDB, or the serial bootloader. | **Settings**: thresholds, fleet layout, the address phones use for tag pages, the USB debugger, CSV import/export and the AI services. |
 
 Every screen comes in light and dark (Settings › General, or `?theme=light` / `?theme=dark` in the
 address).
@@ -271,7 +271,7 @@ tag, because the app-only hex skips the bootloader. The `.map` files stay out.
 
 | Path | What it is |
 |---|---|
-| `ShelfKit-Firmware/` | Firmware, one folder per board by fleet name: `jupiter/` (SES-imagotag tags: `europa/`, `io/`, `ganymede/`), `saturn/` (SoluM), `probes/` (hubs: `galileo/`, `juno/`, `voyager/`, `mariner/`), `telescopes/hubble/` (power meter), `platform/` (code per chip: AX8052 bootloader/SDK, EFR32xG22 OTA bootloader & RAIL, CC25xx drivers), `common/` (the protocol every board shares), `tooling/` (build, flash, OTA, ID scripts). See [Documentation/fleet](Documentation/fleet/README.md) |
+| `ShelfKit-Firmware/` | Firmware, one folder per board by fleet name: `jupiter/` (SES-imagotag tags: `europa/`, `io/`, `ganymede/`), `saturn/` (SoluM), `probes/` (hubs: `galileo/`, `juno/`, `voyager/`, `mariner/`), `telescopes/` (tools: `hubble/` power meter, `axsdb/` AX8052 debug adapter), `platform/` (code per chip: AX8052 bootloader/SDK, EFR32xG22 OTA bootloader & RAIL, CC25xx drivers), `common/` (the protocol every board shares), `tooling/` (build, flash, OTA, ID scripts). See [Documentation/fleet](Documentation/fleet/README.md) |
 | `ShelfKit-Server/` | The web app, image pipeline, `shelfkit/inkservices/` (app host), `shelfkit/inklayout/` (layout language) and `inkapps/` (the apps). See its [README](ShelfKit-Server/README.md) |
 | `Documentation/` | Protocol, power, NFC, OTA and panel notes, datasheets, plans, screenshots |
 | `Resources/`, `Data/` | Sample images; captured flash dumps |

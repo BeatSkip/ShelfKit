@@ -51,6 +51,7 @@ USB_BOARDS = {
     (0x0451, 0x16A8): "Juno (CC2531)",
     (0xCAFE, 0x4013): "Hubble (INA219)",
     (0xCAFE, 0x4012): "Voyager (RP2350)",
+    (0xCAFE, 0x4014): "AXSDB (RP2350)",
 }
 # Descriptions that say nothing about which board it is
 GENERIC_DESCRIPTIONS = ("", "usb serial device", "usb serial", "usb serial port", "usb device",

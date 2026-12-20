@@ -3195,10 +3195,25 @@ const KIND_TEXT = {
   bootloader: "bootloader only",
   hub: "hub application",
 };
-const METHOD_TEXT = {
-  debugger: "Uses the AXSDB debugger on USB. Works on a blank or broken chip.",
-  serial: "Uses the chip's built-in bootloader over a serial adapter, with no debugger.",
+const METHOD_LABEL = {
+  debugger: "USB debugger",
+  serial: "serial bootloader",
+  rp2350: "RP2350 AXSDB",
 };
+const METHOD_TEXT = {
+  debugger: "Uses the vendor AXSDB debugger on USB. Works on a blank or broken chip.",
+  serial: "Uses the chip's built-in bootloader over a serial adapter, with no debugger.",
+  rp2350: "Uses the RP2350 AXSDB for normal page erase, programming, and full readback verification.",
+};
+function flashUsesPort(method) {
+  return method === "serial" || method === "rp2350";
+}
+function flashPrefersFull(method) {
+  return method !== "serial";
+}
+function flashIsAxsdbDescription(text) {
+  return /AXSDB/i.test(text || "");
+}
 
 async function refreshFlash() {
   if (flashFetching) return;
@@ -3220,7 +3235,7 @@ function flashKind(file) {
 
 function preferredFile(method) {
   const files = flashData?.files || [];
-  const wanted = method === "debugger"
+  const wanted = flashPrefersFull(method)
     ? (f) => f.kind === "full"
     : (f) => f.kind === "app";
   return (files.find((f) => wanted(f) && /latest/.test(f.name)) || files.find(wanted) || files[0])?.path;
@@ -3236,7 +3251,7 @@ function renderFlash() {
   const method = flashMethod;
   setRadio(ui.flashMethod, method);
   setText(ui.flashMethodHint, METHOD_TEXT[method]);
-  ui.flashPaneField.hidden = method !== "serial";
+  ui.flashPaneField.hidden = !flashUsesPort(method);
 
   const files = flashData?.files || [];
   // a rebuild keeps the file names: the version and the file time are part of the list
@@ -3296,7 +3311,12 @@ function renderFlash() {
       ports.push({ device: pane.port, description: "" });
     }
   }
-  const portsSig = ports.map((item) => `${item.device}|${item.description}|${paneOn(item.device)?.key || ""}`).join(",");
+  const isAxsdb = (port) => {
+    const item = ports.find((candidate) => samePort(candidate.device, port));
+    const pane = paneOn(port);
+    return flashIsAxsdbDescription(`${item?.description || ""} ${pane ? paneTitle(pane) : ""}`);
+  };
+  const portsSig = `${method}|` + ports.map((item) => `${item.device}|${item.description}|${paneOn(item.device)?.key || ""}`).join(",");
   if (signatures.flashPanes !== portsSig) {
     signatures.flashPanes = portsSig;
     const keep = ui.flashPane.value;
@@ -3313,16 +3333,19 @@ function renderFlash() {
       option.value = item.device;
       ui.flashPane.append(option);
     }
-    // keep the pick; else the debug port, else the first port that isn't the hub's
-    const fallback = panes.find((pane) => !isHubPane(pane))?.port
+    // Keep a suitable pick; for RP2350 prefer the identified adapter, then a debug port.
+    const fallback = (method === "rp2350" ? ports.find((item) => isAxsdb(item.device))?.device : "")
+      || panes.find((pane) => !isHubPane(pane))?.port
       || ports.find((item) => !paneOn(item.device))?.device
       || ports[0]?.device || "";
-    ui.flashPane.value = keep && ports.some((item) => item.device === keep) ? keep : fallback;
+    const keepUsable = keep && ports.some((item) => item.device === keep)
+      && (method !== "rp2350" || isAxsdb(keep));
+    ui.flashPane.value = keepUsable ? keep : fallback;
   }
 
   const file = ui.flashFile.value;
   const kind = flashKind(file);
-  const partial = method === "debugger" && !!file && kind !== "full";
+  const partial = flashPrefersFull(method) && !!file && kind !== "full";
   ui.flashPartialField.hidden = !partial;
   if (!partial) ui.flashPartial.checked = false;
 
@@ -3339,6 +3362,18 @@ function renderFlash() {
       blocked = !ui.flashPartial.checked;
     } else if (file) {
       warning = "The debugger erases the whole chip first.";
+    }
+  } else if (method === "rp2350") {
+    if (!flashPort) {
+      warning = "No serial port to flash through. Plug in the RP2350 AXSDB.";
+      blocked = true;
+    } else if (partial) {
+      warning = `${KIND_TEXT[kind][0].toUpperCase()}${KIND_TEXT[kind].slice(1)} only. The RP2350 full flash erases every application page through 0xFBFF, so the bootloader is lost unless the file has it.`;
+      blocked = !ui.flashPartial.checked;
+    } else {
+      warning = "Normal page erase/program with full readback verification; the calibration page is preserved.";
+      if (paneInfo) warning += ` ${portText(paneInfo.port)} is closed while flashing, then reopened.`;
+      if (!isAxsdb(flashPort)) warning += ` Confirm that ${portText(flashPort)} is the RP2350 AXSDB (CAFE:4014).`;
     }
   } else if (!flashPort) {
     warning = "No serial port to flash through. Plug in the adapter.";
@@ -3369,7 +3404,7 @@ function renderFlash() {
   let sub = "Nothing has been flashed since the server started.";
   if (flash.active) {
     title = `Flashing ${name}`;
-    sub = `With the ${flash.method === "debugger" ? "USB debugger" : "serial bootloader"}. Don't unplug anything.`;
+    sub = `With the ${METHOD_LABEL[flash.method] || flash.method}. Don't unplug anything.`;
   } else if (flash.result === "ok") {
     title = `Flashed ${name}`;
     sub = `Took ${Math.round(flash.finished - flash.started)} s${flash.serial ? `. Chip serial ${flash.serial}` : ""}.`;

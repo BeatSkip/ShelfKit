@@ -1,6 +1,6 @@
-"""Flash a tag or hub from the web page: through the AXSDB debugger, or the serial bootloader.
+"""Flash a tag or hub from the web page: vendor debugger, RP2350 AXSDB, or serial bootloader.
 
-Two methods, one status view. Both run in a background thread and report the same four
+Three methods, one status view. All run in a background thread and report the same four
 steps, so the page shows them the same way:
 
     connect  ->  erase  ->  program  ->  run
@@ -16,6 +16,11 @@ debugger   Runs  `axsdb.exe --eraseall --flashprog <file.hex>`  from AXSDB's own
            and its exit code says whether it worked. `--eraseall` wipes the WHOLE chip,
            bootloader included, so only a `*-full-*.hex` (bootloader + application) is a
            safe thing to give it. Anything else needs `allow_partial`.
+
+rp2350     Uses the normal-unlock Python client in ShelfKit-Firmware/tooling/axsdb_tool.
+           It preflights every page, erases/programs/verifies each 1 KiB page, compares the
+           full application readback, preserves calibration, then resets and runs the target.
+           There is no bulk/secure erase or lock bypass. A partial image needs allow_partial.
 
 serial     The same protocol as ShelfKit-Firmware/tooling/axsem-flasher.py (kept as the
            command-line tool): hold BOOT (DTR) through a reset (RTS) to enter the mask-ROM
@@ -51,7 +56,10 @@ LABELS = {
                  "program": "Write the firmware", "run": "Start the program"},
     "serial": {"connect": "Enter the bootloader", "erase": "Erase the application",
                "program": "Write the firmware", "run": "Start the program"},
+    "rp2350": {"connect": "Connect and preflight", "erase": "Erase, write and verify pages",
+               "program": "Verify the full image", "run": "Start the program"},
 }
+METHOD_NAMES = {"debugger": "debugger", "serial": "serial bootloader", "rp2350": "RP2350 AXSDB"}
 
 RE_SERIAL = re.compile(r"^\s*Programming\s+Serial\s+(\S+)", re.I)
 RE_ERASE = re.compile(r"^\s*Bulk\s+erase", re.I)
@@ -105,11 +113,11 @@ def same_port(a: str, b: str) -> bool:
 
 
 # Release/ also holds the other boards' builds (Io, Ganymede, Saturn, Juno, Mariner, Voyager,
-# Hubble: Documentation/fleet/README.md). They are not AX8052 images: never offer them to a
+# Hubble, AXSDB: Documentation/fleet/README.md). They are not AX8052 images: never offer them to a
 # Europa tag or a Galileo hub. The AX8052 ones are shelfkit-europa*, shelfkit-galileo* and
 # shelfkit-ax8052-bootloader*. The names before the fleet layout (2026-12-15) are listed too.
 OTHER_FAMILIES = ("shelfkit-io", "shelfkit-ganymede", "shelfkit-saturn", "shelfkit-juno",
-                  "shelfkit-mariner", "shelfkit-voyager", "shelfkit-hubble",
+                  "shelfkit-mariner", "shelfkit-voyager", "shelfkit-hubble", "shelfkit-axsdb",
                   "shelfkit-texas", "shelfkit-silabs", "shelfkit-solum", "shelfkit-g1probe",
                   "shelfkit-rp2350", "shelfkit-power-meter")
 # board ids (shelfboard.h) of the images this flasher may program: Europa, Galileo
@@ -246,8 +254,8 @@ class Flasher:
         """Start a flash. A serial flash goes through `port` when given (any serial port:
         a hub's or debug port's own, or one no pane uses), else through pane `pane_key`."""
         app = self.app
-        if method not in ("debugger", "serial"):
-            return {"ok": False, "error": "Choose the debugger or the serial bootloader."}
+        if method not in ("debugger", "serial", "rp2350"):
+            return {"ok": False, "error": "Choose the USB debugger, RP2350 AXSDB, or serial bootloader."}
         file = Path(str(path or ""))
         if file.suffix.lower() != ".hex" or not file.is_file():
             return {"ok": False, "error": "Pick a .hex file that exists."}
@@ -272,9 +280,14 @@ class Flasher:
                         "error": f"{file.name} has no bootloader in it, and the debugger erases "
                                  "the whole chip first. Flash a *-full-* image, or confirm "
                                  "that you want the bootloader gone."}
+        if method == "rp2350" and kind != "full" and not allow_partial:
+            return {"ok": False, "needs_confirm": True,
+                    "error": f"{file.name} has no bootloader in it, and the RP2350 full flash "
+                             "erases every application page through 0xFBFF. Flash a *-full-* "
+                             "image, or confirm that you want the bootloader gone."}
         pane = None
         spec = None
-        if method == "serial":
+        if method in ("serial", "rp2350"):
             port = str(port or "").strip().strip('"')
             if port:
                 if len(port) > 200:
@@ -290,6 +303,9 @@ class Flasher:
                     return {"ok": False, "error": "Pick a serial port."}
             if pane is not None:
                 spec = pane.spec
+        if method == "rp2350" and serial_link.usb_board(spec.port) != "AXSDB (RP2350)":
+            return {"ok": False, "error": f"{spec.port} is not an RP2350 AXSDB "
+                                          "(USB CAFE:4014). Pick the adapter's port."}
 
         with app.lock:
             if self.active:
@@ -298,7 +314,7 @@ class Flasher:
             # doesn't either, so those run alongside it. Only a flash through the hub's
             # own port has to wait for the hub to be idle.
             on_hub = False
-            if method == "serial":
+            if method in ("serial", "rp2350"):
                 on_hub = any((pane is not None and pane.key == key)
                              or same_port(spec.port, app.panes[key].spec.port)
                              for key in app.hub_keys())
@@ -317,10 +333,10 @@ class Flasher:
             self.method = method
             self.file = file.name
             self.started = time.time()
-        self._say(f"Flashing {file.name} with the "
-                  f"{'debugger' if method == 'debugger' else 'serial bootloader'}")
+        self._say(f"Flashing {file.name} with the {METHOD_NAMES[method]}")
         app._event("flash", None, f"{file.name} via {method}")
-        runner = self._run_debugger if method == "debugger" else self._run_serial
+        runner = {"debugger": self._run_debugger, "serial": self._run_serial,
+                  "rp2350": self._run_rp2350}[method]
         args = (exe, file) if method == "debugger" else (pane, spec, file)
         threading.Thread(target=self._guard, args=(runner, *args), name="flash",
                          daemon=True).start()
@@ -422,6 +438,23 @@ class Flasher:
             self._advance("program")
         elif RE_RUN.match(text):
             self._advance("run")
+
+    # ── the RP2350 AXSDB ──────────────────────────────────────────────────
+    def _run_rp2350(self, pane, spec, file: Path) -> tuple[str, str | None]:
+        from .rp2350 import run_flash
+
+        app = self.app
+        was_open = pane is not None and pane.worker.is_open
+        if was_open:
+            pane.worker.close()
+            self._say(f"Closed {spec.port} for the transfer")
+        try:
+            return run_flash(self, serial_link.resolve_port(spec.port), file)
+        finally:
+            if was_open:
+                pane.worker.open()
+                self._say(f"Reopened {pane.spec.port}")
+                app.note(pane.key, "# reopened after flashing")
 
     # ── the serial bootloader ─────────────────────────────────────────────
     def _run_serial(self, pane, spec, file: Path) -> tuple[str, str | None]:
