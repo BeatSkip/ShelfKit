@@ -14,7 +14,7 @@
 | **Release file** | `shelfkit-galileo-latest.hex` (application only) |
 | **Flash with** | `python ShelfKit-Firmware/tooling/axsem-flasher.py Release/shelfkit-galileo-latest.hex -p COM3`, or the server's Flash button / MCP `shelfkit_flash_serial` |
 | **Talks to** | Europa |
-| **Status** | **In service** on COM3 (fw 1.1.1-82), 460800 baud negotiated by the server (DMA0 UART RX) |
+| **Status** | **In service** on COM3 (fw 1.1.1-83), 460800 baud negotiated by the server (DMA0 UART RX) |
 | **Units** | Galileo (one) |
 | **Skill / deep docs** | `axsem-expert` skill; [`probes/galileo/README.md`](../../ShelfKit-Firmware/probes/galileo/README.md) (host protocol, banner flags, memory) |
 

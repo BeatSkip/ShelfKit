@@ -69,7 +69,7 @@ $flags = @('-mmcs51','--model-small','--iram-size','256','--xram-size','8192','-
 # … the rest of src/*.c, then link with ../platform/ax8052/lib/*.lib
 ```
 
-The current release build (1.1.1-82, with the panel) is about 23.3 KB of code and 7.2 KB of XRAM (most of it the 2 KB host receive ring and the 1,100-byte batch/window buffers) out of the 59,389 B / 8,192 B the memory model allows; internal RAM is full (check the stack in the build's `.mem`).
+The current release build (1.1.1-83, with the panel) is about 23.3 KB of code and 7.2 KB of XRAM (most of it the 2 KB host receive ring and the 1,100-byte batch/window buffers) out of the 59,389 B / 8,192 B the memory model allows; internal RAM is full (check the stack in the build's `.mem`).
 
 ## Talking to it from the host
 
