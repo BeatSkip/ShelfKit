@@ -99,7 +99,7 @@ SDCC_DIRS = [Path(r"C:\Program Files\SDCC\bin"), Path(r"C:\Program Files (x86)\S
 SOURCE_SUFFIXES = {".c", ".asm", ".s", ".S"}
 # the name you pass to --targets -> folder under ShelfKit-Firmware/. The fleet names
 # (Documentation/fleet/README.md): moons are tag firmwares, probes hubs, telescopes tools.
-TARGETS = {"europa": "jupiter/europa", "io": "jupiter/io", "io-probe": "jupiter/io-probe",
+TARGETS = {"europa": "jupiter/europa", "callisto": "jupiter/callisto", "io": "jupiter/io", "io-probe": "jupiter/io-probe",
            "ganymede": "jupiter/ganymede", "saturn": "saturn/zbs243",
            "galileo": "probes/galileo", "juno": "probes/juno", "voyager": "probes/voyager",
            "mariner": "probes/mariner", "hubble": "telescopes/hubble",
