@@ -11,6 +11,7 @@ import os
 import re
 import sys
 import threading
+import time
 from dataclasses import dataclass
 from typing import Callable
 
@@ -240,6 +241,7 @@ class SerialWorker:
         self.lost = False
         # open()/close() are called from request threads; serialise them.
         self._io_lock = threading.Lock()
+        self._quiet_until = 0.0         # monotonic; writes are refused until then
         self._thread: threading.Thread | None = None
         self._stop = threading.Event()
 
@@ -344,19 +346,26 @@ class SerialWorker:
             return True
 
     # ── writing ────────────────────────────────────────────────────────────
-    def write(self, data: bytes) -> bool:
+    def write(self, data: bytes, quiet_s: float = 0.0) -> bool:
         """Send bytes to the board. False if the port is closed or the write failed.
 
         The hub's command channel and the image push both come through here.
         Keeping writes and reads on the *same* open port matters on these boards:
         every open() re-applies the modem lines, and a glitch on RTS is a reset
         pulse on the tag.
+
+        `quiet_s` refuses every later write for that long, or until end_quiet(): on the
+        Galileo hub one byte from the PC resets its panel in the middle of a refresh.
         """
         with self._io_lock:
             ser = self.ser
             if ser is None or not ser.is_open:
                 self.error = "port is not open"
                 return False
+            if time.monotonic() < self._quiet_until:
+                self.error = "the hub is drawing on its own panel"
+                return False
+            self._quiet_until = time.monotonic() + quiet_s
             try:
                 ser.write(data)
                 ser.flush()
@@ -365,6 +374,10 @@ class SerialWorker:
                 self.lost = True
                 return False
             return True
+
+    def end_quiet(self) -> None:
+        with self._io_lock:
+            self._quiet_until = 0.0
 
     # ── reading ────────────────────────────────────────────────────────────
     def _reader(self) -> None:

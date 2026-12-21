@@ -1,0 +1,162 @@
+diff --git a/Documentation/fleet/galileo.md b/Documentation/fleet/galileo.md
+index f18aa48..fb08bcd 100644
+--- a/Documentation/fleet/galileo.md
++++ b/Documentation/fleet/galileo.md
+@@ -21,3 +21,21 @@
+ The host protocol in full: windows (`N`), multicast (`M`), un-arm (`U`), one-shot wait (`W`),
+ radio profiles (`F`) and fast UART (`H4`/`H1`). The other hubs implement the base set
+ (`P V Q L G S B`) and say what they support in their banner.
++
++## A hub board without a working 32 kHz crystal
++
++A normal Galileo (and the shared bootloader) waits for the LPXOSC crystal at boot, so a board whose
++crystal does not start never gets past the bootloader. Build this variant for it:
++
++```bash
++python ShelfKit-Firmware/tooling/build-all.py --targets galileo,bootloader --no-record \
++  --define SHELF_HUB_NO_LPXOSC=1 --define BOOTLDR_CALFRCOSC=0 --out <folder>
++```
++
++It calibrates the 20 MHz FRC from the radio's 26 MHz crystal instead (`shelfhw_frc_from_radio()`).
++Both defines are off by default, and it is for hubs only. A standard Galileo or bootloader image must
++not go on such a board. Its bootloader runs on the untrimmed FRC (up to 4 % slow, measured on one
++board), so flash it with the AXSDB adapter; serial flashing is untested.
++
++Tested over the debug wire on one board (2026-12-21): FRC 20.0-20.2 MHz, radio in FULL_RX, main loop
++running. Its UART has not been tested yet.
+diff --git a/ShelfKit-Firmware/platform/ax8052/bootloader/src/main.c b/ShelfKit-Firmware/platform/ax8052/bootloader/src/main.c
+index adbde27..3546f9d 100644
+--- a/ShelfKit-Firmware/platform/ax8052/bootloader/src/main.c
++++ b/ShelfKit-Firmware/platform/ax8052/bootloader/src/main.c
+@@ -14,7 +14,9 @@
+  * Configure whether the FRC Oscillator (which is used for Baud Rate Generation)
+  * should be slaved to a 32kHz watch crystal on the LPXOSC Pins
+  */
++#ifndef BOOTLDR_CALFRCOSC       /* 0 = a hub without the 32 kHz crystal (SHELF_HUB_NO_LPXOSC) */
+ #define BOOTLDR_CALFRCOSC    1
++#endif
+ 
+ /*
+  * Configure whether the baud rate clock (16*baud rate) should be output on PA0
+diff --git a/ShelfKit-Firmware/platform/ax8052/shared/axradio/ax5043_phy.c b/ShelfKit-Firmware/platform/ax8052/shared/axradio/ax5043_phy.c
+index 097cc94..7aeddec 100644
+--- a/ShelfKit-Firmware/platform/ax8052/shared/axradio/ax5043_phy.c
++++ b/ShelfKit-Firmware/platform/ax8052/shared/axradio/ax5043_phy.c
+@@ -118,7 +118,11 @@ static const struct phy_reg __code phy_init_tbl[] = {
+     { AX5043_REG_MODULATION       , 0x08 },
+     { AX5043_REG_ENCODING         , 0x00 },
+     { AX5043_REG_FRAMING          , 0x24 },
++#if SHELF_HUB_NO_LPXOSC
++    { AX5043_REG_PINFUNCSYSCLK    , 0x0E },  /* fXTAL/1024 on SYSCLK: the FRC's reference */
++#else
+     { AX5043_REG_PINFUNCSYSCLK    , 0x01 },
++#endif
+     { AX5043_REG_PINFUNCDCLK      , 0x01 },
+     { AX5043_REG_PINFUNCDATA      , 0x01 },
+     { AX5043_REG_PINFUNCANTSEL    , 0x82 },
+diff --git a/ShelfKit-Firmware/platform/ax8052/shared/shelfhw/inc/shelfhw.h b/ShelfKit-Firmware/platform/ax8052/shared/shelfhw/inc/shelfhw.h
+index 39bfd1e..eb92af5 100644
+--- a/ShelfKit-Firmware/platform/ax8052/shared/shelfhw/inc/shelfhw.h
++++ b/ShelfKit-Firmware/platform/ax8052/shared/shelfhw/inc/shelfhw.h
+@@ -50,6 +50,18 @@
+ #error "SHELF_WAKE_LPXOSC needs the 32.768 kHz / 64 = 512 Hz tick base"
+ #endif
+ 
++/* 1 = a hub board without a working 32 kHz crystal: nothing starts or waits for LPXOSC, and
++ * the FRC is calibrated from the radio's 26 MHz crystal instead (shelfhw_frc_from_radio()).
++ * Hub only: a tag switches the radio off between polls. Build the bootloader with
++ * BOOTLDR_CALFRCOSC=0 to match, or it waits for the crystal forever. */
++#ifndef SHELF_HUB_NO_LPXOSC
++#define SHELF_HUB_NO_LPXOSC     0
++#endif
++#if SHELF_HUB_NO_LPXOSC
++/* Call after sl_init(). 0 = the radio clock never arrived; the FRC then runs untrimmed. */
++extern uint8_t shelfhw_frc_from_radio(void);
++#endif
++
+ /* LED polarity. 1 = driving the pin high lights the LED. The boot demo
+  * assumes this; if the LEDs turn out to be inverted, define it as 0 for the
+  * whole project (the pin map in the README says "active low"). */
+diff --git a/ShelfKit-Firmware/platform/ax8052/shared/shelfhw/shelfhw.c b/ShelfKit-Firmware/platform/ax8052/shared/shelfhw/shelfhw.c
+index faac901..91e41b5 100644
+--- a/ShelfKit-Firmware/platform/ax8052/shared/shelfhw/shelfhw.c
++++ b/ShelfKit-Firmware/platform/ax8052/shared/shelfhw/shelfhw.c
+@@ -442,6 +442,33 @@ static uint16_t __xdata frc_saved;  /* 0 = no calibration finished yet */
+  * CLKSRC_LPXOSC kept the 20 MHz FRCOSC running continuously during Sleep (~465 uA!).
+  * Clear FRCOSCCONFIG = 0x00 as soon as calibration finishes (except on the always-powered
+  * hub, which keeps continuous tracking for 460800 baud). */
++#if SHELF_HUB_NO_LPXOSC
++#if SHELF_WAKE_LPXOSC || SHELF_MCU_SLEEP || !SHELF_HOST_RX_ISR
++#error "SHELF_HUB_NO_LPXOSC is for hub builds only"
++#endif
++/* 26 MHz / 1024 on SYSCLK (phy_init_tbl), / 16 here = 1587 Hz: FRCOSCREF = 20 MHz * 16 /
++ * 25390.625 Hz. Not / 32: the measured period then passes 0x7FFF when the FRC overshoots, the
++ * loop reads it as negative and sticks at the top (31 MHz, measured). Polls without Standby:
++ * a missing clock gives no interrupt to wake up on.
++ * Tracking stays on afterwards, like the crystal's on a normal hub. */
++uint8_t shelfhw_frc_from_radio(void)
++{
++    uint8_t i = 128;
++
++    FRCOSCREF = 12603;
++    FRCOSCKFILT = 2800;
++    FRCOSCCONFIG = (5 << 3) | CLKSRC_RSYSCLK;
++    OSCCALIB = 0x01;
++    do {
++        uint16_t guard = 0xFFFF;
++        while (!(OSCCALIB & 0x40))
++            if (!--guard)
++                return 0;
++        (void)FRCOSCFREQ1;
++    } while (--i);
++    return 1;
++}
++#else
+ static void frc_calibrate(uint8_t updates)
+ {
+     uint8_t i = updates;
+@@ -463,6 +490,7 @@ static void frc_calibrate(uint8_t updates)
+     frc_saved = FRCOSCFREQ;
+ #endif
+ }
++#endif /* SHELF_HUB_NO_LPXOSC */
+ 
+ #if SHELF_MCU_SLEEP
+ #if SHELF_LOG_COMPILED
+@@ -577,7 +605,9 @@ void shelfhw_init(void)
+ #define SHELF_XRAM_KEEP 0x0C
+ #endif
+     PCON = SHELF_XRAM_KEEP;
++#if !SHELF_HUB_NO_LPXOSC
+     OSCFORCERUN |= 0x08;            /* force the 32 kHz LPX crystal (wake timer) */
++#endif
+     /* Bit 2 (XOSC FRUN) is NOT the radio's 26 MHz crystal: it is the MCU's own fast crystal
+      * oscillator on PA0/PA1, which on this board are the panel's D/C and chip select.
+      * AND9349/D table 50: never enable it without a crystal there, and once enabled it runs
+@@ -590,8 +620,10 @@ void shelfhw_init(void)
+ #else
+     OSCFORCERUN |= 0x04;            /* the old behaviour, for comparison builds only */
+ #endif
++#if !SHELF_HUB_NO_LPXOSC
+     WTCFGB = (1 << 3) | CLKSRC_LPXOSC;
+     frc_calibrate(128);
++#endif
+ #if SHELF_HOST_RX_ISR
+     /* Keep the 20 MHz FRC locked to the 32.768 kHz crystal continuously on the
+      * always-powered hub so warming up never drifts the 460800-baud clock. */
+diff --git a/ShelfKit-Firmware/probes/galileo/src/main.c b/ShelfKit-Firmware/probes/galileo/src/main.c
+index cee060e..cd359e8 100644
+--- a/ShelfKit-Firmware/probes/galileo/src/main.c
++++ b/ShelfKit-Firmware/probes/galileo/src/main.c
+@@ -857,6 +857,11 @@ void main(void)
+         log_nl();
+         shelfhw_fatal(SHELFHW_LED_RED);
+     }
++#if SHELF_HUB_NO_LPXOSC
++    if (!shelfhw_frc_from_radio())
++        log_puts("no radio clock, uart untrimmed\r\n");
++    log_banner();               /* the first one went out on the untrimmed clock */
++#endif
+     log_puts("radio ok, pll rng=");
+     log_dec(axradio_get_pllrange());
+     log_puts(", listening");

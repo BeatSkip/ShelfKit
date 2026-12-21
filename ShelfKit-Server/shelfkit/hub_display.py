@@ -13,8 +13,11 @@ made tags flap off and on with every bit of jitter, and every flap is a ~15 s re
 (power audit P7). The panel is redrawn when the *set* of connected
 tags changes - never to update an age - and, with the statistics on, every `stats_interval_s`
 so the figures do not go stale. Never more often than once per `min_interval_s`, because a
-refresh takes ~15 s, blanks the hub's radio side for that time (it cannot answer tag polls
-while the panel is being driven) and wears the panel.
+redraw takes ~25 s and wears the panel, and for that time the server may not send the hub a
+single byte (its serial line is also the panel's reset, see probes/galileo/README.md). The hub
+keeps answering polls, but a tag that checks in then is told that nothing is waiting: what is
+queued for it goes at its next check-in.
+A redraw somebody asks for ("Redraw now") may follow after a minute.
 
 Configuration (`App.hubdisp.configure()`, `GET/POST /api/hub-display`, or the
 `--hub-display*` options of shelfkit-server.py), persisted in the settings table:
@@ -23,7 +26,7 @@ Configuration (`App.hubdisp.configure()`, `GET/POST /api/hub-display`, or the
                              the serial image command, banner "show=1")
     timeout_s         int    seconds of silence before a tag leaves the list (default 720;
                              at least 2.2x the tag's own interval whatever this says)
-    min_interval_s    int    shortest time between two redraws (default 60)
+    min_interval_s    int    shortest time between two redraws (default 1800)
     title             str    header text (default "ShelfKit hub")
     show_alias        bool   print the tag's alias next to its id (default True)
     stats             bool   the server statistics line in the footer (default True)
@@ -51,7 +54,7 @@ NO_PANEL = "not drawn: the hub firmware has no panel (banner show=0, HUB_DISPLAY
 DEFAULTS = {
     "enabled": False,
     "timeout_s": 720,
-    "min_interval_s": 60,
+    "min_interval_s": 1800,
     "title": "ShelfKit hub",
     "show_alias": True,
     "stats": True,
@@ -60,6 +63,8 @@ DEFAULTS = {
 }
 SETTING_KEY = "hub_display"
 TICK_S = 2.0
+FORCED_GAP_S = 60           # shortest time between redraws somebody asked for
+RETRY_GAP_S = 300           # after a redraw that failed
 LAND_W, LAND_H = 296, 152           # the hub panel as it is mounted
 ROW_H = 16
 STAT_NAMES = {"CPU": "cpu", "RAM": "ram", "DISK": "disk"}
@@ -106,9 +111,9 @@ def render(ids: list[int], aliases: dict[int, str] | None = None, title: str = "
     from PIL import Image, ImageDraw
 
     try:
-        from .service_image import BLACK, RED, WHITE, _fits, _font
+        from .service_image import BLACK, RED, WHITE, _fits, _font, _text, _width
     except ImportError:             # not imported as part of the package
-        from service_image import BLACK, RED, WHITE, _fits, _font
+        from service_image import BLACK, RED, WHITE, _fits, _font, _text, _width
     try:
         from .stats_image import WARN_PCT
     except ImportError:
@@ -124,18 +129,18 @@ def render(ids: list[int], aliases: dict[int, str] | None = None, title: str = "
     d.rectangle([4, 4, LAND_W - 5, 25], fill=BLACK)
     count = f"{len(ids)} tag{'s' if len(ids) != 1 else ''}"
     head = _font(14)
-    count_w = int(d.textlength(count, font=head))
-    d.text((10, 15), _fits(title, head, LAND_W - count_w - 34), font=head, fill=WHITE, anchor="lm")
-    d.text((LAND_W - 10, 15), count, font=head, fill=WHITE, anchor="rm")
+    count_w = _width(count, head)
+    _text(d, (10, 15), _fits(title, head, LAND_W - count_w - 34), font=head, fill=WHITE, anchor="lm")
+    _text(d, (LAND_W - 10, 15), count, font=head, fill=WHITE, anchor="rm")
 
     # the fleet: the whole width between the header and the footer
     top, bottom, right = 32, LAND_H - 20, LAND_W - 8
     mono, small = _font(14, mono=True), _font(11)
     rows = max(1, (bottom - top) // ROW_H)
     if not ids:
-        d.text((10, top + 2), "no tags connected", font=_font(13), fill=RED)
+        _text(d, (10, top + 2), "no tags connected", font=_font(13), fill=RED)
     else:
-        id_w = int(d.textlength("0000", font=mono))
+        id_w = max(_width(c * 4, mono) for c in "0ACD")     # the widest digits of an id
         with_alias = show_alias and any(aliases.get(a) for a in ids)
         # with aliases two wide columns, without them as many id columns as fit
         col_w = (right - 10) // 2 if with_alias else id_w + 16
@@ -145,21 +150,21 @@ def render(ids: list[int], aliases: dict[int, str] | None = None, title: str = "
         for i, addr in enumerate(shown):
             x = 10 + (i // rows) * col_w
             y = top + (i % rows) * ROW_H
-            d.text((x, y), f"{addr:04X}", font=mono, fill=BLACK)
+            _text(d, (x, y), f"{addr:04X}", font=mono, fill=BLACK)
             alias = aliases.get(addr) if with_alias else None
             if alias:
-                d.text((x + id_w + 6, y + 2), _fits(alias, small, col_w - id_w - 12),
+                _text(d, (x + id_w + 6, y + 2), _fits(alias, small, col_w - id_w - 12),
                        font=small, fill=BLACK)
         if len(ids) > len(shown):
             i = len(shown)
-            d.text((10 + (i // rows) * col_w, top + (i % rows) * ROW_H + 2),
+            _text(d, (10 + (i // rows) * col_w, top + (i % rows) * ROW_H + 2),
                    f"+{len(ids) - len(shown)}", font=_font(13), fill=RED)
 
     # footer: one line of server stats on the left, the time of drawing on the right
     foot, y = _font(10), LAND_H - 11
     d.line([6, LAND_H - 19, LAND_W - 7, LAND_H - 19], fill=BLACK, width=1)
     stamp = (when or datetime.now()).strftime("%d %b %H:%M")
-    d.text((LAND_W - 8, y), stamp, font=foot, fill=BLACK, anchor="rm")
+    _text(d, (LAND_W - 8, y), stamp, font=foot, fill=BLACK, anchor="rm")
     if stats is not None:
         gap = 8
         parts = [(f"{STAT_NAMES.get(name, name.lower())} {text.split()[0] if text else 'n/a'}",
@@ -167,13 +172,13 @@ def render(ids: list[int], aliases: dict[int, str] | None = None, title: str = "
         up = _uptime_text(uptime_s)
         if up:
             parts.append((up, False))
-        room = LAND_W - 8 - int(d.textlength(stamp, font=foot)) - 12 - 8
-        while parts and sum(int(d.textlength(t, font=foot)) + gap for t, _ in parts) - gap > room:
+        room = LAND_W - 8 - _width(stamp, foot) - 12 - 8
+        while parts and sum(_width(t, foot) + gap for t, _ in parts) - gap > room:
             parts.pop()                 # the uptime goes first, then disk, ...
         x = 8
         for text, hot in parts:
-            d.text((x, y), text, font=foot, fill=RED if hot else BLACK, anchor="lm")
-            x += int(d.textlength(text, font=foot)) + gap
+            _text(d, (x, y), text, font=foot, fill=RED if hot else BLACK, anchor="lm")
+            x += _width(text, foot) + gap
     if rotate in (90, 270):
         image = image.rotate(rotate, expand=True)
     return image
@@ -201,6 +206,7 @@ class HubDisplay:
         self.last_result: str | None = None
         self.last_at: float | None = None
         self._force = False
+        self._failed = False
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
 
@@ -266,7 +272,12 @@ class HubDisplay:
         if not force and not stale and (ids == shown or (shown is None and not ids
                                                           and not config["stats"])):
             return False
-        if now - self.last_push < config["min_interval_s"]:
+        gap = config["min_interval_s"]
+        if force:                       # "Redraw now": only as long as the panel needs a rest
+            gap = min(gap, FORCED_GAP_S)
+        elif self._failed:              # try again sooner than the next regular redraw
+            gap = min(gap, RETRY_GAP_S)
+        if now - self.last_push < gap:
             return False
         app = self.app
         key = app.display_key()
@@ -298,6 +309,7 @@ class HubDisplay:
             app._rearm_pending()    # pre-arms sent while the display owned the hub were dropped
         with self._lock:
             self._force = False
+            self._failed = not ok
             if ok:
                 self.shown = ids
                 self.last_drawn = time.time()

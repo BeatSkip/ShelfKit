@@ -601,8 +601,8 @@
                   <button id="display-refresh" type="button">Redraw now</button>
                   <span id="display-result" class="hint"></span>
                 </div>
-                <p class="hint">Each redraw takes about 15 seconds, and the hub can't answer tags while it
-                  runs. Keep the drop time above 600 seconds if any tag has a weak link.</p>
+                <p class="hint">Each redraw takes about 25 seconds. A tag that checks in meanwhile gets its
+                  queued changes at its next check-in instead. Keep the drop time above 600 seconds if any tag has a weak link.</p>
                 <div id="display-shown" class="shown-ids"></div>
               </section>
             </div>
@@ -1019,11 +1019,11 @@
             </label>
             <p id="inspector-interval-note" class="interval-note" hidden></p>
             <label class="inspector-interval"
-                   title="NFC tap keeps the panel/flash/NFC supply on, so a phone held to the label wakes the tag. Battery saver switches that supply off between uses: lower standby current, but no tap wake (a phone still reads the NFC link). Stored on the tag; the tag restarts into the new mode at its next check-in.">
+                   title="NFC tap: a phone held to the label wakes the tag. Battery saver turns that wake off (a phone still reads the NFC link). From firmware 1.1.1-82 the difference is about 3 µA; before that, NFC tap cost about 343 µA. Stored on the tag; the tag restarts into the new mode at its next check-in.">
               <span>Power mode</span>
               <select id="inspector-rail">
-                <option value="hold">NFC tap (rail held)</option>
-                <option value="off">Battery saver (rail off)</option>
+                <option value="hold">NFC tap</option>
+                <option value="off">Battery saver</option>
               </select>
             </label>
             <p id="inspector-rail-note" class="interval-note" hidden></p>

@@ -44,32 +44,22 @@ void extflash_open(void)
 void extflash_power_down(void)
 {
 #if SHELF_FLASH_POWER_ON
-    if (!RAIL_HOLD()) {
-        /* Never cut the shared rail while the panel is open or refreshing: panel_off()
-         * will power it down once the waveform finishes. */
-        if (!img_rx_active())
-            pwr_off();              /* battery saver: the rail goes, the flash with it */
-        return;
-    }
-#endif
-    {
-    /* With SHELF_NFC_RAIL_HOLD the rail stays up: the NFC chip shares it and can
-     * only drive its open-drain field-detect output while it has VCC. Left unpowered
-     * that pin floats, oscillates, and each edge wakes the tag.
-     *
-     * So the flash stays powered too, and would sit in standby (~25 uA) for the
-     * tag's whole life. Put it in deep power-down instead. Every path that uses the
-     * flash already does power_up, spi_init, extflash_release_powerdown first, and
-     * cpu_reset() releases it before the bootloader looks for an OTA image.
-     * spi_init() here because a Sleep wake resets the SPI master and a transfer on
-     * a dead master waits forever for its done flag. */
+    /* The rail goes, and the flash with it. Never cut it while the panel is open or
+     * refreshing: panel_off() will power it down once the waveform finishes. */
+    if (!img_rx_active())
+        pwr_off();
+#else
+    /* A flash that is always powered would sit in standby (~25 uA): put it in deep
+     * power-down. Every path that uses it does power_up, spi_init and
+     * extflash_release_powerdown first. spi_init() here because a Sleep wake resets the
+     * SPI master, and a transfer on a dead master waits forever for its done flag. */
     spi_init();
     spi_select(SPI_DEV_FLASH);
     spi_transfer(CMD_DEEP_PD);
     spi_deselect(SPI_DEV_FLASH);
     SPMODE = 0x00;
     SPCLKSRC = 0x07;
-    }
+#endif
 }
 
 static void flash_cmd_addr(uint8_t cmd, uint32_t addr)

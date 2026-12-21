@@ -19,7 +19,7 @@ Release file, Flash with, Talks to, Status, Units, Skill / deep docs. Read the c
 | Io | 0x12 | SES-imagotag G1 4.4" BWR, CC2510 + LPC1114 | `jupiter/io`, pin finder `jupiter/io-probe` | `io`, `io-probe` | `shelfkit-io-*.hex` | Voyager |
 | Ganymede | 0x13 | SES-imagotag V300 7.4" BWRY, EFR32FG22 | `jupiter/ganymede` | `ganymede` | `shelfkit-ganymede-*.hex` | Juno |
 | Saturn | 0x20 | SoluM ZBS243 labels (no moon yet) | `saturn/zbs243` | `saturn` | `shelfkit-saturn-*.hex` | Juno |
-| Galileo | 0xA1 | AX8052 hub (a Europa board), COM4 | `probes/galileo` | `galileo` | `shelfkit-galileo-*.hex` | Europa |
+| Galileo | 0xA1 | AX8052 hub (a Europa board), COM3 | `probes/galileo` | `galileo` | `shelfkit-galileo-*.hex` | Europa |
 | Juno | 0xA2 | CC2531 USB stick hub, 802.15.4 | `probes/juno` | `juno` | `shelfkit-juno-*.hex` | Ganymede, Saturn |
 | Voyager | 0xA3 | RP2350 + CC2500 + CC1101 hub | `probes/voyager` | `voyager` | `shelfkit-voyager-*.uf2` | Io; listens to Europa |
 | Mariner | 0xA5 | CC2510 USB adapter hub (no hardware owned) | `probes/mariner` | `mariner` | `shelfkit-mariner-*.hex` | Io |

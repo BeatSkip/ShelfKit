@@ -13,6 +13,7 @@
 
 #include <ax8052f143.h>
 #include <libmftypes.h>
+#include "shelf_config.h"
 
 /* Total size to dump. Adjust after checking the JEDEC ID capacity byte:
  *   0x13 = 512 kbit, 0x14 = 1 Mbit, 0x15 = 2 Mbit, 0x16 = 4 Mbit ... */
@@ -26,6 +27,16 @@ void extflash_release_powerdown(void);
 void extflash_read_jedec_id(uint8_t id[3]);
 
 /* Read len bytes from addr into buf using command 0x03. */
-void extflash_read(uint32_t addr, uint8_t *buf, uint16_t len);
+void extflash_read(uint32_t addr, uint8_t __xdata *buf, uint16_t len);
+
+#if HUB_DISPLAY         /* only the staged panel picture (img_rx.c) writes to the flash */
+/* Program len bytes at addr (erased first); splits at the 256-byte pages. 0 = the chip
+ * stayed busy. */
+uint8_t extflash_write(uint32_t addr, const uint8_t __xdata *buf, uint16_t len);
+
+/* Erase the 4 KB sector that holds addr and wait for it (~50 ms, at most 0.5 s). 0 = the
+ * chip stayed busy. */
+uint8_t extflash_erase_sector(uint32_t addr);
+#endif
 
 #endif /* FLASH_DRIVER_H */

@@ -5,7 +5,7 @@
  * Display: Good Display GDEW026Z39 (2.6", native 296x152, black/white/red)
  * with the IL0373 controller, driven **rotated** as 152 wide x 296 tall -
  * exactly how the stock imagotag firmware drives the tag.
- * (GDEW0213Z16 2.13" panels: change EPD_W/EPD_H and the epd_init() TRES
+ * (GDEW0213Z16 2.13" panels: change EPD_W/EPD_H and the epd_open() TRES
  * bytes accordingly.)
  *
  * Wiring (this board, see documentation/signal-list.md):
@@ -23,8 +23,7 @@
  *   byte index = (y * EPD_W + x) / 8, bit = 0x80 >> (x & 7)
  *
  * Sizes: 5624 bytes per plane. Both planes together (11.2 KB) exceed the
- * 8 KB XRAM, so stream the frame in two steps with epd_upload() (see
- * epd_display()); a static image can live in CODE (const) memory instead.
+ * 8 KB XRAM, so stream the frame in pieces: epd_stream_begin() / epd_stream_write().
  */
 
 #ifndef EPD_DRIVER_H
@@ -42,11 +41,7 @@
 #define EPD_PLANE_BYTES  ((uint16_t)(((uint32_t)EPD_W * EPD_H + 7u) / 8u))
 
 /* ── API ──────────────────────────────────────────────────────────────── */
-/* Reset the panel, run the full IL0373 init sequence (OTP LUT), clear to
- * white. Requires spi_init() to have been called first. */
-void epd_init(void);
-
-/* Everything epd_init() does except the final clear-to-white refresh. */
+/* Reset the panel and run the IL0373 init sequence (OTP LUT). Requires spi_init() first. */
 void epd_open(void);
 
 /* Stream a plane in pieces: epd_stream_begin(0x10 or 0x13) selects the plane,
@@ -58,21 +53,6 @@ void epd_stream_write(const uint8_t __xdata *data, uint8_t len);
  * (HUB_EPD_SOFT_RESET), because only the RST pin leaves deep sleep. */
 void epd_sleep(void);
 
-/* Fill the whole screen with constant plane values and refresh.
- * 0x00 = ink, 0xFF = white, so epd_clear(0xFF, 0xFF) = all white.
- * No framebuffer needed. */
-void epd_clear(uint8_t bw_byte, uint8_t red_byte);
-
-/* Send one data command (IL0373 0x10 = black/white plane, 0x13 = red
- * plane) followed by len image bytes. CS is handled internally. Use this
- * to stream a frame in two halves while reusing one buffer:
- *
- *   fill buf with black/white data;  epd_upload(0x10, buf, EPD_PLANE_BYTES);
- *   refill buf with red data;       epd_upload(0x13, buf, EPD_PLANE_BYTES);
- *   epd_refresh();
- */
-void epd_upload(uint8_t cmd, const uint8_t *plane, uint16_t len);
-
 /* ── BUSY result codes (see epd_cmd_wait in epd.c) ────────────────────── */
 /* Whatever a command that makes the panel busy reported. A refresh that does
  * not reach EPD_BUSY_DONE did not happen, no matter what the panel was sent:
@@ -82,39 +62,9 @@ void epd_upload(uint8_t cmd, const uint8_t *plane, uint16_t len);
 #define EPD_BUSY_DONE       1   /* BUSY pulsed and came back: command ran  */
 #define EPD_BUSY_TIMEOUT    2   /* still busy when the wait ran out         */
 
+/* Start a screen refresh (IL0373 0x12) without blocking; epd_busy_active() says whether the
+ * waveform is still running. */
 void epd_refresh_begin(void);
 uint8_t epd_busy_active(void);
-
-/* Start a screen refresh (IL0373 0x12) and wait for BUSY to clear. Returns an
- * EPD_BUSY_* code; only EPD_BUSY_DONE means the image is on the glass. */
-uint8_t epd_refresh(void);
-
-/* Convenience: upload both planes and refresh. Both buffers must exist
- * at the same time - on this panel use epd_upload() twice instead. */
-void epd_display(const uint8_t *bw_plane, const uint8_t *red_plane);
-
-/* ── Pixel helpers (operate on a plane buffer) ────────────────────────── */
-/* Opt-in: define EPD_PIXEL_HELPERS before including this header. Even when
- * unused, every file that includes them gets 12 bytes of internal RAM for
- * their parameters, and the tag has none to spare. */
-#ifdef EPD_PIXEL_HELPERS
-/* Mark a pixel with ink (black in the BW plane, red in the red plane). */
-static inline void epd_plane_ink(uint8_t *plane, uint16_t x, uint16_t y)
-{
-    plane[((uint16_t)y * EPD_W + x) >> 3] &= (uint8_t)~(0x80 >> (x & 7));
-}
-
-/* Clear a pixel to white. */
-static inline void epd_plane_white(uint8_t *plane, uint16_t x, uint16_t y)
-{
-    plane[((uint16_t)y * EPD_W + x) >> 3] |= (uint8_t)(0x80 >> (x & 7));
-}
-
-/* Returns 1 if the pixel is ink, 0 if white. */
-static inline uint8_t epd_plane_get(const uint8_t *plane, uint16_t x, uint16_t y)
-{
-    return (plane[((uint16_t)y * EPD_W + x) >> 3] & (uint8_t)(0x80 >> (x & 7))) ? 0 : 1;
-}
-#endif /* EPD_PIXEL_HELPERS */
 
 #endif /* EPD_DRIVER_H */

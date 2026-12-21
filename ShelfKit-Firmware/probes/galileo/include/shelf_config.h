@@ -12,31 +12,21 @@
  * path powers the panel itself around each image. See Documentation/pa2-pa5-findings.md. */
 #define SHELF_POWER_LINES   0
 
-/* 1 = the hub drives its own e-paper panel: the serial image command "D" (banner show=1
- * bgshow=1) and the panel code in img_rx.c / epd.c. 0 (default) = no panel: "D" answers
+/* 1 (default) = the hub drives its own e-paper panel: the serial image command "D" (banner
+ * show=1 bgshow=1) and the panel code in img_rx.c / epd.c. PB5 is both the serial RX and the
+ * panel RST, so the picture is collected in the SPI flash and drawn while the host is quiet
+ * (img_rx.c, README.md "Showing an image on the hub's own panel"). 0 = no panel: "D" answers
  * ERR cmd, the banner says show=0 bgshow=0 (so the server's hub display stays off), and the
- * panel rail is never switched on. Off because PB5 is both the serial RX and the panel RST:
- * until that trace is cut (and RST pulled up), every byte from the host resets the panel and
- * the image never lands. See README.md, "PB5 is both the panel's RST and the serial RX". */
+ * panel rail is never switched on. */
 #ifndef HUB_DISPLAY
-#define HUB_DISPLAY         0
+#define HUB_DISPLAY         1
 #endif
 
-/* 1 = epd_open() pulses the panel RST line, which is PB5 - the same pin as the
- * host's serial RX. Then the panel's reset and the serial line are one wire: every
- * byte from the host resets the panel, and the pulse itself fights the USB-serial
- * adapter. 0 (default) leaves PB5 alone and resets the panel by cycling its rail.
- * If the picture is garbled or the panel stops mid-transfer, cut the trace between
- * PB5 and the panel's RST pin. */
-#define HUB_EPD_RST_PULSE   0
-
 /* 1 = reset the panel over SPI: epd_open() clears and sets RST_N, bit 0 of the IL0373's
- * panel setting (PSR, 0x00), which resets every register like the RST pin does. For a hub
- * whose PB5-RST trace is cut, so the RST pin never moves. Because only the RST pin wakes the
- * IL0373 from deep sleep (DSLP 0x07), the hub then never sends DSLP: it ends a refresh with
- * power off (POF 0x02) and cuts the panel rail. The rail is no longer cycled as a reset. The
- * panel's RST input must sit high (pulled up on the board, not floating) for this to work.
- * Only used with HUB_EPD_RST_PULSE 0. */
+ * panel setting (PSR, 0x00), which resets every register like the RST pin does. It comes on
+ * top of the rail cycle. Because only the RST pin wakes the IL0373 from deep sleep (DSLP
+ * 0x07), the hub then never sends DSLP: it ends a refresh with power off (POF 0x02) and cuts
+ * the panel rail. */
 #ifndef HUB_EPD_SOFT_RESET
 #define HUB_EPD_SOFT_RESET  1
 #endif

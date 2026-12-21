@@ -67,17 +67,8 @@ static void panel_off(void)
      * panel still powered, and never polled again (1.1.0-47, every tag that got a push). */
     spi_init();
     epd_sleep();                /* POF, then deep sleep */
-    if (!fw_rx_active() && !fw_dump_active()) {
-        if (!RAIL_HOLD())
-            pwr_off();          /* battery saver: cut the rail, nothing leaks into the idle panel */
-        else
-            extflash_power_down();  /* keep the shared SPI flash in DPD while the rail stays up */
-    }
-    /* With SHELF_NFC_RAIL_HOLD the rail stays up, as it is from boot until the first image:
-     * the NFC chip and the flash share it. Cutting it here left the panel, flash and NFC chip
-     * fed through the chip selects, D/C and reset that the MCU still drives high, and that
-     * back-powered state sometimes drew milliamps until the next image switched the rail on
-     * again (C7EC, 1.1.0-50: -330 mV over 4 h, while 5F6C after the same image did not). */
+    if (!fw_rx_active() && !fw_dump_active())
+        pwr_off();              /* cut the rail: nothing leaks into the idle panel */
     panel_up = 0;
 }
 
@@ -100,7 +91,7 @@ static void panel_power_on(void)
     uint8_t i;
     uint8_t was_on = pwr_is_on();
 
-    pwr_on();                   /* glitch-free when RAIL_HOLD already has PA5 driven on */
+    pwr_on();
     if (!was_on) {
         for (i = 0; i < 100; i++)   /* let the rail ramp before the reset pulse */
             delay(1000);

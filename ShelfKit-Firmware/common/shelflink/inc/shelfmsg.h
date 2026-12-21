@@ -234,10 +234,10 @@
  * Rail policy (hub -> tag), one DATA frame:
  *   [0]  SM_OP_SET_RAIL, [1] SM_RAIL_HOLD or SM_RAIL_OFF
  *
- * HOLD ("NFC tap"): the switched rail that feeds the panel, flash and NFC chip stays up, so
- * a phone held to the label wakes the tag. OFF ("battery saver"): the rail is cut between
- * uses with every pin into those chips parked low, and the NFC wake is off; the tag is then
- * only reachable at its scheduled check-ins (a phone still reads the NFC link). The tag
+ * HOLD ("NFC tap"): a phone held to the label wakes the tag. The name is from builds up to
+ * 1.1.1-81, which held the switched rail (panel, flash, NFC chip) up for it at ~343 uA; since
+ * 1.1.1-82 the rail is cut between uses in both modes. OFF ("battery saver"): the NFC wake is
+ * off as well; the tag is then only reachable at its scheduled check-ins (a phone still reads the NFC link). The tag
  * stores it in its configuration record next to the check-in interval. A change makes the
  * tag restart into the new mode a moment after the ACK (its next poll carries the version,
  * as after every reset); a repeat of the current mode changes nothing. Axsem tags from

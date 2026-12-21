@@ -7,9 +7,9 @@
  * the PWR_x_ACTIVE_HIGH defines in pwr.h.
  */
 
-#include "shelf_config.h"   /* SHELF_NFC_RAIL_HOLD / SHELF_NFC_POLL pick the rail policy */
+#include "shelf_config.h"   /* SHELF_NFC_POLL */
 #include "pwr.h"
-#include "rail.h"         /* the run-time rail policy (SM_OP_SET_RAIL) */
+#include "rail.h"         /* the run-time power mode (SM_OP_SET_RAIL) */
 
 /* Bit mask of the selected pins in PORTA/DIRA */
 static uint8_t pwr_mask(void)
@@ -56,7 +56,7 @@ void pwr_init(void)
     pwr_off();
 }
 
-/* P1c (power audit 2026-12-12), for builds that really cut the rail between uses: every
+/* P1c (power audit 2026-12-12), because the rail is really cut between uses: every
  * signal into the panel, flash and NFC chip is driven LOW (or left an input without its
  * pull-up) before the rail goes off. Left high, the chip selects, D/C and reset back-power
  * the unpowered chips through their input clamps - C7EC on 1.1.0-50 drew milliamps that
@@ -93,21 +93,18 @@ void pwr_on(void)
 #endif
     PORTA = (uint8_t)((PORTA & (uint8_t)~m) | pwr_on_level());
     DIRA |= m;
-    if (!RAIL_HOLD()) {
-        /* the chip selects were parked low: deselect everything at once, before any caller
-         * gets to spi_init(), so no two chips share the bus for a moment */
-        PORTA |= 0x02;
-        PORTB |= 0x02;
-        DIRB |= 0x02;               /* PB1 was parked Hi-Z input; drive NFC CS high again */
-        PORTC |= 0x01;
-    }
+    /* the chip selects were parked low: deselect everything at once, before any caller
+     * gets to spi_init(), so no two chips share the bus for a moment */
+    PORTA |= 0x02;
+    PORTB |= 0x02;
+    DIRB |= 0x02;               /* PB1 was parked Hi-Z input; drive NFC CS high again */
+    PORTC |= 0x01;
 }
 
 void pwr_off(void)
 {
     uint8_t m = pwr_mask();
-    if (!RAIL_HOLD())
-        pwr_park_rail_pins();
+    pwr_park_rail_pins();
     /* off level per pin = complement of its on level, within the mask */
     PORTA = (uint8_t)((PORTA & (uint8_t)~m) | ((uint8_t)~pwr_on_level() & m));
 }

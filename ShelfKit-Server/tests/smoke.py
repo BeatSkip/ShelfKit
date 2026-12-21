@@ -73,6 +73,8 @@ class FakePort:
         self.buf = bytearray()
         self.written: list[str] = []
         self.panel: list[bytes] = []    # IMG messages the hub's own panel received
+        self.draw_s = 0.0               # how long the hub's panel takes to answer END ...
+        self.draw_says = "OK img\r\n"   # ... and what it answers
         self.hex_lines: list[str] = []  # what a bootloader flash wrote
         self.booted = False             # ... and whether it then sent R
         self.windows: list[list[bytes]] = []    # N lines: the inner DATA payloads
@@ -168,7 +170,10 @@ class FakePort:
                 self.feed("ERR chk\r\n")
             else:
                 self.panel.append(raw[:-1])
-                self.feed("OK img\r\n")
+                if raw[0] == 3 and self.draw_s:         # END: answered after the refresh
+                    threading.Timer(self.draw_s, self.feed, (self.draw_says,)).start()
+                else:
+                    self.feed("OK img\r\n")
         elif line.startswith("F"):
             self.feed(f"OK radio {int(line[1:], 16)}\r\n")
         elif line[:1] in ("N", "M"):
@@ -832,6 +837,28 @@ def main() -> int:
         disp.last_drawn = time.time() - 4000
         disp.last_push = 0.0
         check("without statistics an unchanged panel stays", disp.tick() is False)
+        # one byte during the refresh resets the panel: the port refuses it until the answer
+        worker = app.panes[app.display_key()].worker
+        hub.draw_s = 0.6
+        disp.last_push = 0.0
+        disp.configure(refresh=True)
+        before = len(hub.panel)
+        drawing = threading.Thread(target=disp.tick)
+        drawing.start()
+        wait_for(lambda: len(hub.panel) == before + 90, 5.0)
+        sent = len(hub.written)
+        check("nothing reaches the hub while its panel refreshes",
+              worker.write(b"P\n") is False and len(hub.written) == sent, hub.written[sent:])
+        drawing.join(5.0)
+        check("the port takes commands again afterwards", worker.write(b"P\n") is True)
+        hub.draw_says = "ERR panel\r\n"
+        disp.last_push = 0.0
+        disp.configure(refresh=True)
+        disp.tick()
+        wait_for(lambda: not app.display_busy, 5.0)
+        check("a refresh that broke off is not taken for drawn",
+              "ERR panel" in (disp.last_result or ""), disp.last_result)
+        hub.draw_s = 0.0
         disp.configure(stats=True, rotate=270)
         from shelfkit import hub_display as hubdisp_mod
         check("the frame is landscape, turned onto the 152x296 panel",

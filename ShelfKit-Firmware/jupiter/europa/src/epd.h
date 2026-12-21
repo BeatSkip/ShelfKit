@@ -5,7 +5,7 @@
  * Display: Good Display GDEW026Z39 (2.6", native 296x152, black/white/red)
  * with the IL0373 controller, driven **rotated** as 152 wide x 296 tall -
  * exactly how the stock imagotag firmware drives the tag.
- * (GDEW0213Z16 2.13" panels: change EPD_W/EPD_H and the epd_init() TRES
+ * (GDEW0213Z16 2.13" panels: change EPD_W/EPD_H and the epd_open() TRES
  * bytes accordingly.)
  *
  * Wiring (this board, see documentation/signal-list.md):
@@ -52,7 +52,6 @@ void epd_stream_write(const uint8_t __xdata *data, uint8_t len);
 
 /* Put the panel into deep sleep (minimal power). */
 void epd_sleep(void);
-void epd_boot_sleep(void);   /* deep sleep for a never-opened panel (boot) */
 
 /* ── BUSY result codes (see epd_cmd_wait in epd.c) ────────────────────── */
 /* Whatever a command that makes the panel busy reported. A refresh that does
@@ -68,29 +67,5 @@ void epd_boot_sleep(void);   /* deep sleep for a never-opened panel (boot) */
  * still running so the caller can sleep between polls. */
 void epd_refresh_begin(void);
 uint8_t epd_busy_active(void);
-
-/* ── Pixel helpers (operate on a plane buffer) ────────────────────────── */
-/* Opt-in: define EPD_PIXEL_HELPERS before including this header. Even when
- * unused, every file that includes them gets 12 bytes of internal RAM for
- * their parameters, and the tag has none to spare. */
-#ifdef EPD_PIXEL_HELPERS
-/* Mark a pixel with ink (black in the BW plane, red in the red plane). */
-static inline void epd_plane_ink(uint8_t *plane, uint16_t x, uint16_t y)
-{
-    plane[((uint16_t)y * EPD_W + x) >> 3] &= (uint8_t)~(0x80 >> (x & 7));
-}
-
-/* Clear a pixel to white. */
-static inline void epd_plane_white(uint8_t *plane, uint16_t x, uint16_t y)
-{
-    plane[((uint16_t)y * EPD_W + x) >> 3] |= (uint8_t)(0x80 >> (x & 7));
-}
-
-/* Returns 1 if the pixel is ink, 0 if white. */
-static inline uint8_t epd_plane_get(const uint8_t *plane, uint16_t x, uint16_t y)
-{
-    return (plane[((uint16_t)y * EPD_W + x) >> 3] & (uint8_t)(0x80 >> (x & 7))) ? 0 : 1;
-}
-#endif /* EPD_PIXEL_HELPERS */
 
 #endif /* EPD_DRIVER_H */

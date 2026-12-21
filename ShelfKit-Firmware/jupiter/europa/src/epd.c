@@ -153,26 +153,6 @@ void epd_sleep(void)
     epd_data(0xA5);
 }
 
-/* Deep sleep for a panel that has only been powered, never opened: from boot until
- * the first image the rail is held up for the NFC chip, and an IL0373 left in its
- * power-on state draws ~35 uA. A reset pulse, then DSLP; no POF, since the booster
- * was never started. Only a reset pulse wakes it again, and epd_open() starts with
- * one. */
-void epd_boot_sleep(void)
-{
-    DIRA |= 0x01;                       /* DC on PA0, output */
-    DIRB |= 0x20;                       /* RST on PB5, output */
-    DIRB &= (uint8_t)~0x04;             /* BUSY on PB2, input */
-    PORTB &= (uint8_t)~0x04;            /* pull-up off: no ~46 uA leak when BUSY sits low in DSLP */
-    EPD_DC = 1;
-    EPD_RST = 0;
-    epd_delay_ms(10);
-    EPD_RST = 1;
-    epd_delay_ms(20);
-    epd_cmd(0x07);                      /* deep sleep */
-    epd_data(0xA5);
-}
-
 static uint8_t __xdata refresh_idle;
 
 void epd_refresh_begin(void)

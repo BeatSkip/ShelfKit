@@ -19,8 +19,10 @@ introduces dithering haze and ECO chain-coding compresses labels ~15-25x.
 from __future__ import annotations
 
 import math
+import sys
 from dataclasses import dataclass
 from datetime import datetime
+from functools import lru_cache
 from pathlib import Path
 from typing import Iterable
 
@@ -138,14 +140,106 @@ def font(size: int, mono: bool = False, bold: bool = True) -> ImageFont.ImageFon
                               layout_engine=ImageFont.Layout.BASIC)
 
 
-_font = font        # kept for hub_display.py and stats_image.py
+# The label's own text: Tahoma, which is hinted by hand for 1-bit drawing and stays clean at
+# every size used here, and Consolas Bold for the big wireless id only (its small sizes smear).
+# Microsoft's fonts cannot ship with the server: without them the label falls back to DejaVu.
+LABEL_DIR = Path(r"C:\Windows\Fonts") if sys.platform == "win32" else None
+LABEL_FILES = {(False, False): "tahoma.ttf", (False, True): "tahomabd.ttf", "hero": "consolab.ttf"}
+HERO_SIZE = 30          # from here on a mono font is the wireless id
+MIN_SIZE = 11           # smaller letters lose their shape
+BOLD_SIZES = {14: 13, 15: 17, 16: 17}   # Tahoma Bold has hairline strokes at 14-16
+
+
+@lru_cache(maxsize=64)
+def _font(size: int, mono: bool = False, bold: bool = True) -> ImageFont.ImageFont:
+    """A font for the service label, the hub's panel and the stats frame."""
+    hero = mono and size >= HERO_SIZE
+    size = max(size, MIN_SIZE)
+    fnt = None
+    if LABEL_DIR is not None:
+        if bold and not hero:
+            size = BOLD_SIZES.get(size, size)
+        try:
+            fnt = ImageFont.truetype(str(LABEL_DIR / LABEL_FILES["hero" if hero else (False, bool(bold))]),
+                                     size, layout_engine=ImageFont.Layout.BASIC)
+        except OSError:
+            pass
+    fnt = fnt or font(size, mono, bold)
+    fnt.shelfkit_label = True       # _width() and _text() keep its letters apart
+    return fnt
+
+
+DOT = "\u00b7"
+
+
+def _advance(text: str, fnt: ImageFont.ImageFont) -> int:
+    """Width as drawn 1-bit: the smoothed mode, Pillow's default, has other advances."""
+    return int(round(fnt.getlength(text, mode="1")))
+
+
+@lru_cache(maxsize=8192)
+def _ink(fnt: ImageFont.ImageFont, char: str) -> frozenset:
+    """The pixels of one character drawn 1-bit: x from its origin, y from the baseline.
+
+    Drawn next to an H, whose foot is the baseline: on its own, Pillow puts some characters
+    a pixel higher than others."""
+    if char == DOT:                 # the font's own sits at the top of the small letters
+        rows = [y for _x, y in _ink(fnt, "x")]
+        top, left = (min(rows) + max(rows)) // 2, _advance(char, fnt) // 2 - 1
+        return frozenset((left + dx, top + dy) for dx in (0, 1) for dy in (0, 1))
+    gap = 2 * int(fnt.size)         # room for the H and a character that reaches back
+    start = gap + _advance("H ", fnt)
+    img = Image.new("1", (start + gap, 2 * gap))
+    d = ImageDraw.Draw(img)
+    d.fontmode = "1"
+    d.text((gap, gap // 2), "H " + char, font=fnt, fill=1)
+    px = img.load()
+    found = [(x, y) for y in range(img.height) for x in range(img.width) if px[x, y]]
+    split = gap + _advance("H", fnt)
+    base = max(y for x, y in found if x < split)
+    return frozenset((x - start, y - base) for x, y in found if x >= split)
+
+
+@lru_cache(maxsize=8192)
+def _step(fnt: ImageFont.ImageFont, char: str, following: str) -> int:
+    """Pixels from one character to the next: the font's own advance, widened when the two
+    would run into each other (the "fK" in ShelfKit)."""
+    step = _advance(char + following, fnt) - _advance(following, fnt)
+    left, right = _ink(fnt, char), _ink(fnt, following)
+    near = left | {(x + 1, y) for x, y in left}     # side by side; corners may meet
+    for extra in range(3):
+        if not any((x + step + extra, y) in near for x, y in right):
+            return step + extra
+    return step
+
+
+def _width(text: str, fnt: ImageFont.ImageFont) -> int:
+    if not text or not getattr(fnt, "shelfkit_label", False):
+        return fnt.getlength(text)
+    return sum(_step(fnt, a, b) for a, b in zip(text, text[1:])) + _advance(text[-1], fnt)
+
+
+def _text(draw: ImageDraw.ImageDraw, xy: tuple[int, int], text: str, font, fill=BLACK,
+          anchor: str = "la") -> None:
+    """draw.text() for a _font(): whole pixels, one baseline, letters that never touch.
+    Anchors: l/m/r across; a (top of the line) or m (middle of the capitals) down."""
+    x, y = xy
+    x -= {"l": 0, "m": _width(text, font) // 2, "r": _width(text, font)}[anchor[0]]
+    if anchor[1] == "a":
+        y += font.getmetrics()[0] - 1
+    else:
+        y -= min(row for _x, row in _ink(font, "H")) // 2
+    for i, char in enumerate(text):
+        draw.point([(x + dx, y + dy) for dx, dy in _ink(font, char)], fill=fill)
+        if i + 1 < len(text):
+            x += _step(font, char, text[i + 1])
 
 
 def _fits(text: str, fnt: ImageFont.ImageFont, limit: int) -> str:
     """Clip text to a width, with an ellipsis when it had to be shortened."""
-    if fnt.getlength(text) <= limit:
+    if _width(text, fnt) <= limit:
         return text
-    while text and fnt.getlength(text + "...") > limit:
+    while text and _width(text + "...", fnt) > limit:
         text = text[:-1]
     return text + "..."
 
@@ -154,7 +248,7 @@ def _wrap(text: str, fnt: ImageFont.ImageFont, limit: int, max_lines: int) -> li
     words, lines, current = text.split(), [], ""
     for word in words:
         candidate = f"{current} {word}".strip()
-        if fnt.getlength(candidate) <= limit:
+        if _width(candidate, fnt) <= limit:
             current = candidate
             continue
         if current:
@@ -164,21 +258,19 @@ def _wrap(text: str, fnt: ImageFont.ImageFont, limit: int, max_lines: int) -> li
             break
     if current and len(lines) < max_lines:
         lines.append(current)
-    if len(lines) == max_lines and fnt.getlength(" ".join(words)) > sum(
-            fnt.getlength(line) + fnt.getlength(" ") for line in lines):
+    if len(lines) == max_lines and _width(" ".join(words), fnt) > sum(
+            _width(line, fnt) + _width(" ", fnt) for line in lines):
         lines[-1] = _fits(lines[-1] + " ...", fnt, limit)
     return lines
 
 
 def _centre(draw: ImageDraw.ImageDraw, cx: int, y: int, text: str, fnt, fill=BLACK) -> None:
-    x = cx - int(fnt.getlength(text)) // 2
-    draw.text((x, y), text, font=fnt, fill=fill)
+    _text(draw, (cx, y), text, fnt, fill, "ma")
 
 
 def _right(draw: ImageDraw.ImageDraw, y: int, text: str, fnt, right: int, fill=BLACK) -> int:
-    x = right - int(fnt.getlength(text))
-    draw.text((x, y), text, font=fnt, fill=fill)
-    return x
+    _text(draw, (right, y), text, fnt, fill, "ra")
+    return right - int(_width(text, fnt))
 
 
 def _battery(draw: ImageDraw.ImageDraw, x: int, y: int, percent: int,
@@ -212,16 +304,28 @@ def _rot_ellipse_pt(cx: float, cy: float, rx: float, ry: float,
 def _draw_orbit(draw: ImageDraw.ImageDraw, cx: float, cy: float, rx: float, ry: float,
                 tilt_deg: float, color, width: int = 1, dashed: bool = False,
                 arc_range: tuple[float, float] = (0.0, 360.0)) -> None:
-    """Draw a crisp 1-bit rotated ellipse or arc (solid or cleanly dashed)."""
+    """Draw a crisp 1-bit rotated ellipse or arc (solid, or in even dashes)."""
     start_d, end_d = arc_range
+    if dashed:                      # counted in pixels along the line, so every dash is as long
+        path: list[tuple[int, int]] = []
+        steps = int((rx + ry) * 12)
+        for i in range(steps + 1):
+            pt = _rot_ellipse_pt(cx, cy, rx, ry, tilt_deg, start_d + (end_d - start_d) * i / steps)
+            if path and pt == path[-1]:
+                continue
+            # drop the corner of a staircase step: a line one pixel thin
+            if len(path) > 1 and max(abs(pt[0] - path[-2][0]), abs(pt[1] - path[-2][1])) == 1:
+                path.pop()
+            path.append(pt)
+        for i, pt in enumerate(path):
+            if i % 5 < 3:
+                draw.point(pt, fill=color)
+        return
     steps = max(48, int((rx + ry) * 1.4))
     prev = None
     for i in range(steps + 1):
         deg = start_d + (end_d - start_d) * i / steps
         pt = _rot_ellipse_pt(cx, cy, rx, ry, tilt_deg, deg)
-        if dashed and ((i // 3) % 2 == 1):
-            prev = None
-            continue
         if prev is not None and prev != pt:
             draw.line([prev, pt], fill=color, width=width)
         prev = pt
@@ -269,7 +373,11 @@ def _draw_planet_disk(img: Image.Image, draw: ImageDraw.ImageDraw,
         gy = cy + int(r * 0.24)
         if r >= 20:
             draw.ellipse([gx - grx - 1, gy - gry - 1, gx + grx + 1, gy + gry + 1], fill=bg)
-        draw.ellipse([gx - grx, gy - gry, gx + grx, gy + gry], fill=accent)
+        if r >= 20:
+            draw.ellipse([gx - grx, gy - gry, gx + grx, gy + gry], fill=accent)
+        else:                       # an ellipse this small comes out with a tail
+            draw.rectangle([gx - grx, gy - gry + 1, gx + grx, gy + gry - 1], fill=accent)
+            draw.rectangle([gx - grx + 1, gy - gry, gx + grx - 1, gy + gry], fill=accent)
 
     elif p == "Saturn":
         # Back half of rings
@@ -277,11 +385,13 @@ def _draw_planet_disk(img: Image.Image, draw: ImageDraw.ImageDraw,
         _draw_orbit(draw, cx, cy, r * 2.15, r * 0.62, -18, fg, width=rw + 1, arc_range=(180, 360))
         if r >= 14:
             _draw_orbit(draw, cx, cy, r * 2.15, r * 0.62, -18, bg, width=1, arc_range=(180, 360))
-        # Planet disk with single crisp equatorial band
+        # Planet disk with single crisp equatorial band, a pixel clear of the rings behind it
+        draw.ellipse([cx - r - 1, cy - r - 1, cx + r + 1, cy + r + 1], fill=bg)
         draw.ellipse([cx - r, cy - r, cx + r, cy + r], fill=fg)
         _draw_circle_clipped_band(img, cx, cy, r - 1, cy - max(1, r // 6), cy + max(1, r // 6), bg)
         draw.ellipse([cx - r, cy - r, cx + r, cy + r], outline=fg, width=1)
         # Front half of rings crossing in front of the planet
+        _draw_orbit(draw, cx, cy, r * 2.15, r * 0.62, -18, bg, width=rw + 3, arc_range=(12, 168))
         _draw_orbit(draw, cx, cy, r * 2.15, r * 0.62, -18, fg, width=rw + 1, arc_range=(0, 180))
         _draw_orbit(draw, cx, cy, r * 2.15, r * 0.62, -18, accent, width=max(1, rw - 1), arc_range=(5, 175))
 
@@ -370,14 +480,14 @@ def draw_planet_moon_emblem(
                     ir = max(3, mr // 2)
                     draw.ellipse([mx - ir, my - ir, mx + ir, my + ir], fill=YELLOW)
                 if moon_callout:
-                    tag_w = max(84, int(_font(13).getlength(meta.moon.upper())) + 18)
+                    tag_w = max(84, int(_width(meta.moon.upper(), _font(13))) + 18)
                     tag_y = my + mr + 20
                     draw.line([mx, my + mr + 4, mx, tag_y], fill=accent, width=2)
                     tx0 = mx - tag_w // 2
                     draw.rectangle([tx0, tag_y, tx0 + tag_w, tag_y + 22], fill=accent)
                     _centre(draw, mx, tag_y + 4, meta.moon.upper(), _font(13), WHITE)
                 elif planet_r >= 18:
-                    mw = int(lbl_f.getlength(meta.moon.upper()))
+                    mw = int(_width(meta.moon.upper(), lbl_f))
                     draw.rectangle([mx - mw // 2 - 2, my + mr + 2, mx + mw // 2 + 2, my + mr + 14], fill=bg)
                     _centre(draw, mx, my + mr + 3, meta.moon.upper(), lbl_f, accent)
             else:
@@ -391,10 +501,10 @@ def draw_planet_moon_emblem(
                     abbr = meta.moons[i][:3].upper() if len(meta.moons[i]) > 3 else meta.moons[i].upper()
                     dy = -17 if angles[i] < 0 else 7
                     dx = -10 if mx < cx else 6
-                    aw = int(lbl_f.getlength(abbr))
+                    aw = int(_width(abbr, lbl_f))
                     lx, ly = mx + dx, my + dy
                     draw.rectangle([lx - 2, ly - 1, lx + aw + 2, ly + 12], fill=bg)
-                    draw.text((lx, ly), abbr, font=lbl_f, fill=fg)
+                    _text(draw, (lx, ly), abbr, font=lbl_f, fill=fg)
     else:
         # Compact single-orbit emblem (Class S / Class XS)
         rx = planet_r * 2.15
@@ -454,8 +564,8 @@ def _draw_class_l(
     d.rectangle([3, 3, w - 4, 3 + hdr_h], fill=BLACK)
     d.rectangle([3, 3 + hdr_h, w - 4, 3 + hdr_h + 6], fill=hi)
 
-    d.text((22, 16), "ShelfKit", font=_font(30), fill=YELLOW if has_y else WHITE)
-    d.text((162, 27), "SERVICE TAG", font=_font(15, mono=True, bold=False), fill=WHITE)
+    _text(d, (22, 16), "ShelfKit", font=_font(30), fill=YELLOW if has_y else WHITE)
+    _text(d, (162, 27), "SERVICE TAG", font=_font(15, mono=True, bold=False), fill=WHITE)
 
     # Centre TOP orientation mark
     cx_mid = w // 2
@@ -478,8 +588,8 @@ def _draw_class_l(
     d.line([split_x, body_top, split_x, foot_y], fill=BLACK, width=2)
 
     # Left hero column: Planet label + big orbital illustration
-    d.text((22, body_top + 10), meta.planet.upper(), font=_font(15), fill=BLACK)
-    d.text((22, body_top + 28), meta.brand, font=_font(12, mono=True, bold=False), fill=BLACK)
+    _text(d, (22, body_top + 6), meta.planet.upper(), font=_font(15), fill=BLACK)
+    _text(d, (22, body_top + 28), meta.brand, font=_font(12, mono=True, bold=False), fill=BLACK)
 
     orb_cx = split_x // 2
     orb_cy = body_top + 102
@@ -508,7 +618,7 @@ def _draw_class_l(
 
     d.rectangle([rx0, body_top + 14, rx1, body_top + 46], fill=BLACK)
     spec_f = _font(14, mono=True, bold=False)
-    d.text((rx0 + 12, body_top + 22), _fits(meta.short_spec, spec_f, rw - 24), font=spec_f, fill=WHITE)
+    _text(d, (rx0 + 12, body_top + 22), _fits(meta.short_spec, spec_f, rw - 24), font=spec_f, fill=WHITE)
 
     # 2x2 Cards
     gap = 14
@@ -521,56 +631,56 @@ def _draw_class_l(
     # Card 1: Firmware
     d.rectangle([rx0, c1_y, rx0 + cw, c1_y + c1_h], outline=BLACK, width=2)
     d.rectangle([rx0, c1_y, rx0 + cw, c1_y + 24], fill=hi, outline=BLACK, width=2)
-    d.text((rx0 + 10, c1_y + 4), "FIRMWARE", font=_font(13), fill=hi_text)
+    _text(d, (rx0 + 10, c1_y + 4), "FIRMWARE", font=_font(13), fill=hi_text)
     fw_str = f"{fw['version']}-{fw['build']}" if fw else "not reported"
-    d.text((rx0 + 10, c1_y + 32), _fits(fw_str, _font(22, mono=True), cw - 20), font=_font(22, mono=True), fill=BLACK)
+    _text(d, (rx0 + 10, c1_y + 32), _fits(fw_str, _font(22, mono=True), cw - 20), font=_font(22, mono=True), fill=BLACK)
     sub_fw = "ECO multi-colour" if display.encoding == "bwry" else "ECO chain-code"
-    d.text((rx0 + 10, c1_y + 62), sub_fw, font=_font(12, mono=True, bold=False), fill=BLACK)
+    _text(d, (rx0 + 10, c1_y + 62), sub_fw, font=_font(12, mono=True, bold=False), fill=BLACK)
 
     # Card 2: Battery
     bx0 = rx0 + cw + gap
     d.rectangle([bx0, c1_y, rx1, c1_y + c1_h], outline=BLACK, width=2)
     d.rectangle([bx0, c1_y, rx1, c1_y + 24], fill=hi, outline=BLACK, width=2)
-    d.text((bx0 + 10, c1_y + 4), "BATTERY", font=_font(13), fill=hi_text)
+    _text(d, (bx0 + 10, c1_y + 4), "BATTERY", font=_font(13), fill=hi_text)
     if battery:
-        d.text((bx0 + 10, c1_y + 32), f"{battery['volts']:.2f} V", font=_font(22, mono=True), fill=BLACK)
+        _text(d, (bx0 + 10, c1_y + 32), f"{battery['volts']:.2f} V", font=_font(22, mono=True), fill=BLACK)
         _battery(d, rx1 - 64, c1_y + 35, battery["percent"], w=52, h=20)
-        d.text((bx0 + 10, c1_y + 62), f"about {battery['percent']}% left", font=_font(12, mono=True, bold=False), fill=BLACK)
+        _text(d, (bx0 + 10, c1_y + 62), f"about {battery['percent']}% left", font=_font(12, mono=True, bold=False), fill=BLACK)
     else:
-        d.text((bx0 + 10, c1_y + 36), "not reported", font=_font(16, mono=True), fill=BLACK)
+        _text(d, (bx0 + 10, c1_y + 36), "not reported", font=_font(16, mono=True), fill=BLACK)
 
     # Card 3: Radio / Hub
     d.rectangle([rx0, c2_y, rx0 + cw, c2_y + c2_h], outline=BLACK, width=2)
-    d.text((rx0 + 10, c2_y + 8), "RADIO / HUB", font=_font(12), fill=RED)
+    _text(d, (rx0 + 10, c2_y + 8), "RADIO / HUB", font=_font(12), fill=RED)
     hub_line = f"{meta.hub_name or 'Hub'} · {meta.radio_spec or 'RF'}"
-    d.text((rx0 + 10, c2_y + 26), _fits(hub_line, _font(15, mono=True), cw - 20), font=_font(15, mono=True), fill=BLACK)
+    _text(d, (rx0 + 10, c2_y + 23), _fits(hub_line, _font(15, mono=True), cw - 20), font=_font(15, mono=True), fill=BLACK)
     link_parts = []
     if rssi is not None:
         link_parts.append(f"RSSI {rssi} dBm")
     if poll_s is not None:
         link_parts.append(f"Poll {poll_s}s")
     link_str = " · ".join(link_parts) if link_parts else "PAN 0x535A"
-    d.text((rx0 + 10, c2_y + 48), _fits(link_str, _font(12, mono=True, bold=False), cw - 20),
+    _text(d, (rx0 + 10, c2_y + 48), _fits(link_str, _font(12, mono=True, bold=False), cw - 20),
            font=_font(12, mono=True, bold=False), fill=BLACK)
 
     # Card 4: Board / Storage
     d.rectangle([bx0, c2_y, rx1, c2_y + c2_h], outline=BLACK, width=2)
-    d.text((bx0 + 10, c2_y + 8), "BOARD / STORAGE", font=_font(12), fill=RED)
-    d.text((bx0 + 10, c2_y + 26), _fits(meta.pcb_name or meta.moon, _font(15, mono=True), cw - 20),
+    _text(d, (bx0 + 10, c2_y + 8), "BOARD / STORAGE", font=_font(12), fill=RED)
+    _text(d, (bx0 + 10, c2_y + 23), _fits(meta.pcb_name or meta.moon, _font(15, mono=True), cw - 20),
            font=_font(15, mono=True), fill=BLACK)
-    d.text((bx0 + 10, c2_y + 48), _fits(meta.storage_spec or meta.mcu_spec, _font(12, mono=True, bold=False), cw - 20),
+    _text(d, (bx0 + 10, c2_y + 48), _fits(meta.storage_spec or meta.mcu_spec, _font(12, mono=True, bold=False), cw - 20),
            font=_font(12, mono=True, bold=False), fill=BLACK)
 
     # Notes box
     ny0 = c2_y + c2_h + 12
     ny1 = foot_y - 10
     d.rectangle([rx0, ny0, rx1, ny1], outline=BLACK, width=2)
-    d.text((rx0 + 10, ny0 + 6), "NOTES", font=_font(12), fill=BLACK)
+    _text(d, (rx0 + 10, ny0 + 6), "NOTES", font=_font(12), fill=BLACK)
     note_clean = (note or "").strip() or f"{meta.planet} / {meta.moon} service label"
     nf = _font(15, bold=False)
     ny = ny0 + 26
     for line in _wrap(note_clean, nf, rw - 24, max(1, (ny1 - ny - 4) // 20)):
-        d.text((rx0 + 10, ny), line, font=nf, fill=BLACK)
+        _text(d, (rx0 + 10, ny), line, font=nf, fill=BLACK)
         ny += 20
 
     # Bottom footer: swatches + orientation mark + timestamp
@@ -582,7 +692,7 @@ def _draw_class_l(
         outline = BLACK if name in ("white", "yellow") else rgb
         d.rectangle([sx, sy, sx + 40, sy + 32], fill=rgb, outline=outline, width=2)
         sx += 46
-    d.text((sx + 6, sy + 7), legend, font=_font(16, mono=True), fill=BLACK)
+    _text(d, (sx + 6, sy + 7), legend, font=_font(16, mono=True), fill=BLACK)
 
     d.polygon([(cx_mid, h - 12), (cx_mid + 10, h - 28), (cx_mid - 10, h - 28)], fill=BLACK)
     _right(d, sy + 8, when.strftime("%Y-%m-%d %H:%M"), _font(15, mono=True, bold=False), w - 20)
@@ -606,7 +716,7 @@ def _draw_class_m(
     hdr_h = 34
     d.rectangle([2, 2, w - 3, 2 + hdr_h], fill=BLACK)
     d.rectangle([2, 2 + hdr_h, w - 3, 2 + hdr_h + 3], fill=YELLOW if has_y else RED)
-    d.text((12, 8), "ShelfKit", font=_font(18), fill=YELLOW if has_y else WHITE)
+    _text(d, (12, 8), "ShelfKit", font=_font(18), fill=YELLOW if has_y else WHITE)
     cx_mid = w // 2
     d.polygon([(cx_mid, 7), (cx_mid + 6, 15), (cx_mid - 6, 15)], fill=WHITE)
     _centre(d, cx_mid, 18, "TOP", _font(10), WHITE)
@@ -645,32 +755,32 @@ def _draw_class_m(
     small = _font(11, bold=False)
     bold = _font(11)
 
-    d.text((rx0, body_top + 8), _fits(meta.short_spec, _font(11, mono=True), rw), font=_font(11, mono=True), fill=RED)
+    _text(d, (rx0, body_top + 8), _fits(meta.short_spec, _font(11, mono=True), rw), font=_font(11, mono=True), fill=RED)
     d.line([rx0, body_top + 25, rx1, body_top + 25], fill=BLACK, width=1)
 
     y = body_top + 34
-    d.text((rx0, y), "FIRMWARE", font=small, fill=BLACK)
+    _text(d, (rx0, y), "FIRMWARE", font=small, fill=BLACK)
     _right(d, y, f"{fw['version']}-{fw['build']}" if fw else "not reported", bold, rx1)
     y += 22
-    d.text((rx0, y), "BATTERY", font=small, fill=BLACK)
+    _text(d, (rx0, y), "BATTERY", font=small, fill=BLACK)
     if battery:
         start = _right(d, y, f"{battery['volts']:.2f} V", bold, rx1)
         _battery(d, start - 28, y + 1, battery["percent"])
     else:
         _right(d, y, "not reported", bold, rx1)
     y += 22
-    d.text((rx0, y), "HUB / POLL", font=small, fill=BLACK)
+    _text(d, (rx0, y), "HUB / POLL", font=small, fill=BLACK)
     poll_txt = f"{meta.hub_name or 'Hub'} · {poll_s}s" if poll_s else (meta.hub_name or "Hub")
     _right(d, y, poll_txt, bold, rx1)
     y += 24
 
     # Notes box
     d.rectangle([rx0, y, rx1, foot_y - 8], outline=BLACK, width=1)
-    d.text((rx0 + 6, y + 4), "NOTES", font=_font(10), fill=BLACK)
+    _text(d, (rx0 + 6, y + 4), "NOTES", font=_font(10), fill=BLACK)
     note_clean = (note or "").strip() or f"{meta.planet} / {meta.moon}"
     ny = y + 20
     for line in _wrap(note_clean, small, rw - 14, max(1, (foot_y - 12 - ny) // 14)):
-        d.text((rx0 + 6, ny), line, font=small, fill=BLACK)
+        _text(d, (rx0 + 6, ny), line, font=small, fill=BLACK)
         ny += 14
 
     # Footer
@@ -681,7 +791,7 @@ def _draw_class_m(
     for name, rgb in swatches:
         d.rectangle([sx, sy, sx + 22, sy + 16], fill=rgb, outline=BLACK if name in ("white", "yellow") else rgb, width=1)
         sx += 26
-    d.text((sx + 4, sy + 2), legend, font=_font(11, mono=True, bold=False), fill=BLACK)
+    _text(d, (sx + 4, sy + 2), legend, font=_font(11, mono=True, bold=False), fill=BLACK)
     d.polygon([(cx_mid, h - 6), (cx_mid + 6, h - 14), (cx_mid - 6, h - 14)], fill=BLACK)
     _right(d, sy + 2, when.strftime("%Y-%m-%d %H:%M"), _font(11, mono=True, bold=False), w - 10)
     return img
@@ -711,7 +821,7 @@ def _draw_class_s(
 
     # Compact red ShelfKit header with board ID on right
     d.rectangle([MARGIN, 18, w - 1 - MARGIN, 40], fill=RED)
-    d.text((MARGIN + 5, 21), "ShelfKit", font=_font(14), fill=WHITE)
+    _text(d, (MARGIN + 5, 21), "ShelfKit", font=_font(14), fill=WHITE)
     _right(d, 23, f"0x{meta.board_id:02X}", _font(11, mono=True), w - MARGIN - 5, fill=WHITE)
 
     # Planet + Moon emblem strip (y = 44..94)
@@ -720,16 +830,16 @@ def _draw_class_s(
         detailed=False, has_yellow=has_y,
     )
     tx = MARGIN + 56
-    d.text((tx, 47), _fits(meta.moon.upper(), _font(14), w - MARGIN - tx - 2), font=_font(14), fill=BLACK)
-    d.text((tx, 64), meta.planet.upper(), font=_font(10, mono=True), fill=RED)
-    d.text((tx, 78), _fits(meta.short_spec, _font(10, mono=True, bold=False), w - MARGIN - tx - 2),
+    _text(d, (tx, 47), _fits(meta.moon.upper(), _font(14), w - MARGIN - tx - 2), font=_font(14), fill=BLACK)
+    _text(d, (tx, 64), meta.planet.upper(), font=_font(10, mono=True), fill=RED)
+    _text(d, (tx, 78), _fits(meta.short_spec, _font(10, mono=True, bold=False), w - MARGIN - tx - 2),
            font=_font(10, mono=True, bold=False), fill=BLACK)
 
     d.line([MARGIN, 95, w - 1 - MARGIN, 95], fill=BLACK, width=1)
 
     # Hero Wireless ID
     _centre(d, cx, 99, "WIRELESS ID", _font(10, bold=False), BLACK)
-    _centre(d, cx, 111, f"{node_id:04X}", _font(36, mono=True), BLACK)
+    _centre(d, cx, 113, f"{node_id:04X}", _font(36, mono=True), BLACK)
 
     y = 151
     if alias:
@@ -742,17 +852,17 @@ def _draw_class_s(
     if note_clean and y < 176:
         room = max(1, (176 - y) // 12)
         for line in _wrap(note_clean, _font(10, bold=False), inner, min(2, room)):
-            d.text((left, y), line, font=_font(10, bold=False), fill=BLACK)
+            _text(d, (left, y), line, font=_font(10, bold=False), fill=BLACK)
             y += 12
 
     # Telemetry block
     y = max(y + 2, 178)
     d.line([MARGIN, y, w - 1 - MARGIN, y], fill=BLACK, width=1)
     y += 5
-    d.text((left, y), "FIRMWARE", font=small, fill=BLACK)
+    _text(d, (left, y), "FIRMWARE", font=small, fill=BLACK)
     _right(d, y, f"{fw['version']}-{fw['build']}" if fw else "not reported", label, right)
     y += 16
-    d.text((left, y), "BATTERY", font=small, fill=BLACK)
+    _text(d, (left, y), "BATTERY", font=small, fill=BLACK)
     if battery:
         start = _right(d, y, f"{battery['volts']:.2f} V", label, right)
         _battery(d, start - 26, y + 1, battery["percent"])
@@ -760,7 +870,7 @@ def _draw_class_s(
         sub = f"about {battery['percent']}% left"
         if poll_s:
             sub += f" · {poll_s}s"
-        d.text((left, y), _fits(sub, small, inner), font=small, fill=BLACK)
+        _text(d, (left, y), _fits(sub, small, inner), font=small, fill=BLACK)
     else:
         _right(d, y, "not reported", label, right)
 
@@ -774,7 +884,7 @@ def _draw_class_s(
         d.rectangle([sx, sy, sx + sw, sy + 15], fill=rgb,
                     outline=BLACK if name in ("white", "yellow") else rgb, width=1)
         sx += sw + 3
-    d.text((sx + 2, sy + 2), legend, font=_font(10, mono=True, bold=False), fill=BLACK)
+    _text(d, (sx + 2, sy + 2), legend, font=_font(10, mono=True, bold=False), fill=BLACK)
 
     # Timestamp + bottom orientation triangle
     _centre(d, cx, h - 32, when.strftime("%Y-%m-%d %H:%M"), _font(10, mono=True, bold=False), BLACK)
@@ -812,7 +922,7 @@ def _draw_class_xs(
     rx0 = side_w + 8
     rx1 = w - 8
     rw = rx1 - rx0
-    d.text((rx0, 7), "WIRELESS ID", font=_font(10), fill=RED)
+    _text(d, (rx0, 7), "WIRELESS ID", font=_font(10), fill=RED)
     top_right = []
     if fw:
         top_right.append(f"{fw['version']}-{fw['build']}")
@@ -821,12 +931,12 @@ def _draw_class_xs(
     if top_right:
         _right(d, 7, " · ".join(top_right), _font(10, mono=True, bold=False), rx1)
 
-    d.text((rx0, 21), f"{node_id:04X}", font=_font(44, mono=True), fill=BLACK)
+    _text(d, (rx0, 21), f"{node_id:04X}", font=_font(44, mono=True), fill=BLACK)
 
     ay = 72
     box_txt = (alias or note or f"{meta.planet} / {meta.moon}").strip()
     d.rectangle([rx0, ay, rx1, ay + 22], outline=BLACK, width=1)
-    d.text((rx0 + 5, ay + 4), _fits(box_txt, _font(11), rw - 10), font=_font(11), fill=BLACK)
+    _text(d, (rx0 + 5, ay + 4), _fits(box_txt, _font(11), rw - 10), font=_font(11), fill=BLACK)
 
     # Bottom swatches + timestamp
     swatches, _legend = _palette_swatches(display)

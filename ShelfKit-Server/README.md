@@ -512,8 +512,12 @@ banner, black and red patches) and carries what a tag in hand needs:
 | timestamp | when the label was drawn (`YYYY-MM-DD HH:MM`) |
 | B/W/R patches | a panel that has lost a colour is obvious next to them |
 
-Text is drawn with anti-aliasing off, in the hinted fonts that ship in `shelfkit/fonts/` (DejaVu) at
-whole-pixel sizes, because thresholded anti-aliased text comes out ragged on a 1-bit panel.
+Text is drawn with anti-aliasing off, because thresholded anti-aliased text comes out ragged on a 1-bit
+panel. The label, the hub's own panel and the stats frame use Tahoma, which is hinted for exactly this,
+at sizes where it is clean (11 and up; bold skips 14-16), and Consolas Bold for the big wireless id.
+Each letter is placed on whole pixels and never touches the next. Those fonts come with Windows and
+cannot ship with the server: without them the label uses the DejaVu fonts in `shelfkit/fonts/`, as the
+apps always do, and looks slightly different.
 
 It is drawn at the size of the tag's panel (152×296 for Europa) and rendered with `fit=stretch, dither=threshold` — dithering
 text makes it illegible — through the same pipeline as every other image. A one-off note does not
@@ -772,22 +776,23 @@ RAM, disk and uptime (`stats`, on by default) and the time of the drawing.
 A tag stays on the list while its last POLL is younger than the timeout (5 minutes by
 default) and drops off after that. The panel is redrawn when the set changes, and with the
 statistics on also every `stats_interval_s` (30 minutes by default; 0 = only when the tags
-change), never more than once per minute: a refresh takes ~15 s, during which the hub cannot
-answer polls, and the server writes nothing to the hub. A hub whose PB5-RST trace is cut resets
-its panel over SPI (see [probes/galileo](../ShelfKit-Firmware/probes/galileo/README.md)).
+change), never more than once per `min_interval_s` (30 minutes by default). "Redraw now" may follow
+after a minute, and a failed redraw is tried again after 5. A redraw takes ~25 s, during which the
+server writes nothing to the hub, so a tag that checks in then gets its queued changes at its next
+check-in (why: [probes/galileo](../ShelfKit-Firmware/probes/galileo/README.md)).
 
 Off by default; needs a hub built with the serial image command (banner ends in `show=1`).
 
 ```
 python shelfkit-server.py hub=COM4 --hub-display
-python shelfkit-server.py hub=COM4 --hub-display --hub-display-timeout 600 --hub-display-interval 120 --hub-display-title "Aisle 4"
+python shelfkit-server.py hub=COM4 --hub-display --hub-display-timeout 600 --hub-display-interval 3600 --hub-display-title "Aisle 4"
 ```
 
 or at runtime, persisted in the settings table:
 
 ```
 GET  /api/hub-display
-POST /api/hub-display   {"enabled": true, "timeout_s": 300, "min_interval_s": 60,
+POST /api/hub-display   {"enabled": true, "timeout_s": 300, "min_interval_s": 1800,
                          "title": "ShelfKit hub", "show_alias": true, "stats": true,
                          "stats_interval_s": 1800, "rotate": 90, "refresh": true}
 ```

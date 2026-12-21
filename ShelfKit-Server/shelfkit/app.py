@@ -39,7 +39,7 @@ SM_OP_SET_ID = 7
 # Erases the tag's flash and resets it into a fresh random identity
 SM_OP_WIPE = 8
 SM_OP_SET_POLL = 13     # shelfmsg.h: [1..2] idle check-in interval in seconds, little endian
-SM_OP_SET_RAIL = 15     # shelfmsg.h: [1] 0 = NFC tap (rail held), 1 = battery saver (rail off)
+SM_OP_SET_RAIL = 15     # shelfmsg.h: [1] 0 = NFC tap, 1 = battery saver (no tap wake)
 # The first Axsem tag firmware that knows SM_OP_SET_RAIL. An older one ACKs the frame (the link
 # layer answers before the application looks) and ignores it, so the server would record a
 # mode the tag never took: older or unknown firmware is refused instead.
@@ -204,31 +204,38 @@ def battery_percent(volts: float) -> int:
 
 # Hubble-calibrated Europa (0x11, AX8052F143 + Vusion 2.6" BWR) steady-state power model.
 # Measured directly on 5F6C without a switching regulator (Documentation/power-study-hubble-2026-12-15.md):
-#   rail=off sleep:    ~1.5-2.5 uA true + ~1 uA CR2450 self-discharge -> 3.0 uA
-#   rail=hold sleep:   +381.2 uA delta @ 3.331 V -> +343.3 uA @ 3.0 V CR2450 -> 346.0 uA
+#   battery saver:     ~1.5-2.5 uA true + ~1 uA CR2450 self-discharge -> 3.0 uA
+#   NFC tap sleep:     6.0 uA; up to 1.1.1-81 the rail was held: +343.3 uA @ 3.0 V -> 346.0 uA
 #   idle check-in:     705 uAs per 36.2 ms poll (wake + radio + 15 dBm TX + FULLRX)
 #   ECO image push:    195 mAs (~76 mAs ECO RX + 117.9 mAs 21.6 s IL0373 BWR refresh)
 #   CR2450 capacity:   620 mAh nominal (85 % = 527 mAh usable to 2.0 V)
 EUROPA_CELL_MAH = 620.0
 EUROPA_USABLE_FRAC = 0.85
 EUROPA_SLEEP_OFF_UA = 3.0
-EUROPA_SLEEP_HOLD_UA = 346.0
+EUROPA_SLEEP_HOLD_UA = 346.0    # NFC tap before EUROPA_NFC_LOW_FW: the rail was held on
+EUROPA_SLEEP_NFC_UA = 6.0       # NFC tap since then: rail off, +2.6 uA for the wake (2026-12-21)
+EUROPA_NFC_LOW_FW = (1, 1, 1, 82)
 EUROPA_POLL_UAS = 705.0
 EUROPA_PUSH_UAS = 195_000.0
 
 
 def estimate_europa_power(poll_s: float | None, rail_off: bool | int | None,
-                          pushes_per_day: float = 0.0) -> dict:
-    """Steady-state average current and CR2450 life estimate for a Europa tag."""
+                          pushes_per_day: float = 0.0,
+                          fw: tuple | None = None) -> dict:
+    """Steady-state average current and CR2450 life estimate for a Europa tag.
+
+    `fw` is its (major, minor, patch, build): NFC tap costs far less from EUROPA_NFC_LOW_FW on.
+    """
+    nfc_ua = EUROPA_SLEEP_NFC_UA if (fw or ()) >= EUROPA_NFC_LOW_FW else EUROPA_SLEEP_HOLD_UA
     interval = max(10.0, float(poll_s or POLL_DEFAULT_S))
     off = bool(rail_off)
-    sleep_ua = EUROPA_SLEEP_OFF_UA if off else EUROPA_SLEEP_HOLD_UA
+    sleep_ua = EUROPA_SLEEP_OFF_UA if off else nfc_ua
     poll_ua = EUROPA_POLL_UAS / interval
     push_ua = max(0.0, float(pushes_per_day)) * EUROPA_PUSH_UAS / 86400.0
     avg_ua = sleep_ua + poll_ua + push_ua
     life_days = round((EUROPA_CELL_MAH * 1000.0) / avg_ua / 24.0)
     usable_days = round((EUROPA_CELL_MAH * EUROPA_USABLE_FRAC * 1000.0) / avg_ua / 24.0)
-    alt_sleep = EUROPA_SLEEP_HOLD_UA if off else EUROPA_SLEEP_OFF_UA
+    alt_sleep = nfc_ua if off else EUROPA_SLEEP_OFF_UA
     alt_avg = alt_sleep + poll_ua + push_ua
     alt_days = round((EUROPA_CELL_MAH * 1000.0) / alt_avg / 24.0)
     return {
@@ -243,7 +250,7 @@ def estimate_europa_power(poll_s: float | None, rail_off: bool | int | None,
         "poll_s": round(interval),
         "alt_avg_ua": round(alt_avg, 1),
         "alt_life_days": alt_days,
-        "nfc_delta_ua": round(EUROPA_SLEEP_HOLD_UA - EUROPA_SLEEP_OFF_UA, 1),
+        "nfc_delta_ua": round(nfc_ua - EUROPA_SLEEP_OFF_UA, 1),
         "push_ua_per_day": round(EUROPA_PUSH_UAS / 86400.0, 2),
     }
 # V: the hub prints its banner again; firmware without it says "ERR cmd"
@@ -1601,7 +1608,8 @@ class App:
                     "vdd": self._vdd_of(addr, now),
                     "fw": self._fw_of(addr, now),
                     "power_est": (
-                        estimate_europa_power(meta.get("poll_s"), meta.get("rail_off"))
+                        estimate_europa_power(meta.get("poll_s"), meta.get("rail_off"),
+                                              fw=self._fw_tuple(addr))
                         if self._board_of(addr) in (None, 0x11) else None
                     ),
                     "push": (
@@ -3257,7 +3265,7 @@ class App:
         return True, None
 
     def set_rail_mode(self, addr: int, off) -> dict:
-        """Switch a tag between NFC tap (rail held) and battery saver (SM_OP_SET_RAIL).
+        """Switch a tag between NFC tap and battery saver (SM_OP_SET_RAIL).
 
         One DATA frame. The tag stores the mode next to its check-in interval and, when it
         changed, restarts into it right after the ACK - so its next poll reports the version
@@ -3302,7 +3310,7 @@ class App:
         if not ok:
             return {"ok": False, "error": f"{addr:04X}: {why}"}
         off = mode == "off"
-        label = "battery saver (rail off)" if off else "NFC tap (rail held)"
+        label = "battery saver" if off else "NFC tap"
         return self.enqueue("rail", addr, label, off=off)
 
     def set_tag_radio(self, addr: int, profile) -> dict:
@@ -4116,10 +4124,11 @@ class App:
     RE_IMG_ANSWER = re.compile(r"^(OK img|ERR \w+)")
 
     def display_key(self) -> str:
-        """The hub whose own panel lists the tags: the primary one, unless that has no panel
-        and another open hub does."""
+        """The hub whose own panel lists the tags: the primary one, unless that is closed or
+        has no panel and another open hub does."""
         key = self.hub_key()
-        if self.hub_capabilities(key=key).get("show") is not False:
+        if (self.panes[key].worker.is_open
+                and self.hub_capabilities(key=key).get("show") is not False):
             return key
         return next((k for k in self.hub_keys() if self.panes[k].worker.is_open
                      and self.hub_capabilities(key=k).get("show")), key)
@@ -4128,8 +4137,9 @@ class App:
         """Draw two planes on the hub's own panel over the open hub port.
 
         The caller holds `display_busy`. A repeated chunk is harmless (the hub ignores
-        a chunk that is not the next one), BEGIN and END are sent once: BEGIN resets the
-        panel and END blocks the hub for the whole refresh.
+        a chunk that is not the next one), BEGIN and END are sent once. The hub collects the
+        picture in its flash and draws it after END. The serial line is also the panel's
+        reset, so from END until its answer (~25 s) the port refuses every other write.
         """
         key = self.display_key()
         pane = self.panes[key]
@@ -4150,9 +4160,14 @@ class App:
             for _attempt in range(1 if edge else 5):
                 with self.lock:
                     start = pane.seq
-                if not pane.worker.write(line):
+                last = i == len(msgs) - 1
+                if not pane.worker.write(line, quiet_s=timeout if last else 0.0):
                     return False, "the hub port closed during the transfer"
-                match = self._wait_line(key, self.RE_IMG_ANSWER, start, timeout)
+                try:
+                    match = self._wait_line(key, self.RE_IMG_ANSWER, start, timeout)
+                finally:
+                    if last:
+                        pane.worker.end_quiet()
                 answer = match.group(1) if match else None
                 if answer == "OK img":
                     break

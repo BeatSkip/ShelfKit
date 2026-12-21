@@ -95,16 +95,6 @@ void epd_open(void)
     DIRA |= 0x01;                       /* DC on PA0, output */
     DIRB &= (uint8_t)~0x04;             /* BUSY on PB2, input */
     EPD_DC = 1;
-#if HUB_EPD_RST_PULSE
-    DIRB |= 0x20;                       /* RST on PB5, output */
-    EPD_RST = 1;
-
-    /* Hardware reset: 100 ms low, then 100 ms settle */
-    EPD_RST = 0;
-    epd_delay_ms(100);
-    EPD_RST = 1;
-    epd_delay_ms(100);
-#else
     /* Hub: PB5 is the serial RX, so it is left alone. */
     epd_delay_ms(100);
 #if HUB_EPD_SOFT_RESET
@@ -118,9 +108,7 @@ void epd_open(void)
     epd_data(0x0F);
     epd_delay_ms(10);
 #endif
-    /* Without the soft reset the panel is reset by power-cycling its rail
-     * (img_rx.c panel_power_on). */
-#endif
+    /* Either way img_rx.c has just cycled the panel's rail, which resets it too. */
 
     /* Booster soft start */
     epd_cmd(0x06);
@@ -146,14 +134,6 @@ void epd_open(void)
     epd_data(0x77);
 }
 
-void epd_init(void)
-{
-    epd_open();
-
-    /* Start with a clean white screen */
-    epd_clear(0xFF, 0xFF);
-}
-
 void epd_stream_begin(uint8_t cmd)
 {
     epd_cmd(cmd);
@@ -170,32 +150,12 @@ void epd_stream_write(const uint8_t __xdata *data, uint8_t len)
 void epd_sleep(void)
 {
     (void)epd_cmd_wait(0x02, 500, 2500);    /* power off */
-#if HUB_EPD_RST_PULSE || !HUB_EPD_SOFT_RESET
+#if !HUB_EPD_SOFT_RESET
     epd_cmd(0x07);                          /* deep sleep */
     epd_data(0xA5);
 #endif
     /* With the soft reset there is no deep sleep: only the RST pin, which this hub does
      * not drive, would bring the panel out of it. The caller cuts the rail anyway. */
-}
-
-void epd_upload(uint8_t cmd, const uint8_t *plane, uint16_t len)
-{
-    epd_cmd(cmd);
-    spi_select(SPI_DEV_EPD);
-    while (len--)
-        spi_transfer(*plane++);
-    spi_deselect(SPI_DEV_EPD);
-}
-
-uint8_t epd_refresh(void)
-{
-    /* A BWR refresh takes ~15 s at room temperature and distinctly longer when
-     * the panel is cold, so the ceiling has to be generous: giving up early is
-     * not just a lost wait, the caller would then power the panel off in the
-     * middle of the waveform and the glass would keep the old image. 60000 is
-     * the largest value the uint16_t parameter can express; libmf's delay() is
-     * only roughly calibrated, so treat it as "up to a minute, and bounded". */
-    return epd_cmd_wait(0x12, 3000, 60000);     /* display refresh */
 }
 
 /* The refresh without the wait (as on the tag): epd_refresh_begin() notes BUSY's idle level
@@ -212,32 +172,6 @@ void epd_refresh_begin(void)
 uint8_t epd_busy_active(void)
 {
     return EPD_BUSY != refresh_idle;
-}
-
-void epd_clear(uint8_t bw_byte, uint8_t red_byte)
-{
-    uint16_t i;
-
-    epd_cmd(0x10);                      /* black/white plane */
-    spi_select(SPI_DEV_EPD);
-    for (i = 0; i < EPD_PLANE_BYTES; i++)
-        spi_transfer(bw_byte);
-    spi_deselect(SPI_DEV_EPD);
-
-    epd_cmd(0x13);                      /* red plane */
-    spi_select(SPI_DEV_EPD);
-    for (i = 0; i < EPD_PLANE_BYTES; i++)
-        spi_transfer(red_byte);
-    spi_deselect(SPI_DEV_EPD);
-
-    (void)epd_refresh();
-}
-
-void epd_display(const uint8_t *bw_plane, const uint8_t *red_plane)
-{
-    epd_upload(0x10, bw_plane, EPD_PLANE_BYTES);
-    epd_upload(0x13, red_plane, EPD_PLANE_BYTES);
-    (void)epd_refresh();
 }
 
 #endif /* HUB_DISPLAY */

@@ -29,7 +29,7 @@ stats: render this machine's CPU/RAM/disk as a frame and show it on the hub.
     python ShelfKit-Server/shelfkit/hubhost.py COM4 stats
 The server holds the serial port while it runs: stop it first, or use another port.
 The host must stay silent while the hub refreshes (~15 s) - on this board a serial byte
-is a reset pulse on the panel (PB5 is both), see HUB_EPD_RST_PULSE in the hub's shelf_config.h.
+is a reset pulse on the panel (PB5 is both), see HUB_DISPLAY in the hub's shelf_config.h.
 
 Hub command channel (115200 8N1, one line per command, hex only):
     D<img msg><chk:2>                 -> OK img   (SM_OP_IMG_* for the hub's own panel)
@@ -287,8 +287,8 @@ def image_messages(bw, red, chunk=CHUNK, compress=True):
 
 # Serial chunks for the hub's own panel are not limited by the radio frame.
 SER_CHUNK = 128
-SHOW_BEGIN_TIMEOUT_S = 15.0     # panel rail cycle + init
-SHOW_END_TIMEOUT_S = 120.0      # the refresh blocks the hub (~15 s, up to a minute cold)
+SHOW_BEGIN_TIMEOUT_S = 15.0     # powers the hub's flash, which collects the picture
+SHOW_END_TIMEOUT_S = 120.0      # the refresh blocks the hub (~25 s, up to a minute cold)
 
 
 def build_img_line(payload):

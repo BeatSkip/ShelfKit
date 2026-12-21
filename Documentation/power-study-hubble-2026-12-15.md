@@ -134,6 +134,11 @@ Comparing `libmf`'s `enter_sleep()` (`sleep.c`, `506.2 µA`) and `enter_deepslee
 Removing the bench PFM voltage regulator (`3.335 V` direct supply through Hubble's `10 Ω` shunt, `N 3` 12-bit unaveraged, `TARE 0`) eliminated the regulator's `~16–35 µA` light-load quiescent current and ~50% light-load PFM efficiency artifact (which had inflated `rail=hold` to `~700–736 µA` through the regulator).
 
 ### Direct-Supply Sleep: NFC OFF (`rail=off`) vs NFC ON (`rail=hold`)
+
+> **Solved 2026-12-21:** NFC tap mode no longer holds the rail (from 1.1.1-82). 5F6C on Hubble: 400 µA raw
+> before, 18.2 µA after, against 15.5-18.1 µA in battery saver. The `rail=hold` figures below describe
+> firmware up to 1.1.1-81. See [nfc-field-detect.md](nfc-field-detect.md).
+
 Measured across a live `SM_OP_SET_RAIL` transition on `5F6C` running the Phase 1+2 + Sleep-fix firmware (with `SPMODE=0`/`SPCLKSRC=0x07` in `extflash_power_down()` and `EXTIRQ1` gated off during Sleep in `shelfhw_poll()`):
 
 | Mode | Raw Hubble (`3.33 V`, `N 3`) | True current @ `3.33 V` | Scaled to `3.0 V` CR2450 | Notes |
@@ -151,7 +156,7 @@ Measured across a live `SM_OP_SET_RAIL` transition on `5F6C` running the Phase 1
 
 ### Calibrated Battery-Life Model (Firmware `shelf_config.h` + Server `app.py` / `app.js` / `diag.js`)
 Constants calibrated directly to the Hubble measurements above (`620 mAh` nominal CR2450, `85%` = `527 mAh` usable to 2.0 V):
-- `SHELF_PWR_SLEEP_OFF_UA = 3`, `SHELF_PWR_SLEEP_HOLD_UA = 346` (selected automatically by `RAIL_HOLD()` in `pow_update()`)
+- `SHELF_PWR_SLEEP_OFF_UA = 3`, `SHELF_PWR_SLEEP_NFC_UA = 6` for NFC tap mode (`RAIL_SLEEP_UA()` in `pow_update()`; up to 1.1.1-81 `SHELF_PWR_SLEEP_HOLD_UA = 346`)
 - `SHELF_PWR_MCU_UA = 4300`, `SHELF_PWR_STANDBY_UA = 300`, `SHELF_PWR_RADIO_UA = 11500`, `SHELF_PWR_PANEL_UA = 5200`, `SHELF_PWR_TX_UAS = 240` (`~705 µAs`/poll, `~195 mAs`/ECO push)
 
 | Check-in interval | NFC OFF (`rail=off`), 0 pushes/d | NFC OFF (`rail=off`), 1 push/d | NFC ON (`rail=hold`), 0 pushes/d |

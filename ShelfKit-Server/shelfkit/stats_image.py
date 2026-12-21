@@ -16,9 +16,9 @@ from datetime import datetime
 from PIL import Image, ImageDraw
 
 try:
-    from .service_image import BLACK, HEIGHT, RED, WHITE, WIDTH, _font, _fits
+    from .service_image import BLACK, HEIGHT, RED, WHITE, WIDTH, _fits, _font, _text, _width
 except ImportError:                 # run as a script from the shelfkit folder
-    from service_image import BLACK, HEIGHT, RED, WHITE, WIDTH, _font, _fits
+    from service_image import BLACK, HEIGHT, RED, WHITE, WIDTH, _fits, _font, _text, _width
 
 WARN_PCT = 85
 
@@ -94,17 +94,20 @@ def render(rows=None, when: datetime | None = None) -> Image.Image:
     rows = rows if rows is not None else collect()
     image = Image.new("RGB", (WIDTH, HEIGHT), WHITE)
     d = ImageDraw.Draw(image)
+    d.fontmode = "1"
     d.rectangle([0, 0, WIDTH - 1, HEIGHT - 1], outline=BLACK, width=2)
 
     d.rectangle([6, 6, WIDTH - 7, 30], fill=BLACK)
-    d.text((WIDTH // 2, 18), "ShelfKit server", font=_font(15), fill=WHITE, anchor="mm")
-    d.text((WIDTH // 2, 40), _fits(platform.node(), _font(13), WIDTH - 16), font=_font(13),
+    _text(d, (WIDTH // 2, 18), "ShelfKit server", font=_font(15), fill=WHITE, anchor="mm")
+    _text(d, (WIDTH // 2, 40), _fits(platform.node(), _font(13), WIDTH - 16), font=_font(13),
            fill=BLACK, anchor="ma")
 
     y = 66
     for label, pct, text in rows:
-        d.text((10, y), label, font=_font(12), fill=BLACK)
-        d.text((WIDTH - 10, y), text, font=_font(12), fill=RED if pct and pct >= WARN_PCT else BLACK,
+        if _width(text, _font(12)) > WIDTH - 60:
+            text = text.removesuffix(" free")
+        _text(d, (10, y), label, font=_font(12), fill=BLACK)
+        _text(d, (WIDTH - 10, y), text, font=_font(12), fill=RED if pct and pct >= WARN_PCT else BLACK,
                anchor="ra")
         bar = [10, y + 20, WIDTH - 11, y + 32]
         d.rectangle(bar, outline=BLACK, width=1)
@@ -116,7 +119,7 @@ def render(rows=None, when: datetime | None = None) -> Image.Image:
     up = _uptime_s()
     if up is not None:
         days, rem = divmod(int(up), 86400)
-        d.text((10, y + 4), f"up {days}d {rem // 3600}h {rem % 3600 // 60}m", font=_font(12), fill=BLACK)
+        _text(d, (10, y + 4), f"up {days}d {rem // 3600}h {rem % 3600 // 60}m", font=_font(12), fill=BLACK)
     stamp = (when or datetime.now()).strftime("%Y-%m-%d %H:%M")
-    d.text((WIDTH // 2, HEIGHT - 14), stamp, font=_font(10), fill=BLACK, anchor="mm")
+    _text(d, (WIDTH // 2, HEIGHT - 14), stamp, font=_font(10), fill=BLACK, anchor="mm")
     return image

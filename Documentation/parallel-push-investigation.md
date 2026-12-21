@@ -15,7 +15,7 @@ Phases 1, 2, 3 (switchable radio profiles with automatic fallback on one hub) an
 | Session scheduler, replacing the interloper | `app.py` | done: up to 3 ECO sessions (`MAX_SESSIONS`); a raw or OTA transfer (≥100 frames) runs alone and un-arms every other tag; each session finishes with its own decode settle, `tag_push` and `record_push` |
 | Air-time tracker | `app.py` `airtime()`, `/api/state`, hub detail row | done; profile-aware budget (`36 s` / `360 s` / `3600 s`) and frame durations |
 | Predictive pre-arm | `app.py` `_rearm_pending` | done: arms the tags expected to poll soonest, up to `PREARM_SLOTS`; drops arms older than 2 h |
-| Non-blocking hub panel refresh | hub `img_rx.c`, `epd.c` | done (`HUB_DISPLAY 0` by default since build 62 until PB5–RST trace is cut) |
+| Non-blocking hub panel refresh | hub `img_rx.c`, `epd.c` | done; off from build 62 to 1.1.1-81 (PB5 is both serial RX and panel RST), on again since 1.1.1-82: the picture is staged in the hub's flash and drawn while the host is silent |
 | `U` un-arm and `W` per-tag delay | hub `main.c` | done; banner flags `unarm=1 wait=1 bgshow=0|1`; the server staggers tags that poll within 2 s of each other, at most once an hour per tag |
 | P11: clear pre-arm only after `sl_reply` succeeds | hub `main.c` | done |
 | `SL_PEERS` 8 → 32 on the hub | `sdcc-project.json` define | done (the tag stays at 8) |

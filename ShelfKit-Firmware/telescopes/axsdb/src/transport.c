@@ -487,7 +487,7 @@ const char *transport_init(void)
     init_output(PIN_DBG_EN, false);
     init_output(PIN_LED_GREEN, false);
     init_output(PIN_LED_RED, false);
-    apply_mask(AXSDB_MASK_RST_N);
+    apply_mask(AXSDB_MASK_RST_N | AXSDB_MASK_PB3);
 
     if (!pio_can_add_program(pio, &axsdb_send_program) ||
         !pio_can_add_program(pio, &axsdb_read_program) ||
@@ -637,7 +637,7 @@ const char *transport_disconnect(void)
         return "transport is not initialized";
     stop_pio();
     /* RST_N inactive, DBG_EN low, open-drain controls released, LEDs off. */
-    apply_mask(AXSDB_MASK_RST_N);
+    apply_mask(AXSDB_MASK_RST_N | AXSDB_MASK_PB3);
     return NULL;
 }
 

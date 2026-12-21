@@ -42,6 +42,4 @@ void pwr_on(void);
 void pwr_off(void);
 uint8_t pwr_is_on(void);
 
-/* The hub's copy also has pwr_pulse(); the tag never used it and needs the code space. */
-
 #endif /* PWR_DRIVER_H */

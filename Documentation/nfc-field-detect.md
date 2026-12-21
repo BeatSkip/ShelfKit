@@ -1,6 +1,14 @@
 # NFC field detect on the tag
 
-> **Status: enabled** (`SHELF_NFC_POLL 1`, `SHELF_NFC_RAIL_HOLD 1`). Tried with the rail off on a tag: PB3 floated and re-triggered every cycle - the tag polled every 1.8 s until the storm guard was added. Measured with the Shakedown
+> **Status: enabled, with the rail off** (`SHELF_NFC_POLL 1`, from 1.1.1-82).
+> The chip needs no supply to report a phone: with its chip select high it disconnects itself from VCC,
+> and the phone's field powers it enough to pull FD (PB3) low. Measured on 5F6C with Hubble
+> (2026-12-21): 18.2 µA raw against 400 µA with the rail held, the same as battery saver within 3 µA
+> (Hubble reads ~15 µA high). No false wake in 18 minutes; a phone tap wakes A56B on a coin cell.
+> It works because `pwr_park_rail_pins()` parks the rail's pins: driving them high while the rail is off
+> costs 1.1 mA. The older notes below, where PB3 floated and the tag polled every 1.8 s, predate that.
+>
+> Earlier status: measured with the Shakedown
 > firmware on a powered rail: PB3 idles high, goes low for a phone (bursts of 1-30 ms pulses),
 > and stays quiet otherwise. Not yet confirmed on hardware: the interrupt count (`n6`), waking
 > from standby/sleep (`n7`/`n8`), and whether FD works with the rail off (`r0` + `n4`).
@@ -81,7 +89,7 @@ BCC0, SN3-6, BCC1) and checks the two ISO/IEC 14443-3 check bytes:
 nfc uid 04 A2 B3 19 C4 D5 E6 F7 8C ok
 ```
 
-### The line oscillates when the chip is unpowered
+### The line oscillates when the chip is unpowered (solved, see the status at the top)
 
 On hardware the interrupt fires every ~250 ms with `EXTIRQ = 0x30` (bits 5:4 = `11`,
 falling edge - so the mode is right) and the chip reporting `NFC_CFG = 0x00`, i.e. already
@@ -90,10 +98,9 @@ output behind a weak pull-up is a floating node, and this one oscillates.
 
 **The chip is unpowered when the tag sleeps.** It shares the switched rail (PA5 / U4, and
 `PWR_USE_U4` is 1, so the pin really is driven), and `shelf_id_boot()` turns it off - so
-between polls the field-detect output has no supply and floats. `SHELF_NFC_RAIL_HOLD` (on)
-keeps that rail up so the chip can actually drive the pin; the cost is the standby current
-of everything else on it. Turn it off if that standby turns out to be too expensive, and
-the feature then only works while something else happens to be holding the rail.
+between polls the field-detect output has no supply and floats. Up to 1.1.1-81 the firmware held
+that rail up (`SHELF_NFC_RAIL_HOLD`) at ~343 µA. The real cause was the rail's other pins: with
+those parked, PB3 stays quiet with the rail off, so 1.1.1-82 removed the switch.
 
 `nfc_cfg_fd()` writes nothing that matters - the chip needs no configuration. Three guards
 keep a floating line from costing anything:
@@ -190,13 +197,14 @@ Results of the first run on hardware are to be recorded here.
 
 ## Resuming this work
 
-The three switches in `shelf_config.h` and what each one costs:
+The switch in `shelf_config.h`:
 
 | switch | on | off |
 |---|---|---|
 | `SHELF_NFC_POLL` | falling-edge interrupt on PB3, LED pulse, poll on arrival | PB3 untouched |
-| `SHELF_NFC_RAIL_HOLD` | switched rail stays up so the chip can drive FD | rail cycles as before |
-| `SHELF_NFC_PROBE` | UID + configuration dump at boot (read-only) | silent |
+
+The held rail (`SHELF_NFC_RAIL_HOLD`) and the boot-time UID dump (`SHELF_NFC_PROBE`, `nfc_probe()`)
+were removed in 1.1.1-82; both are in git before that.
 
 What is already known, so none of it is rediscovered:
 

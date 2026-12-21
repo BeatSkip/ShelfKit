@@ -127,7 +127,8 @@ Measured directly on `5F6C` (Hubble INA219, 10 Ω shunt, `3.335 V` direct supply
 | TX (15 dBm, per frame on top of RX) | `240 µAs` (`SHELF_PWR_TX_UAS = 240`) | `~705 µAs` total per 36.2 ms idle poll |
 | BWR panel refresh | `5.2 mA` (`SHELF_PWR_PANEL_UA = 5200`) | `117.9 mAs` over `21.6 s`; `~195 mAs` full ECO push |
 | Sleep, `rail=off` (NFC OFF) | `~2 µA` true (`SHELF_PWR_SLEEP_OFF_UA = 3`) | `15.53 µA` raw @ `3.335 V` minus `~13.5–14 µA` INA219 bias; `3 µA` incl. `~1 µA` cell self-discharge |
-| Sleep, `rail=hold` (NFC ON) | `346 µA` @ `3.0 V` (`SHELF_PWR_SLEEP_HOLD_UA = 346`) | `+381.2 µA` delta @ `3.331 V` → `+343.3 µA` @ `3.0 V` (`PA5` 10 kΩ pull-up + rail loads) |
+| Sleep, NFC tap mode (rail off, PB3 armed) | `6 µA` (`SHELF_PWR_SLEEP_NFC_UA = 6`, on the safe side) | Within 3 µA of `rail=off` on Hubble (18.2 µA raw, 2026-12-21) |
+| Sleep, `rail=hold` (NFC mode up to 1.1.1-81; removed since) | `346 µA` @ `3.0 V` (was `SHELF_PWR_SLEEP_HOLD_UA`) | `+381.2 µA` delta @ `3.331 V` → `+343.3 µA` @ `3.0 V` (`PA5` 10 kΩ pull-up + rail loads) |
 
 Things outside the MCU dominate idle when enabled:
 

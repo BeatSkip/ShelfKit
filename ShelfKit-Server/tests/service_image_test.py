@@ -146,6 +146,34 @@ def test_imports() -> None:
     check("hub_display and stats_image import", True)
 
 
+def test_text() -> None:
+    print("label text: letters apart, one baseline, with and without Tahoma")
+    word = "ShelfKit BATTERY WIRELESS left Wify 0123456789"
+    here = service_image.LABEL_DIR
+    for folder in dict.fromkeys((here, None)):
+        service_image.LABEL_DIR = folder
+        service_image._font.cache_clear()
+        name = "DejaVu" if folder is None else "Tahoma"
+        for size in (10, 11, 12, 13, 14, 18):
+            for bold in (False, True):
+                f = service_image._font(size, bold=bold)
+                touching = []
+                for a, b in zip(word, word[1:]):
+                    step = service_image._step(f, a, b)
+                    left, right = service_image._ink(f, a), service_image._ink(f, b)
+                    if any((x + step - k, y) in left for x, y in right for k in (0, 1)):
+                        touching.append(a + b)
+                feet = {max(y for _x, y in service_image._ink(f, c)) for c in "HEKTAX1"}
+                check(f"{name} {size}{' bold' if bold else ''}: no letters touch, feet level",
+                      not touching and feet == {0}, (touching, feet))
+        for name_, preset, board, _cls in CASES:
+            img = service_image.draw(0x1A2B, "Shelf 4", "note", WHEN, FW, display=preset,
+                                     board_id=board)
+            check(f"{name}: {name_} label stays on the palette", not off_palette(img, preset))
+    service_image.LABEL_DIR = here
+    service_image._font.cache_clear()
+
+
 def test_app(tmp: Path) -> None:
     print("app.py: each tag's label for its own panel")
     from shelfkit import app as app_mod
@@ -213,6 +241,7 @@ def main() -> int:
         test_layouts()
         test_pipeline(tmp)
         test_imports()
+        test_text()
         test_app(tmp)
     print("ALL PASS" if not FAILED else f"FAILED: {', '.join(FAILED)}")
     return 1 if FAILED else 0

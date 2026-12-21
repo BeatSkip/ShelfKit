@@ -84,3 +84,4 @@ Appended by `Tooling/build-all.py`. `dirty` = the build had uncommitted changes,
 | 2026-12-21 00:31 | 1.1.1 | 78 | f314609 dirty | telescopes/axsdb a59910bf7d82c7c2 (97280 B) |
 | 2026-12-21 00:34 | 1.1.1 | 79 | f314609 dirty | telescopes/axsdb c3a670909119abb8 (96768 B) |
 | 2026-12-21 00:35 | 1.1.1 | 80 | f314609 dirty | telescopes/axsdb 31b7778ed4ad3f21 (100352 B) |
+| 2026-12-21 00:42 | 1.1.1 | 81 | d35e801 dirty | telescopes/axsdb 1d4fcd49cdd45da2 (100352 B) |

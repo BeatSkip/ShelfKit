@@ -226,12 +226,12 @@ static void pow_update(void)
     pow_asleep_s = shelfhw_asleep_s();
 #if SHELF_WAKE_LPXOSC
     pow_uas = (pow_uas >> 9) * 100u
-            + pow_asleep_s * (RAIL_HOLD() ? SHELF_PWR_SLEEP_HOLD_UA : SHELF_PWR_SLEEP_OFF_UA)
+            + pow_asleep_s * RAIL_SLEEP_UA()
             + sl_tx_frames * SHELF_PWR_TX_UAS;
     pow_total_ms = (pow_t >> 9) + pow_asleep_s;
 #else
     pow_uas = pow_uas / SHELFHW_TICKS_PER_S * 100u
-            + pow_asleep_s * (RAIL_HOLD() ? SHELF_PWR_SLEEP_HOLD_UA : SHELF_PWR_SLEEP_OFF_UA)
+            + pow_asleep_s * RAIL_SLEEP_UA()
             + sl_tx_frames * SHELF_PWR_TX_UAS;
     pow_total_ms = pow_t / SHELFHW_TICKS_PER_S + pow_asleep_s;
 #endif
@@ -631,30 +631,15 @@ void main(void)
     node_id = shelf_id_boot();
     shelf_cfg_boot();               /* the stored check-in interval, if there is one */
 
-#if SHELF_NFC_PROBE
-    /* Read-only: the UID and the configuration area, for when this work resumes. */
-    nfc_probe();
-#endif
 #if SHELF_NFC_POLL
     if (shelf_rail_off) {
         /* Battery saver (SM_OP_SET_RAIL): shelf_cfg_boot() has already cut the rail and
          * parked the pins, PB3 included. Take the NFC wake down before its edge counts. */
         shelfhw_nfc_disarm();
     } else {
-#if SHELF_NFC_RAIL_HOLD
-        extflash_power_up();    /* and leave it up: the NFC chip needs VCC to drive FD */
-#endif
         /* The NFC chip's field-detect pin has to be selected before the interrupt on
          * PB3 can ever see a reader; the SPI bus is up by now. */
         nfc_cfg_fd();
-#if SHELF_NFC_RAIL_HOLD
-        /* The rail is held from here on, so the panel is powered but idle until the
-         * first image: put it in deep sleep (power audit P1b), and keep the shared SPI
-         * flash in deep power-down (P1a). */
-        spi_init();
-        epd_boot_sleep();
-        extflash_power_down();
-#endif
     }
 #endif
 

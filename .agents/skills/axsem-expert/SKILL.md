@@ -76,7 +76,7 @@ PDF extraction artefact: the micro sign is lost, so "230 A", "mA" or "ms" in a c
 13. Use explicit-space pointers (`__xdata uint8_t *`) instead of generic ones in hot paths. Generic pointers are 3 bytes and go through a library call on every access.
 
 **Board**
-14. PA5 (U4) is the panel, flash and NFC rail, **active low**; holding it on (`rail=hold`, NFC tap wake) costs ~343 µA at 3.0 V. With the rail off, park every signal into the rail's chips low or as an input without pull-up; PB1 (NFC CS, external ~84 kΩ pull-up) must be a Hi-Z input (driving it low cost 39.5 µA). PB5 is both UART0 RX and the panel reset (enabling RX kills reset). PB3 is both the NFC field-detect and the **BOOT strap**: the serial adapter's DTR is on it. Panel BUSY is active low.
+14. PA5 (U4) is the panel, flash and NFC rail, **active low**; holding it on (`rail=hold`) costs ~343 µA at 3.0 V. NFC tap wake does not need it: the phone's field powers the chip. With the rail off, park every signal into the rail's chips low or as an input without pull-up; PB1 (NFC CS, external ~84 kΩ pull-up) must be a Hi-Z input (driving it low cost 39.5 µA). PB5 is both UART0 RX and the panel reset (enabling RX kills reset). PB3 is both the NFC field-detect and the **BOOT strap**: the serial adapter's DTR is on it. Panel BUSY is active low.
 15. LEDs (PB0 white, PB7 blue, PB6 green, PC4 red) sit behind the e-paper glass. Use **pulses only, never hold one on**.
 
 **Workflow (user rules)**

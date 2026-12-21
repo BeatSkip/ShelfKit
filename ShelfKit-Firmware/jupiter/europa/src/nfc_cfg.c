@@ -1,6 +1,6 @@
 /**
  * @file nfc_cfg.c
- * @brief FM11NT081DS: bit-banged mode-1 contact interface, UID self-test, FD setup
+ * @brief FM11NT081DS: bit-banged mode-1 contact interface, EEPROM access, FD setup
  *
  * The NFC chip's SPI slave only speaks **mode 1** (CPOL=0, CPHA=1) or 3, while the
  * AX8052's SPI unit is set up for mode 0 because that is what the IL0373 panel on the
@@ -108,9 +108,6 @@ static uint8_t nfc_bb_xfer(uint8_t out)
     return in;
 }
 
-#if SHELF_NFC_PROBE
-static uint8_t __xdata nfc_uid[9];  /* SN0..2, BCC0, SN3..6, BCC1 */
-#endif
 /* One read command reaches 256 bytes (A9:A8 are in the command byte), so a block is
  * read in one go into this buffer; the addresses are file scope because the tag has no
  * internal RAM for a parameter block. */
@@ -135,64 +132,6 @@ static void nfc_read_block(void)
     NFC_CS = 1;
     delay(NFC_RESET_US);
 }
-
-/* The boot-time probe is a development aid behind SHELF_NFC_PROBE. Compiled out with the
- * switch off: it was ~390 bytes of an image that has to fit the OTA window. */
-#if SHELF_NFC_PROBE
-static void nfc_dump(const char *what)
-{
-    uint8_t i;
-
-    log_puts("nfc ");
-    log_puts(what);
-    log_puts(" ");
-    for (i = 0; i < nfc_len; i++) {
-        log_hex8(nfc_buf[i]);
-        log_puts(" ");
-    }
-    log_nl();
-}
-
-void nfc_probe(void)
-{
-    uint8_t i, bcc0, bcc1;
-
-    extflash_power_up();            /* the chip shares the flash's switched rail */
-    nfc_bb_init();
-    nfc_addr = 0x000;
-    nfc_len = 9;
-    nfc_read_block();
-    {
-        uint8_t i;
-        for (i = 0; i < 9; i++)
-            nfc_uid[i] = nfc_buf[i];
-    }
-    /* The FD/WP selection is a configuration byte, not a register of the FIFO bank:
-     * dump the configuration-looking areas so the byte can be identified instead of
-     * guessed. Read-only, so it is safe on every boot while this is being worked out. */
-    nfc_addr = 0x00C;
-    nfc_len = 8;                    /* capability container */
-    nfc_read_block();
-    nfc_dump("cc ");
-    nfc_addr = 0x35C;
-    nfc_len = 64;                   /* last 64 bytes of the 924-byte EEPROM */
-    nfc_read_block();
-    nfc_dump("tail");
-    nfc_bb_release();
-    extflash_power_down();
-
-    log_puts("nfc uid ");
-    for (i = 0; i < 9; i++) {
-        log_hex8(nfc_uid[i]);
-        log_puts(i == 8 ? "" : " ");
-    }
-    /* ISO/IEC 14443-3 check bytes next to the UID: BCC0 covers the cascade tag */
-    bcc0 = (uint8_t)(0x88 ^ nfc_uid[0] ^ nfc_uid[1] ^ nfc_uid[2]);
-    bcc1 = (uint8_t)(nfc_uid[4] ^ nfc_uid[5] ^ nfc_uid[6] ^ nfc_uid[7]);
-    log_puts((nfc_uid[3] == bcc0 && nfc_uid[8] == bcc1) ? " ok" : " bad");
-    log_nl();
-}
-#endif /* SHELF_NFC_PROBE */
 
 /* ── the FD pin is configured in EEPROM (FM11NT081D datasheet) ──────────────────────────
  *   0x38C (page E3h) bits 1:0  fdp_conf: 00 no FD, 01 first SoF, 10 tag selected,
@@ -243,16 +182,14 @@ static void nfc_ee_write_page(uint16_t addr, uint8_t off)
 
 static void nfc_take(void)
 {
-    if (!RAIL_HOLD())
-        extflash_power_up();
+    extflash_power_up();            /* the chip shares the flash's switched rail */
     nfc_bb_init();
 }
 
 static void nfc_give(void)
 {
     nfc_bb_release();
-    if (!RAIL_HOLD())
-        extflash_power_down();
+    extflash_power_down();
 }
 
 void nfc_read(void)

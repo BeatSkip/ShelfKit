@@ -9,35 +9,19 @@
  * tooling/set-id.py, and the id survives firmware updates. */
 #define SHELF_NET_ID        0x5A
 
-/* 1 = put the transceiver into its deep-sleep mode between polls (and, with
- * SHELF_XTAL_OFF, stop forcing the 26 MHz crystal).
- *
- * OFF by default: on hardware a tag that entered the radio's deep sleep polled
- * once and then went silent, which points at the SYSCLK / pin-mux reconfiguration
- * `radio_enter_deepsleep()` does - the AX8052F143 takes its clock from that
- * domain. Enable one piece at a time when you can watch the tag:
- *   1. SHELF_RADIO_SLEEP 1, SHELF_XTAL_OFF 0   (radio only)
- *   2. then SHELF_XTAL_OFF 1 as well            (radio + crystal)
- * The tag logs "sleep" when it parks the radio and "wake" when it brings it back,
- * so a silent log after "sleep" means the chip itself stopped. */
+/* 1 = park the transceiver between polls. 0 = leave it on (~10 mA), for bench work only. */
 #define SHELF_RADIO_SLEEP   1
 
 /* 1 = park the radio in the AX5043's own deep sleep (26 MHz crystal off, the
  * ~260 uA saving between polls). 0 = PWRSTATE_XTAL_ON + POWERDOWN.
- *
- * The first attempt failed because the wake waited *before* changing mode, so the
- * first frame after a sleep went out before the PLL had locked and the hub heard
- * nothing. shelfhw_radio_wake() now changes mode first and settles afterwards.
- * Set to 0 if a tag stops making its polls. */
+ * The wake (shelfhw_radio_wake) changes mode first and settles afterwards, or the first
+ * frame goes out before the PLL has locked. */
 #define SHELF_RADIO_DEEPSLEEP 1
 
 /* 1 = let the MCU enter Sleep (~2 uA) instead of Standby (85 uA) between
  * wake-ups, using libmf's enter_sleep_cont() so execution resumes rather than
  * restarting at 0x0000.
- *
- * Set to 0 if the tag ever boot-loops: sleep takes the libmf path that ends in
- * `ljmp 0xE047` and relies on the startup's resume signature, which has not yet
- * been proven on this board. */
+ * Needs a bootloader that steps aside on a Sleep wake (axsem-expert, critical rule 3). */
 #define SHELF_MCU_SLEEP     1
 /* 0 = leave the 26 MHz crystal force alone and let the radio engine manage it.
  * With RADIO_DEEPSLEEP off there is nothing to stop, and toggling the force was
@@ -83,15 +67,13 @@
 #ifndef SHELF_NFC_POLL
 #define SHELF_NFC_POLL          1
 #endif
-/* Only meaningful with SHELF_NFC_POLL. 1 = leave the switched rail (PA5 / U4) on, so the NFC
- * chip is powered and its open-drain output is actually driven. It costs the standby current
- * of the panel supply and the flash. 0 = the rail is driven off between uses (PA5 high, PA2
- * parked low): tried on hardware, PB3 then floats and re-triggers every cycle (a poll every
- * 1.8 s), so the storm guard suspends the feature - i.e. NFC does not work. Keep 1 until
- * there is a pull-up on PB3 or the chip is powered from an always-on rail. */
-#ifndef SHELF_NFC_RAIL_HOLD
-#define SHELF_NFC_RAIL_HOLD     1
-#endif
+/* The switched rail (PA5 / U4: panel, flash, NFC chip) is off between uses with the NFC wake
+ * on too. The chip needs no supply to report a phone: it disconnects itself from VCC while its
+ * chip select is high and runs from the phone's field, which is enough to pull its open-drain
+ * FD output (PB3) low. Measured 2026-12-21: 18.1 uA raw on Hubble, within 3 uA of battery
+ * saver (holding the rail up for it, as builds up to 1.1.1-81 did, read 400 uA).
+ * It needs pwr_park_rail_pins() (pwr.c): without it PB3 re-triggers every 1.8 s. */
+
 /* What a phone gets from the tag. The server writes it over the radio (SM_OP_NFC_WRITE:
  * Settings > "Address phones use" + /tag/<ID>), so by default the tag leaves the chip alone.
  * SHELF_NFC_NDEF_SYNC 1 instead makes the tag compare the chip's NDEF area with SHELF_NFC_URL
@@ -99,8 +81,6 @@
  * the two do not mix. "" = an empty NDEF message (the phone detects the tag, opens nothing). */
 #define SHELF_NFC_URL           ""
 #define SHELF_NFC_NDEF_SYNC     0
-/* 1 = read the NFC chip's UID and dump its configuration area at boot. Read-only. */
-#define SHELF_NFC_PROBE         0
 
 /* ── adaptive check-in (openepaperlink-style backoff) ─────────────────────
  * The base interval above is only a starting point. It stretches when the link
@@ -147,10 +127,9 @@
  *
  * Calibrated directly on Hubble (INA219, 10 ohm shunt, 12-bit unaveraged, 3.335 V direct
  * supply, no switching regulator) on Europa 5F6C (Documentation/power-study-hubble-2026-12-15.md):
- *   - Sleep, rail=off  (NFC off): 15.53 uA raw (~1.5-2.5 uA true after ~13.5-14 uA INA219
+ *   - Sleep, battery saver (NFC off): 15.53 uA raw (~1.5-2.5 uA true after ~13.5-14 uA INA219
  *     VIN- bias at 3.335 V; rounded to 3 uA including ~1 uA CR2450 self-discharge).
- *   - Sleep, rail=hold (NFC on): 396.74 uA raw -> +381.2 uA delta at 3.331 V = +343.3 uA
- *     scaled to 3.0 V CR2450 (+ 3 uA base = 346 uA: PA5 10 kOhm pull-up + rail loads).
+ *   - Sleep, NFC tap: +2.6 uA on top (2026-12-21).
  *   - Idle check-in (36.2 ms): ~4.3 mA MCU awake, ~11.5 mA AX5043 wake/RX on top of MCU,
  *     ~300 uA Standby, ~240 uAs TX crest -> ~705 uAs total per poll.
  *   - BWR panel refresh (21.6 s): 117.9 mAs total -> ~5.2 mA panel waveform avg.
@@ -158,8 +137,7 @@
 #define SHELF_PWR_MCU_UA         4300u   /* CPU running from the 20 MHz FRC (Hubble: 4.3-4.4 mA) */
 #define SHELF_PWR_STANDBY_UA      300u   /* MCU Standby while radio/timers wait                  */
 #define SHELF_PWR_SLEEP_OFF_UA      3u   /* Sleep, rail=off (~2 uA tag + ~1 uA cell self-disch.) */
-#define SHELF_PWR_SLEEP_HOLD_UA   346u   /* Sleep, rail=hold (+343 uA PA5 10k & rail @ 3.0 V)    */
-#define SHELF_PWR_SLEEP_UA       SHELF_PWR_SLEEP_OFF_UA
+#define SHELF_PWR_SLEEP_NFC_UA      6u   /* Sleep, NFC wake on, rail off (+2.6 uA, 2026-12-21)   */
 #define SHELF_PWR_RADIO_UA      11500u   /* AX5043 wake/RX on top of MCU (Hubble: 11.5-11.7 mA)  */
 #define SHELF_PWR_PANEL_UA       5200u   /* IL0373 BWR refresh waveform (Hubble: 118 mAs / 21.6s)*/
 /* One frame on air at 15 dBm, in uA*s, on top of MCU+radio-on current: calibrated so

@@ -1,24 +1,32 @@
 /**
  * @file img_rx.c
- * @brief Image receiver, see img_rx.h
+ * @brief The hub's own panel: picture receiver, see img_rx.h
  *
- * The panel controller is the frame buffer: BEGIN powers the panel rail, resets the
- * panel and selects the black/white plane, every CHUNK is shifted out as it arrives,
- * and END starts the refresh. BEGIN (panel reset, ~0.2 s) still blocks the main loop. The
- * refresh (~15 s, up to a minute cold) no longer does (power audit P7): img_rx_poll() watches
- * BUSY from the main loop, so tags that poll meanwhile are answered, and the END's "OK img"
- * is printed when the refresh is over. The host stays quiet until then: on a hub whose PB5
- * still reaches the panel's RST pin, a byte on the serial line would reset the panel.
+ * PB5 is both the serial RX and the panel's RST, so every byte from the host resets the panel
+ * and a picture cannot be streamed into it. It is staged in the SPI flash instead, and the
+ * panel is only touched once the host has gone quiet:
  *
- * END logs what the panel did: "img done busy=1 14.6s" means the IL0373 really ran a
- * refresh waveform. busy=0 means it never reacted (no supply, no reset pulse), busy=2
- * means the waveform was still running when the wait ran out - in that last case the
- * panel is deliberately left powered instead of being put to sleep mid-refresh.
+ *   BEGIN   powers the rail (the flash is on it) and picks the next flash slot
+ *   CHUNK   goes to the flash; a sector is erased when the first chunk reaches it
+ *   END     checks that both planes are complete, then img_rx_poll() does the rest from the
+ *           main loop: rail off (the panel's reset), rail on, init, copy both planes from the
+ *           flash, refresh, rail off. The answer to END is printed when that is over.
+ *
+ * From END until its answer (~25 s) the host must not send a single byte. The radio keeps
+ * working: tags that poll meanwhile are answered.
+ *
+ * Answers to END: "OK img"; "ERR incomplete" (chunks are missing); "ERR flash" (what came back
+ * from the flash is not what went in; the panel keeps its old picture); "ERR panel" (it did not
+ * react, never finished, or stopped early, which is what a byte on the serial line does).
+ * "img done busy=1 21.6s" in the log is what the panel did: busy=0 never reacted, 2 still busy
+ * when the wait ran out (it is then left powered rather than cut off mid-waveform).
  */
 
 #include <libmf.h>
 #include <libmfwtimer.h>
+#include "board.h"
 #include "epd.h"
+#include "flash.h"
 #include "pwr.h"
 #include "shelfhw.h"
 #include "shelf_config.h"
@@ -31,211 +39,292 @@ extern uint8_t __xdata hub_led;        /* main.c: the green activity flashes, se
 #if HUB_DISPLAY       /* shelf_config.h: no panel on this hub build */
 
 /* The hub can be busy with another tag's poll or a retry for a few seconds, so a
- * short gap is normal mid-transfer. 10 s aborted a half-sent image when the link
- * hiccuped; 30 s still gives up on a link that has really gone away. */
+ * short gap is normal mid-transfer. */
 #define IMG_TIMEOUT_TICKS   (30u * SHELFHW_TICKS_PER_S)
 
-static uint8_t __xdata active;
-static uint8_t __xdata plane;
-static uint16_t __xdata expect;        /* next offset in the current plane */
-static uint16_t __xdata last_rx;      /* low 16 bits of wtimer0: wraps after 102 s, the timeout is 10 s */
+/* Sectors 0-2 hold the OTA header, the identity and the settings (shelfota.h): never touch
+ * them. The slots after them take turns, which spreads the wear; four fit even a 64 KB chip. */
+#define SLOT_BASE           0x3000UL
+#define SLOT_SECTORS        3u
+#define SLOT_BYTES          (SLOT_SECTORS * 4096UL)
+#define SLOTS               4u
+#define IMG_BYTES           (2u * EPD_PLANE_BYTES)
 
-static uint8_t __xdata dbg_chunks;
+#define RAIL_OFF_TICKS      SHELFHW_MS_TO_TICKS(300)
+#define RAIL_ON_TICKS       SHELFHW_MS_TO_TICKS(100)
+#define REFRESH_START_TICKS (3u * SHELFHW_TICKS_PER_S)
+#define REFRESH_MIN_TICKS   (5u * SHELFHW_TICKS_PER_S)  /* a full waveform takes 15 s or more */
+#define REFRESH_DONE_TICKS  (60u * SHELFHW_TICKS_PER_S)
 
-/* the refresh in progress: 0 = none, 1 = waiting for BUSY to start, 2 = running */
-#define REFRESH_START_S     3u
-#define REFRESH_DONE_S      60u
-static uint8_t __xdata refreshing;
-static uint16_t __xdata r_t0;           /* wtimer0 ticks when 0x12 went out */
+#define COPY_CHUNK          128u
 
-static void abort_transfer(void)
+/* Internal RAM is nearly full on the hub: everything lives in XRAM */
+static uint8_t __xdata active;          /* between BEGIN and END */
+static uint8_t __xdata slot;
+static uint32_t __xdata base;           /* flash address of this picture */
+static uint16_t __xdata pos;            /* bytes stored so far, both planes in a row */
+static uint8_t __xdata erased;          /* sectors of the slot erased so far */
+static uint16_t __xdata sum_in;         /* checksum of what was stored ... */
+static uint16_t __xdata sum_out;        /* ... and of what was read back */
+static uint16_t __xdata last_rx;
+
+static enum {
+    DRAW_NONE = 0,
+    DRAW_RAIL_OFF,                      /* the panel's supply drains: its reset */
+    DRAW_RAIL_ON,                       /* the supply settles */
+    DRAW_COPY,                          /* flash -> panel, one piece per main loop pass */
+    DRAW_START,                         /* refresh sent, BUSY not seen yet */
+    DRAW_RUN                            /* the waveform is running */
+} __xdata draw;
+static uint16_t __xdata draw_t0;        /* when this step started */
+static uint8_t __xdata copy_buf[COPY_CHUNK];
+
+/* Switch the rail off with every line into its chips low. A high line feeds the unpowered
+ * chips through their protection diodes (1.1 mA measured on the tag), and the panel would
+ * then keep enough supply to miss its reset. PB1 (NFC CS) has its own pull-up: an input. */
+static void rail_off(void)
 {
-    active = 0;
+    SPMODE = 0x00;
+    SPCLKSRC = 0x07;
+    PORTC &= (uint8_t)~0x0F;            /* flash CS, SCK, MOSI, and MISO's pull-up */
+    PORTA &= (uint8_t)~0x03;            /* D/C, panel CS */
+    DIRB &= (uint8_t)~0x02;
+    PORTB &= (uint8_t)~0x06;            /* no pull-ups on NFC CS and BUSY */
+    pwr_init();                         /* PA5 an output, driven off */
 }
 
-/* The panel is not on the always-on rail: transistor U4 (PA5, see pwr.h) gates
- * it, and the boot demo that is proven on this board drives that line on before
- * it touches the panel. The tag firmware used to leave PA5 floating, so the
- * IL0373 received a full init sequence and a complete frame with no supply
- * behind it and the refresh did nothing at all. */
-static void panel_power_on(void)
+static void draw_step(uint8_t to)
+{
+    draw = to;
+    draw_t0 = (uint16_t)wtimer0_curtime();
+}
+
+static uint8_t on_begin(void)
+{
+    static uint8_t __xdata id[3];
+    uint8_t i;
+
+    log_puts("img begin\r\n");
+    if (hub_led)
+        shelfhw_led_pulse(SHELFHW_LED_GREEN, SHELFHW_LED_PULSE_MS);
+    active = 0;
+    pwr_init();
+    pwr_on();
+    spi_init();
+    for (i = 0; i < 10; i++)            /* the rail and the flash need ~5 ms */
+        delay(1000);
+    extflash_release_powerdown();
+    delay(50);
+    extflash_read_jedec_id(id);
+    if (id[0] == 0x00 || id[0] == 0xFF) {
+        log_puts("img no flash\r\n");
+        rail_off();
+        return IMG_RX_FLASH;
+    }
+    slot++;
+    if (slot >= SLOTS)
+        slot = 0;
+    base = SLOT_BASE + slot * SLOT_BYTES;
+    pos = 0;
+    erased = 0;
+    sum_in = 0;
+    active = 1;
+    return IMG_RX_OK;
+}
+
+static const uint8_t __xdata * __xdata msg;
+static uint16_t __xdata n;              /* data bytes in this chunk */
+static uint16_t __xdata off;
+static uint32_t __xdata at;
+
+static uint8_t on_chunk(void)
 {
     uint8_t i;
 
-    pwr_init();             /* PA5 becomes an output, driven off */
-#if !HUB_EPD_RST_PULSE && !HUB_EPD_SOFT_RESET
-    for (i = 0; i < 250; i++)   /* no RST line on the hub: a rail cycle is the reset */
-        delay(1000);
-#endif
-    pwr_on();               /* ... then to its on level (low) */
-    for (i = 0; i < 100; i++)   /* let the rail ramp before the reset pulse */
-        delay(1000);
-}
-
-static void on_begin(void)
-{
-    log_puts("img begin\r\n");
-    /* Green = "an image is starting". One short flash: the white LED used to be
-     * held on for the whole transfer (minutes), which warmed the panel and
-     * showed up on the frame. */
-    if (hub_led)
-        shelfhw_led_pulse(SHELFHW_LED_GREEN, SHELFHW_LED_PULSE_MS);
-    panel_power_on();
-    spi_init();
-    dbg_chunks = 0;
-    epd_open();
-    epd_stream_begin(0x10);
-    plane = SM_PLANE_BW;
-    expect = 0;
-    active = 1;
-    log_puts("img panel open\r\n");
-}
-
-/* Internal RAM is nearly full on the tag: the message and the working values live in XRAM */
-static const uint8_t __xdata * __xdata msg;
-static uint8_t __xdata msg_len;
-static uint8_t __xdata n;
-static uint16_t __xdata off;
-
-static void on_chunk(void)
-{
-    n = (uint8_t)(msg_len - SM_IMG_HDR);
+    if (!active)
+        return IMG_RX_OK;               /* END will say that the picture is incomplete */
+    if (msg[1] > SM_PLANE_RED)
+        return IMG_RX_BAD;
     off = (uint16_t)msg[2] | ((uint16_t)msg[3] << 8);
-    if (dbg_chunks < 3) {
-        dbg_chunks++;
-        log_puts("chunk plane=");
-        log_dec(msg[1]);
-        log_puts(" off=");
-        log_dec(off);
-        log_puts(" n=");
-        log_dec(n);
-        log_puts(" active=");
-        log_dec(active);
-        log_nl();
+    if (off >= EPD_PLANE_BYTES || n > EPD_PLANE_BYTES - off)
+        return IMG_RX_BAD;
+    if (msg[1] == SM_PLANE_RED)
+        off += EPD_PLANE_BYTES;
+    if (off != pos)                     /* a repeat (lost answer) or a gap: END will tell */
+        return IMG_RX_OK;
+
+    msg += SM_IMG_HDR;
+    while (((uint16_t)erased << 12) < pos + n) {
+        at = base;
+        at += (uint16_t)erased << 12;
+        if (!extflash_erase_sector(at))
+            goto failed;
+        erased++;
     }
-    if (!active || n == 0)
-        return;
-
-    if (msg[1] != plane) {
-        /* Only the step from a complete black/white plane to the red one is valid */
-        if (plane != SM_PLANE_BW || msg[1] != SM_PLANE_RED || expect != EPD_PLANE_BYTES)
-            return;
-        epd_stream_begin(0x13);
-        plane = SM_PLANE_RED;
-        expect = 0;
+    at = base;
+    at += pos;
+    if (!extflash_write(at, msg, n))
+        goto failed;
+    for (i = (uint8_t)n; i; i--) {
+        sum_in = (uint16_t)((sum_in << 1) | (sum_in >> 15));
+        sum_in += *msg;
+        msg++;
     }
+    pos += n;
+    return IMG_RX_OK;
 
-    /* A repeat of an earlier chunk (lost ACK) or a gap: ignore, END will tell */
-    if (off != expect || expect + n > EPD_PLANE_BYTES)
-        return;
+failed:
+    active = 0;
+    rail_off();
+    return IMG_RX_FLASH;
+}
 
-    epd_stream_write(msg + SM_IMG_HDR, n);
-    expect += n;
+static uint8_t on_end(void)
+{
+    if (!active || pos != IMG_BYTES) {
+        log_puts("img incomplete at=");
+        log_dec(pos);
+        log_puts("\r\nERR incomplete\r\n");
+        if (active)
+            rail_off();
+        active = 0;
+        return IMG_RX_PENDING;          /* answered */
+    }
+    active = 0;
+    rail_off();
+    draw_step(DRAW_RAIL_OFF);
+    return IMG_RX_PENDING;
 }
 
 static void refresh_done(uint8_t st)
 {
-    uint16_t dt = (uint16_t)((uint16_t)wtimer0_curtime() - r_t0);
+    uint16_t dt = (uint16_t)wtimer0_curtime() - draw_t0;
 
-    refreshing = 0;
-    {
-        log_puts("img done busy=");
-        log_dec(st);
-        log_puts(" ");
-        log_dec((uint16_t)(dt / SHELFHW_TICKS_PER_S));
-        log_putc('.');
-        log_dec((uint16_t)(((uint16_t)(dt % SHELFHW_TICKS_PER_S)) * 10u / SHELFHW_TICKS_PER_S));
-        log_puts("s\r\n");
-        /* Only power the panel down once it says it is finished: cutting the
-         * rail (or sending POF) in the middle of a waveform leaves the old
-         * image on the glass. A panel still busy is left to complete. */
-        if (st == EPD_BUSY_DONE) {
-            epd_sleep();
-            /* The glass holds the image without power. Leaving the rail (PA5)
-             * driven on costs current for nothing until the next image. */
-            pwr_off();
-        }
+    draw = DRAW_NONE;
+    log_puts("img done busy=");
+    log_dec(st);
+    log_puts(" ");
+    log_dec((uint16_t)(dt / SHELFHW_TICKS_PER_S));
+    log_putc('.');
+    log_dec((uint16_t)((uint16_t)(dt % SHELFHW_TICKS_PER_S) * 10u / SHELFHW_TICKS_PER_S));
+    log_puts("s\r\n");
+    /* Cutting the supply in the middle of a waveform damages the picture: a panel that is
+     * still busy is left to complete. The next BEGIN or END cycles the rail. */
+    if (st == EPD_BUSY_DONE)
+        epd_sleep();
+    if (st != EPD_BUSY_TIMEOUT)
+        rail_off();
+    if (st == EPD_BUSY_DONE && dt >= REFRESH_MIN_TICKS)
+        log_puts("OK img\r\n");
+    else
+        log_puts("ERR panel\r\n");
+}
+
+static void copy_step(void)
+{
+    uint8_t i;
+
+    if (pos == 0)
+        epd_stream_begin(0x10);         /* black/white plane */
+    else if (pos == EPD_PLANE_BYTES)
+        epd_stream_begin(0x13);         /* red plane */
+    n = COPY_CHUNK;
+    if (pos < EPD_PLANE_BYTES && EPD_PLANE_BYTES - pos < COPY_CHUNK)
+        n = EPD_PLANE_BYTES - pos;
+    else if (IMG_BYTES - pos < COPY_CHUNK)
+        n = IMG_BYTES - pos;
+    at = base;
+    at += pos;
+    extflash_read(at, copy_buf, n);
+    for (i = 0; i < (uint8_t)n; i++) {
+        sum_out = (uint16_t)((sum_out << 1) | (sum_out >> 15));
+        sum_out += copy_buf[i];
     }
-    log_puts("OK img\r\n");          /* the answer to the END line, held back until now */
+    epd_stream_write(copy_buf, (uint8_t)n);
+    pos += n;
+    if (pos < IMG_BYTES)
+        return;
+    if (sum_out != sum_in) {
+        log_puts("img flash mismatch\r\n");
+        epd_sleep();
+        rail_off();
+        draw = DRAW_NONE;
+        log_puts("ERR flash\r\n");
+        return;
+    }
+    log_puts("img refresh\r\n");
+    epd_refresh_begin();
+    draw_step(DRAW_START);
 }
 
 void img_rx_poll(void)
 {
-    uint16_t dt;
+    static uint16_t __xdata dt;
 
-    if (!refreshing)
+    if (draw == DRAW_NONE) {
+        if (active && (uint16_t)((uint16_t)wtimer0_curtime() - last_rx) > IMG_TIMEOUT_TICKS) {
+            active = 0;                 /* the host went away: do not leave the rail on */
+            rail_off();
+        }
         return;
-    dt = (uint16_t)((uint16_t)wtimer0_curtime() - r_t0);
-    if (refreshing == 1) {
+    }
+    dt = (uint16_t)wtimer0_curtime() - draw_t0;
+    switch (draw) {
+    case DRAW_RAIL_OFF:
+        if (dt >= RAIL_OFF_TICKS) {
+            spi_init();                 /* chip selects high before the chips wake up */
+            pwr_on();
+            draw_step(DRAW_RAIL_ON);
+        }
+        break;
+    case DRAW_RAIL_ON:
+        if (dt >= RAIL_ON_TICKS) {
+            extflash_release_powerdown();
+            epd_open();
+            pos = 0;
+            sum_out = 0;
+            draw_step(DRAW_COPY);
+        }
+        break;
+    case DRAW_COPY:
+        copy_step();
+        break;
+    case DRAW_START:
         if (epd_busy_active())
-            refreshing = 2;
-        else if (dt >= (uint16_t)(REFRESH_START_S * SHELFHW_TICKS_PER_S))
+            draw = DRAW_RUN;
+        else if (dt >= REFRESH_START_TICKS)
             refresh_done(EPD_BUSY_NONE);
-    } else if (!epd_busy_active()) {
-        refresh_done(EPD_BUSY_DONE);
-    } else if (dt >= (uint16_t)(REFRESH_DONE_S * SHELFHW_TICKS_PER_S)) {
-        refresh_done(EPD_BUSY_TIMEOUT);
+        break;
+    case DRAW_RUN:
+        if (!epd_busy_active())
+            refresh_done(EPD_BUSY_DONE);
+        else if (dt >= REFRESH_DONE_TICKS)
+            refresh_done(EPD_BUSY_TIMEOUT);
+        break;
     }
-}
-
-/* 1 = the refresh started and its answer is pending */
-static uint8_t on_end(void)
-{
-    uint8_t started = 0;
-
-    if (active && plane == SM_PLANE_RED && expect == EPD_PLANE_BYTES) {
-        log_puts("img refresh\r\n");
-        r_t0 = (uint16_t)wtimer0_curtime();
-        refreshing = 1;
-        epd_refresh_begin();
-        started = 1;
-    } else {
-        log_puts("img incomplete, plane=");
-        log_dec(plane);
-        log_puts(" at=");
-        log_dec(expect);
-        log_nl();
-    }
-    abort_transfer();
-    return started;
 }
 
 uint8_t img_rx_data(const uint8_t __xdata *payload, uint8_t len)
 {
-    uint8_t r = IMG_RX_OK;
-
     if (len < 1)
         return IMG_RX_BAD;
-    if (refreshing)
+    if (draw != DRAW_NONE)
         return IMG_RX_BUSY;
-    msg = payload;
-    msg_len = len;
-
+    last_rx = (uint16_t)wtimer0_curtime();
     switch (payload[0]) {
     case SM_OP_IMG_BEGIN:
-        on_begin();
-        break;
+        return on_begin();
     case SM_OP_IMG_CHUNK:
         if (len <= SM_IMG_HDR)
-            return 1;
-        on_chunk();
-        break;
+            return IMG_RX_OK;
+        msg = payload;
+        n = (uint8_t)(len - SM_IMG_HDR);
+        return on_chunk();
     case SM_OP_IMG_END:
-        if (on_end())
-            r = IMG_RX_PENDING;
-        break;
+        return on_end();
     default:
         return IMG_RX_BAD;
     }
-    last_rx = (uint16_t)wtimer0_curtime();
-    return r;
-}
-
-uint8_t img_rx_active(void)
-{
-    if (active && (uint16_t)((uint16_t)wtimer0_curtime() - last_rx) > IMG_TIMEOUT_TICKS)
-        abort_transfer();
-    return active;
 }
 
 #endif /* HUB_DISPLAY */

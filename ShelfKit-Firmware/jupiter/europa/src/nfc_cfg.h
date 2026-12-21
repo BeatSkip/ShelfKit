@@ -5,7 +5,6 @@
 #include "scratch.h"
 
 /* Make sure the FM11NT081D's WIP_FD pin is in field-detect mode. */
-void nfc_probe(void);           /* read the UID and verify its check bytes */
 void nfc_cfg_fd(void);          /* select field detect on the WIP_FD pin */
 
 /* Raw EEPROM access for the server (SM_OP_NFC_WRITE, SM_OP_FLASH_DUMP + SM_DUMP_NFC). */

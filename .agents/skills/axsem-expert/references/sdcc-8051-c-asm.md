@@ -95,7 +95,8 @@ IE_4 = 0; snapshot = shared16; IE_4 = 1;
 9. `switch` on dense small values becomes a jump table. Sparse cases become compare chains: order the common cases first.
 10. Don't jump into loops. Keep functions small and local. Read the generated `.asm`/`.lst` (in `build/`) to see what the compiler did. That is the only reliable feedback.
 11. `--opt-code-size` trades speed for size. `--stack-size n` makes the linker check for headroom. Check `.mem` after every change that adds variables.
-12. String literals and `printf` are expensive. The project has `log_puts`, `log_hex8/16` and `log_dec`. Use them, not `printf`.
+12. SDCC 3.6.0 is not repeatable here: the same source gave Europa images of 27,263 to 27,296 B in five builds (`ota_rx.c`). Don't read a ±30 B change as an effect of your edit; compare a few builds.
+13. String literals and `printf` are expensive. The project has `log_puts`, `log_hex8/16` and `log_dec`. Use them, not `printf`.
 
 ## Startup customisation
 

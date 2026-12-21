@@ -28,7 +28,7 @@ and the code. When a doc and the code disagree, the code (and `shelf_config.h`) 
 | PA1 | SPI CS, panel | **also XOSC**. `turn_off_xosc()` toggles PA0/PA1 briefly (no SPI clock, so the panel ignores it) |
 | PA2 | transistor U5 | active high, no pull, a load on the supply. **Parked low** |
 | PA3 / PA4 | 32.768 kHz crystal (LPXOSC) | `ANALOGA = 0x18` |
-| PA5 | transistor U4: **panel / flash / NFC rail, active low**, external pull-up | Without it the panel takes a frame but never refreshes, the flash reads 0xFF, and NFC is dead. Holding it low (`rail=hold`) costs ~343 µA at 3.0 V: ~300 µA into the 10 kΩ pull-up plus ~43 µA of rail loads |
+| PA5 | transistor U4: **panel / flash / NFC rail, active low**, external pull-up | Without it the panel takes a frame but never refreshes, the flash reads 0xFF, and the NFC chip cannot be written (its field detect still works, on the phone's field). Holding it low (`rail=hold`) costs ~343 µA at 3.0 V: ~300 µA into the 10 kΩ pull-up plus ~43 µA of rail loads |
 | PB0 | white LED | pulse only |
 | PB1 | SPI CS, NFC | external ~84 kΩ pull-up. With the rail off, leave it a Hi-Z input without pull-up: driven low it cost 39.5 µA |
 | PB2 | panel BUSY | **active low** on this board |
@@ -113,7 +113,7 @@ ShelfKit-Firmware/
 - Between polls the radio is in **AX5043 deep sleep** (`SHELF_RADIO_DEEPSLEEP 1`) and the MCU in **Sleep** (`SHELF_MCU_SLEEP 1`, `SHELF_FIX_UART_SLEEP 1`): ~2 µA with the rail off. While the receiver is on, the MCU uses Standby.
 - A listen window of 2 s after a poll, closed immediately when there is nothing.
 - Rail policy, set at run time by the server's Power mode switch (`SM_OP_SET_RAIL`, `shelf_rail_off` in `src/rail.h`; the tag restarts to apply it):
-  - `rail=hold` (NFC tap, the compile-time default): PA5 stays on so the NFC chip can drive PB3; NFC tap → PB3 → wake → poll. Sleep ~346 µA at 3.0 V, ~74 days on a CR2450.
+  - NFC tap mode (the default): PA5 is off between uses, PB3 stays armed; NFC tap → PB3 → wake → poll. Sleep is within 3 µA of battery saver (2026-12-21). Up to 1.1.1-81 it held PA5 on (`rail=hold`, ~346 µA, ~74 days on a CR2450).
   - `rail=off` (battery saver): rail off, pins parked, NFC wake off. Sleep ~2 µA, years on a CR2450.
 - The battery-life estimate the tag reports uses the Hubble-calibrated `SHELF_PWR_*` constants in `shelf_config.h` (clocks-power.md, *Current budget reference*); the server's `app.py`/`app.js`/`diag.js` use the same numbers. Change them together.
 - Battery reading: 4 ADC channels averaged, sent in POLL as volts×256. The server stores the history in `ShelfKit-Server/data/shelfkit.db`.

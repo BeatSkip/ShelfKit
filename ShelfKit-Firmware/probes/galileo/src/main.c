@@ -324,13 +324,13 @@ static void batch_step(void)
 
 /* ── image for the hub's own panel ───────────────────────────────────────
  * D<msg...><chk:2>: msg is exactly the DATA payload a tag would receive over the air
- * (SM_OP_IMG_BEGIN / CHUNK / END, see shelfmsg.h), so img_rx.c is shared with the tag.
- * Chunks may be larger than the radio's, up to IMG_SER_CHUNK bytes. "OK img" is
- * printed once the message has been handled - BEGIN resets the panel and END waits
- * for the refresh (~15 s), during which the host must stay silent. */
+ * (SM_OP_IMG_BEGIN / CHUNK / END, see shelfmsg.h). Chunks may be larger than the radio's,
+ * up to IMG_SER_CHUNK bytes. The picture is collected in the SPI flash; END draws it and is
+ * answered when the refresh is over (~25 s). Until then the host must not send one byte:
+ * the serial RX is also the panel's reset (img_rx.c). */
 #if HUB_DISPLAY
 #define IMG_SER_CHUNK   128
-static uint8_t __xdata img_buf[SM_IMG_HDR + IMG_SER_CHUNK];
+static uint8_t __xdata img_buf[SM_IMG_HDR + IMG_SER_CHUNK + 1];     /* + the checksum */
 
 static void cmd_img(void)
 {
@@ -344,7 +344,7 @@ static void cmd_img(void)
         return;
     }
     n = (uint16_t)(digits / 2);
-    if (n - 1 > sizeof(img_buf)) {
+    if (n > sizeof(img_buf)) {
         log_puts("ERR len\r\n");
         return;
     }
@@ -370,6 +370,9 @@ static void cmd_img(void)
         break;
     case IMG_RX_BUSY:
         log_puts("ERR busy\r\n");
+        break;
+    case IMG_RX_FLASH:
+        log_puts("ERR flash\r\n");
         break;
     default:
         log_puts("ERR cmd\r\n");
