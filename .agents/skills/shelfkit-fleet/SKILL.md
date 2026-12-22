@@ -1,6 +1,6 @@
 ---
 name: shelfkit-fleet
-description: The map of every ShelfKit board, by its fleet name (planets = manufacturers, moons = tag models, probes = hubs, telescopes = tools): Europa, Io, Ganymede, Saturn, Galileo, Juno, Voyager, Mariner, Hubble, AXSDB, and their one-byte board IDs (shelfboard.h). Says which firmware folder, build-all target, release file, programmer and hub belongs to each board, and which radio links must stay in step. Load it whenever a task names a board, tag, hub, chip or brand (Vusion, G1, V300, SES-imagotag, Solum, AX8052, CC2510, CC2531, EFR32, ZBS243, RP2350, CC2500, CC1101, CH552), before building or flashing anything, and before adding a new board.
+description: The map of every ShelfKit board, by its fleet name (planets = manufacturers, moons = tag models, probes = hubs, telescopes = tools): Europa, Callisto, Io, Ganymede, Saturn, Galileo, Juno, Voyager, Mariner, Hubble, AXSDB, and their one-byte board IDs (shelfboard.h). Says which firmware folder, build-all target, release file, programmer and hub belongs to each board, and which radio links must stay in step. Load it whenever a task names a board, tag, hub, chip or brand (Vusion, G1, V300, SES-imagotag, Solum, AX8052, CC2510, CC2531, EFR32, ZBS243, RP2350, CC2500, CC1101, CH552), before building or flashing anything, and before adding a new board.
 ---
 
 # ShelfKit fleet
@@ -16,6 +16,7 @@ Release file, Flash with, Talks to, Status, Units, Skill / deep docs. Read the c
 | Name | ID | What | Firmware folder (`ShelfKit-Firmware/`) | build-all | Release file | Hub / served |
 |---|---|---|---|---|---|---|
 | Europa | 0x11 | SES-imagotag Vusion 2.6" BWR, AX8052F143 | `jupiter/europa` + `platform/ax8052/bootloader` | `europa`, `bootloader` | `shelfkit-europa-*.hex`, `-full-` for a blank board | Galileo |
+| Callisto | 0x14 | SES-imagotag Vusion 2.2" BWR (US, 915 MHz), AX8052F143 | `jupiter/callisto` (Europa's sources + `SHELF_RF_US`, `SHELF_PANEL_22`) | `callisto` | `shelfkit-callisto-*.hex` | Galileo (`SHELF_RF_US=1` build) |
 | Io | 0x12 | SES-imagotag G1 4.4" BWR, CC2510 + LPC1114 | `jupiter/io`, pin finder `jupiter/io-probe` | `io`, `io-probe` | `shelfkit-io-*.hex` | Voyager |
 | Ganymede | 0x13 | SES-imagotag V300 7.4" BWRY, EFR32FG22 | `jupiter/ganymede` | `ganymede` | `shelfkit-ganymede-*.hex` | Juno |
 | Saturn | 0x20 | SoluM ZBS243 labels (no moon yet) | `saturn/zbs243` | `saturn` | `shelfkit-saturn-*.hex` | Juno |
@@ -50,7 +51,8 @@ rather than trusting this table.
   (`HUB_RADIO_TAG_BOARD` in `app.py`); panel sizes per ID are in `displays.py`. The server refuses an OTA image whose ID differs from the tag's, and a Europa tag
   from 1.1.0-69 refuses one without its own ID. Never reuse or renumber an ID.
 - **Linked radios change together.** A hub and its tags must keep the same PHY:
-  - Europa ↔ Galileo: `platform/ax8052/shared/axradio/config.c` (and Voyager's CC1101 decoder in
+  - Europa/Callisto ↔ Galileo: `platform/ax8052/shared/axradio/ax5043_phy.c`; Callisto and a US
+    hub both need `SHELF_RF_US=1` (and Voyager's CC1101 decoder in
     `probes/voyager/src/sniff.c`, which assumes HDLC, LSB first, sync CC AA CC AA, CRC-16);
   - Io ↔ Voyager: `platform/cc25xx/shared/cc_rf/cc_rf.c` and `probes/voyager/src/cc2500.c`;
   - Ganymede/Saturn ↔ Juno: 802.15.4 ch 25, PAN 0x535A (`platform/cc25xx/shared/cc_rf/inc/cc_rf.h`).

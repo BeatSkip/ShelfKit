@@ -46,6 +46,8 @@ brackets, and the folder path works as a target name too, e.g. ``--targets probe
 
 * ``europa`` (jupiter/europa: the AX8052F143 Vusion label), ``galileo`` (probes/galileo: its
   hub) and ``bootloader`` (platform/ax8052/bootloader): SDCC. ``all`` (the default) is these three.
+* ``callisto`` (jupiter/callisto: the US Vusion 2.2", Europa's sources with ``SHELF_RF_US=1`` and
+  ``SHELF_PANEL_22=1``): SDCC. Its hub is ``galileo --define SHELF_RF_US=1``.
 * ``io`` (jupiter/io: the TI CC2510 G1 label), ``io-probe`` (jupiter/io-probe: its pin finder),
   ``mariner`` (probes/mariner: the 2.4 GHz hub on a CC2510 adapter) and ``juno`` (probes/juno:
   the 802.15.4 hub on a CC2531 USB stick, for EFR32 tags): SDCC, from their own board file.
