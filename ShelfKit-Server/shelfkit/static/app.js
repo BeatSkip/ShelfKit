@@ -228,6 +228,7 @@ const ui = {
   inspectorRadioNote: $("inspector-radio-note"),
   inspectorMulticast: $("inspector-multicast"),
   inspectorMcStatus: $("inspector-mc-status"),
+  setHubBand: $("set-hub-band"),
   setHubRadio: $("set-hub-radio"),
   setRadioMove: $("set-radio-move"),
   setRadioNote: $("set-radio-note"),
@@ -584,6 +585,9 @@ function tagRows() {
       boardName: detail.board_name || null,         // its fleet name, e.g. Europa
       hub: detail.hub || null,                      // pane of the hub that last heard it
       radioPending: detail.radio_pending ?? null,
+      band: detail.band || "eu",                    // the band it keeps: eu | us
+      bandPending: detail.band_pending || null,
+      bandSupported: !!detail.band_supported,
       radioSupported: !!detail.radio_supported,
       nfcUrl: detail.nfc_url || null,               // what its NFC chip opens, as read back
       nfcPending: !!detail.nfc_pending,
@@ -1859,15 +1863,18 @@ function renderInspector() {
   ui.inspectorRailNote.hidden = !railNote;
   setText(ui.inspectorRailNote, railNote);
   if (document.activeElement !== ui.inspectorRadio) {
-    ui.inspectorRadio.value = String(row.radioPending ?? row.radio ?? 0);
+    fillTagProfiles(row);
+    ui.inspectorRadio.value = `${row.bandPending || row.band}:${row.radioPending ?? row.radio ?? 0}`;
   }
   ui.inspectorRadio.disabled = !row.radioSupported && row.radioPending == null;
   const ownHub = hubOf(row);
   const hubRadio = ownHub?.airtime?.radio ?? 0;
+  const hubBand = ownHub?.airtime?.band || "eu";
   const radioNote = row.radioPending != null
     ? "Queued. The tag restarts into it at its next check-in."
     : !row.radioSupported ? "Needs tag firmware 1.1.0-63 or later."
     : row.radioFallback ? "Lost the hub on its own profile: on profile 0 for now."
+    : row.band !== hubBand ? `The hub is on the ${hubBand.toUpperCase()} band: move it too.`
     : (row.radio ?? 0) !== hubRadio ? `The hub is on profile ${hubRadio}: move it too.` : "";
   ui.inspectorRadioNote.hidden = !radioNote;
   setText(ui.inspectorRadioNote, radioNote);
@@ -3504,7 +3511,7 @@ function minutesText(seconds) {
 // Stored by the server (shelfkit/prefs.py), so every browser sees the same values.
 const DEFAULT_PREFS = {
   late_after_s: 330, silent_after_s: 630, forget_after_s: 900, low_battery_v: 2.5,
-  fleet_view: "wall", wall_size: "full", show_tag_port: true, hub_led: true, hub_radio: 0,
+  fleet_view: "wall", wall_size: "full", show_tag_port: true, hub_led: true, hub_radio: 0, hub_band: "auto",
 };
 const settingsInputs = {
   late_after_s: [ui.setLate, 60],
@@ -3519,6 +3526,45 @@ function setSettingsDirty(dirty) {
   ui.settingsSave.disabled = !dirty;
 }
 
+/** <option>s for one band's radio profiles, named by the server (hubhost.RADIO_BANDS). */
+function profileOptions(band, value) {
+  return Object.entries(state?.radio_profiles?.[band] || {}).map(([id, label]) => {
+    const option = el("option", null, `${id} \u00b7 ${label}`);
+    option.value = value(id);
+    return option;
+  });
+}
+
+/** The band picked in Settings; for "built into the hub", the one the hub is on. */
+function chosenHubBand() {
+  const band = ui.setHubBand.value;
+  return band === "auto" ? state?.hub_band || "eu" : band;
+}
+
+function fillHubProfiles() {
+  const band = chosenHubBand();
+  const options = profileOptions(band, (id) => id);
+  if (!options.length) return;            // no state yet: the page's own EU names stay
+  const kept = ui.setHubRadio.value;
+  ui.setHubRadio.replaceChildren(...options);
+  ui.setHubRadio.value = kept;
+  signatures.hubProfiles = band;
+}
+
+/** The inspector offers both bands; the other one only to firmware that can change bands. */
+function fillTagProfiles(row) {
+  const signature = JSON.stringify([state?.radio_profiles, row.band, row.bandSupported]);
+  if (signatures.tagProfiles === signature) return;
+  signatures.tagProfiles = signature;
+  ui.inspectorRadio.replaceChildren(...[["eu", "EU 868 MHz"], ["us", "US 915 MHz"]].map(([band, name]) => {
+    const group = el("optgroup");
+    group.label = name;
+    group.disabled = band !== row.band && !row.bandSupported;
+    group.append(...profileOptions(band, (id) => `${band}:${id}`));
+    return group;
+  }));
+}
+
 function loadSettingsForm() {
   for (const [name, [input, divisor]] of Object.entries(settingsInputs)) {
     input.value = String(Number((prefs[name] / divisor).toFixed(2)));
@@ -3529,6 +3575,8 @@ function loadSettingsForm() {
   ui.setAxsdb.value = prefs.axsdb_path || "";
   ui.setPublicUrl.value = prefs.public_url || "";
   ui.setHubLed.checked = prefs.hub_led !== false;
+  ui.setHubBand.value = prefs.hub_band || "auto";
+  fillHubProfiles();
   ui.setHubRadio.value = String(prefs.hub_radio ?? 0);
   setSettingsDirty(false);
 }
@@ -3586,6 +3634,7 @@ function settingsFromForm() {
   out.axsdb_path = ui.setAxsdb.value.trim();
   out.public_url = ui.setPublicUrl.value.trim();
   out.hub_led = ui.setHubLed.checked;
+  out.hub_band = ui.setHubBand.value;
   out.hub_radio = Number(ui.setHubRadio.value);
   return out;
 }
@@ -3660,6 +3709,7 @@ function render(next) {
   state = next;
   if (!state) return;
   applyPrefs(state.prefs);
+  if (signatures.hubProfiles !== chosenHubBand()) fillHubProfiles();
   gpioUi.tab.hidden = !state.pi;                    // the GPIO tab exists only on a Pi
   if (!state.pi && settingsTab === "gpio") showSettingsTab("general");
   renderChrome();
@@ -4020,10 +4070,11 @@ ui.inspectorRail.addEventListener("change", () => {
 });
 ui.inspectorRadio.addEventListener("change", () => {
   if (!inspected) return;
-  const profile = Number(ui.inspectorRadio.value);
+  const [band, id] = ui.inspectorRadio.value.split(":");
+  const profile = Number(id);
   ui.inspectorRadio.blur();
-  queueCommand(inspected, "radio", { profile },
-    `Radio profile ${profile} queued for ${inspected}: it restarts into it at its next check-in`,
+  queueCommand(inspected, "radio", { profile, band },
+    `${band.toUpperCase()} radio profile ${profile} queued for ${inspected}: it restarts into it at its next check-in`,
     ui.inspectorRadio);
 });
 ui.inspectorMulticast.addEventListener("click", async () => {
@@ -4046,14 +4097,16 @@ ui.inspectorMulticast.addEventListener("click", async () => {
     ui.inspectorMulticast.disabled = false;
   }
 });
+ui.setHubBand.addEventListener("change", fillHubProfiles);
 ui.setRadioMove.addEventListener("click", async () => {
   const profile = Number(ui.setHubRadio.value);
+  const band = chosenHubBand();
   ui.setRadioMove.disabled = true;
   try {
-    const payload = await postJSON("/api/radio/move", { profile });
+    const payload = await postJSON("/api/radio/move", { profile, band });
     render(payload.state);
     const r = payload.result || {};
-    setText(ui.setRadioNote, `Profile ${profile} queued for ${r.queued.length} tag(s)`
+    setText(ui.setRadioNote, `${band.toUpperCase()} profile ${profile} queued for ${r.queued.length} tag(s)`
       + (r.skipped.length ? `; not for ${r.skipped.join(", ")} (older firmware)` : "")
       + ". Save the hub setting once they have checked in.");
   } catch (err) {

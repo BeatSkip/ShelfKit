@@ -27,6 +27,7 @@ DEFAULTS = {
     "show_tag_port": True,    # the optional tag debug serial pane on the Hub screen
     "hub_led": True,          # the hub's green flash per tag check-in (sent as G0/G1)
     "hub_radio": 0,           # the hub's radio profile (hubhost.RADIO_PROFILES, sent as F<hh>)
+    "hub_band": "auto",       # eu (868 MHz) | us (915 MHz) | auto: what the hub was built with
     "public_url": "",         # where phones reach the tag pages (a reverse proxy); "" = here
     "inspector_order": [],    # the tag inspector's sections, top to bottom; [] = page order
     "shelf_names": {},        # {"<shelf number>": "name"}: the groups on the shelf wall
@@ -50,6 +51,7 @@ WALL_SIZES = {"large": 1.5, "full": 1.0, "medium": 0.75, "half": 0.5, "small": 0
 CHOICES = {
     "fleet_view": ("wall", "table"),
     "wall_size": tuple(WALL_SIZES),
+    "hub_band": ("auto", "eu", "us"),
 }
 # The inspector sections the page can reorder (data-section in static/index.html). A key
 # the page does not know is dropped, and one missing from a saved order goes at the end.

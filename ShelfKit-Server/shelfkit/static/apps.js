@@ -416,9 +416,20 @@
     ["portrait-flipped", "Portrait, upside down"], ["landscape-flipped", "Landscape, upside down"]];
   const isLandscape = (a) => /^landscape/.test((a && a.screen_orientation) || "");
   // a landscape tag at 2x would not fit the preview column: it shrinks to fit, keeping its shape
-  const glassSize = (a, k) => (isLandscape(a)
-    ? [`min(${296 * k}px, 340px)`, `calc(min(${296 * k}px, 340px) * 152 / 296)`]
-    : [`${152 * k}px`, `${296 * k}px`]);
+  // [short side, long side] of the screen the preview is drawn for: the tag's own, else Europa's
+  const PANEL_DEFAULT = [152, 296];
+  function panelOf(a) {
+    const first = A.list && A.list.tags[0];
+    const panel = tagInfo((a && A.tag[a.id]) || (first ? first.id : "")).panel || PANEL_DEFAULT;
+    return [Math.min(...panel), Math.max(...panel)];
+  }
+  const glassSize = (a, k) => {
+    const [short, long] = panelOf(a);
+    const width = `min(${long * k}px, 340px)`;
+    return isLandscape(a) ? [width, `calc(${width} * ${short} / ${long})`]
+      : [`${short * k}px`, `${long * k}px`];
+  };
+  const glassText = (a) => (isLandscape(a) ? panelOf(a).reverse() : panelOf(a)).join(" × ");
 
   function orientCard(a) {
     const own = a.orientation_app || "portrait";
@@ -492,7 +503,7 @@
     : `<span class="app-glass-ico">${iconSvg(a)}</span>`}</span></span>
         <span class="app-glass-cap">${!live ? (a.disabled ? "Disabled: nothing drawn" : "Didn't load: nothing drawn")
     : tag ? `<code>${tag}</code>${tagInfo(tag).alias ? ` ${esc(tagInfo(tag).alias)}` : ""} · <span data-sent="${tag}"></span>`
-      : "Preview · not on a tag"} · ${isLandscape(a) ? "296 × 152" : "152 × 296"}, 3 colours</span>
+      : "Preview · not on a tag"} · ${glassText(a)}, 3 colours</span>
         ${live ? `<div class="app-glass-actions">
           ${tag ? `<button type="button" data-refresh="${tag}"
             title="Fetch fresh data, draw the screen again, and send it if it changed">Refresh now</button>`
@@ -1331,7 +1342,7 @@
         </fieldset>
         <fieldset class="wiz-cards"><legend>Screen</legend>
           ${ORIENT.map(([v, l]) => `<button type="button" class="apps-opt" data-orient="${v}" aria-pressed="${W.orientation === v}">
-            <b>${l}</b><span class="hint">${v.startsWith("landscape") ? "296 × 152" : "152 × 296"}${v.endsWith("flipped") ? ", for a tag hung the other way up" : ""}</span></button>`).join("")}
+            <b>${l}</b><span class="hint">${v.startsWith("landscape") ? "Wide" : "Tall"}${v.endsWith("flipped") ? ", for a tag hung the other way up" : ""}</span></button>`).join("")}
         </fieldset>`;
     } else if (W.step === 2) {
       body = `

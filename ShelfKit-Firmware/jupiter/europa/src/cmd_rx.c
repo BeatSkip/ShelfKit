@@ -109,7 +109,7 @@ uint8_t fw_rx_data(const uint8_t __xdata *msg, uint8_t len) __reentrant
             return 1;
         res = shelf_cfg_set_radio(msg[1]);
         log_puts(res == 0 ? "radio set FAILED " : "radio set ");
-        log_dec(msg[1]);
+        log_hex8(msg[1]);
         log_nl();
         if (res == 2)
             delayed_reset();

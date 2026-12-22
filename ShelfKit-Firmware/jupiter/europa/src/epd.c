@@ -1,6 +1,9 @@
 /**
  * @file epd.c
- * @brief Minimal IL0373 / GDEW026Z39 (152x296 BWR) e-paper driver
+ * @brief Minimal e-paper driver: the bus, BUSY, streaming and power-down
+ *
+ * What differs per panel (size, init, polarity) is in panels/<panel>.h. The notes below are
+ * for the IL0373 / GDEW026Z39 (152x296 BWR), Europa's panel and the default.
  *
  * Init sequence is byte-for-byte the sequence proven on this exact panel
  * on the SES-Imagotag tag, from three independent implementations:
@@ -81,17 +84,13 @@ static uint8_t epd_cmd_wait(uint8_t cmd, uint16_t start_ms, uint16_t done_ms)
     return EPD_BUSY_DONE;
 }
 
-#if defined(SHELF_PANEL_22) && SHELF_PANEL_22
-/* Pervasive panel: BUSY is low while busy, high when ready (fixed polarity, as in
- * Pervasive's own driver). Wait up to ms for ready; 1 = ready, 0 = still busy. */
-static uint8_t epd_wait_ready(uint16_t ms)
-{
-    while (!EPD_BUSY && ms) {
-        delay(1000);
-        ms--;
-    }
-    return EPD_BUSY ? 1 : 0;
-}
+/* ── this target's panel (SHELF_PANEL, see epd.h) ─────────────────────── */
+
+#define EPD_PANEL_CODE
+#if SHELF_PANEL == SHELF_PANEL_GDEW026Z39
+#include "panels/gdew026z39.h"
+#elif SHELF_PANEL == SHELF_PANEL_E2213JS0
+#include "panels/e2213js0.h"
 #endif
 
 /* ── public API ───────────────────────────────────────────────────────── */
@@ -115,47 +114,7 @@ void epd_open(void)
     EPD_RST = 1;
     epd_delay_ms(100);
 
-#if defined(SHELF_PANEL_22) && SHELF_PANEL_22
-    /* Pervasive small Spectra panel: soft reset, temperature, panel setting. The resolution
-     * is fixed by the panel; power on comes after the data, in epd_refresh_begin(). The
-     * first power-up after boot can leave BUSY low for a while, and commands sent then draw
-     * nothing, so wait for ready first, as Pervasive does. */
-    (void)epd_wait_ready(2000);
-    epd_cmd(0x00);                      /* soft reset */
-    epd_data(0x0E);
-    epd_delay_ms(5);
-    (void)epd_wait_ready(2000);
-    epd_cmd(0xE5);                      /* input temperature: 25 C */
-    epd_data(0x19);
-    epd_cmd(0xE0);                      /* active temperature */
-    epd_data(0x02);
-    epd_cmd(0x00);                      /* PSR */
-    epd_data(0xCF);
-    epd_data(0x8D);
-#else
-    /* Booster soft start */
-    epd_cmd(0x06);
-    epd_data(0x17);
-    epd_data(0x17);
-    epd_data(0x17);
-
-    /* Power on, then wait for the booster */
-    (void)epd_cmd_wait(0x04, 300, 2500);
-
-    /* Panel setting: LUT from OTP, BWR format */
-    epd_cmd(0x00);
-    epd_data(0x0F);
-
-    /* Resolution: 152 (wide) x 296 (tall) - the proven 3-byte form */
-    epd_cmd(0x61);
-    epd_data((uint8_t)EPD_W);           /* 0x98 */
-    epd_data((uint8_t)(EPD_H >> 8));    /* 0x01 */
-    epd_data((uint8_t)EPD_H);           /* 0x28 */
-
-    /* VCOM and data interval */
-    epd_cmd(0x50);
-    epd_data(0x77);
-#endif
+    panel_init();
 }
 
 void epd_stream_begin(uint8_t cmd)
@@ -189,14 +148,7 @@ static uint8_t __xdata refresh_idle;
 
 void epd_refresh_begin(void)
 {
-#if defined(SHELF_PANEL_22) && SHELF_PANEL_22
-    /* The Pervasive panel powers its booster after the frame data, just before the refresh. */
-    epd_cmd(0x04);
-    (void)epd_wait_ready(2500);
-    refresh_idle = 1;                   /* high = ready */
-#else
-    refresh_idle = EPD_BUSY;
-#endif
+    refresh_idle = panel_before_refresh();
     epd_cmd(0x12);
 }
 

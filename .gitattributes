@@ -1,0 +1,2 @@
+# Vendor libraries: SDCC indexes them by byte offset, so a line-ending conversion breaks the link
+*.lib binary

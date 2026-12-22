@@ -416,15 +416,18 @@ static void on_done(const struct sl_done __xdata *done)
         if (fails != 0xFFFF)
             fails++;
         /* SM_OP_SET_RADIO put this tag on another profile: if the hub is not there (it didn't
-         * follow, or moved on later), try the original format, and back again after as many
-         * misses there. The switch takes effect at the next radio wake, which loads the
-         * registers and the channel from the profile. The next poll that gets through carries
-         * the version and the fallback flag. */
-        if (shelf_radio_stored && (fails % SM_RADIO_FALLBACK_FAILS) == 0) {
-            shelf_radio_select(shelf_radio_profile ? 0 : shelf_radio_stored);
+         * follow, or moved on later), try profile 0 of the same band, and back again after as
+         * many misses there. Never the other band: that may not be allowed where the tag is, and a
+         * hub can be switched to this one. The switch takes effect at the next radio wake, which
+         * loads the registers and the channel from the profile (the ranging of the start-up holds
+         * within a band). The next poll that gets through carries the version and the fallback
+         * flag. */
+        if (SHELF_RADIO_NUM(shelf_radio_stored) && (fails % SM_RADIO_FALLBACK_FAILS) == 0) {
+            shelf_radio_select(SHELF_RADIO_NUM(shelf_radio_profile)
+                               ? SHELF_RADIO_BAND(shelf_radio_stored) : shelf_radio_stored);
             nfc_info = 1;
             log_puts("radio fallback, profile ");
-            log_dec(shelf_radio_profile);
+            log_dec(SHELF_RADIO_NUM(shelf_radio_profile));
             log_nl();
         }
         log_puts("poll FAILED after ");
@@ -650,7 +653,8 @@ void main(void)
     log_puts(" dump=1");
     log_puts(shelf_rail_off ? " rail=off" : " rail=hold");
     log_puts(" radio=");
-    log_dec(shelf_radio_stored);
+    log_dec(SHELF_RADIO_NUM(shelf_radio_stored));
+    log_puts(SHELF_RADIO_BAND(shelf_radio_stored) ? " band=us" : " band=eu");
     log_puts(" fw=");
     log_dec(SHELF_FW_MAJOR);
     log_puts(".");
@@ -661,7 +665,7 @@ void main(void)
     log_dec(SHELF_FW_BUILD);
     log_nl();
 
-    shelf_radio_select(shelf_radio_stored);  /* the profile kept in flash (0 = 868.3 MHz) */
+    shelf_radio_select(shelf_radio_stored);  /* the profile kept in flash and its band */
     r = sl_init(node_id, SHELF_NET_ID, on_rx, on_done);
     if (r != AXRADIO_ERR_NOERROR) {
         log_puts("radio init failed, err=");

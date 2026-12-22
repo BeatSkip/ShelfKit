@@ -28,14 +28,14 @@ Planets with no tags yet are reserved, so new brands land in a predictable place
 | [**Europa**](europa.md) (Jupiter) | SES-imagotag Vusion 2.6" BWR (UU340) | AX8052F143 (8051 + AX5043) | 868 MHz FSK, ShelfLink | `jupiter/europa` (`europa`) + `platform/ax8052/bootloader` | `shelfkit-europa-full-*.hex` (first flash), `shelfkit-europa-*.hex` (OTA) | AXSDB debugger (blank board; original FTDI or the RP2350 `axsdb` tool), serial bootloader, OTA | Galileo | **In service:** Europa-3DEA, -E1D6, -5F6C, -55FD |
 | [**Io**](io.md) (Jupiter) | SES-imagotag G1 4.4" BWR (RFRTx006H) | CC2510F32 + LPC1114 display co-processor | 2.4 GHz 250 kBaud MSK, ch 125 | `jupiter/io` (`io`); pin finder `jupiter/io-probe` (`io-probe`) | `shelfkit-io-*.hex`, `shelfkit-io-probe-*.hex` | CC Debugger + SmartRF Flash Programmer | Voyager (CC2500) | One unit erased, running g1probe; pins unverified; label not yet run |
 | [**Ganymede**](ganymede.md) (Jupiter) | SES-imagotag V300 7.4" BWRY (GU140, RFRTx026D) | EFR32FG22C121 (Cortex-M33) | IEEE 802.15.4, ch 25, PAN 0x535A | `jupiter/ganymede` (`ganymede`) + `platform/efr32xg22/bootloader` (`ganymede-boot`) | `shelfkit-ganymede-full-*.hex` (first flash), `shelfkit-ganymede-*.hex` (OTA) | SWD (Pico debugprobe + pyOCD; unlock = mass erase first), OTA | Juno | 2 units working: radio, compressed images, EM2 sleep and OTA verified |
-| [**Callisto**](callisto.md) (Jupiter) | SES-imagotag Vusion 2.2" BWR, US (UU340 R2.0, FCC 2APO5-ESL) | AX8052F143 (8051 + AX5043) | 915 MHz FSK, ShelfLink (Europa's modem, US channels) | `jupiter/callisto` (`callisto`): Europa's sources with `SHELF_RF_US=1`, `SHELF_PANEL_22=1` | `shelfkit-callisto-*.hex` (OTA / serial bootloader) | as Europa | Galileo built with `SHELF_RF_US=1` | Bring-up on 1.1.1: one unit on 1.1.1-84; ~20 on 1.1.0 builds of the port |
+| [**Callisto**](callisto.md) (Jupiter) | SES-imagotag Vusion 2.2" BWR, US (UU340 R2.0, FCC 2APO5-ESL) | AX8052F143 (8051 + AX5043) | 915 MHz FSK, ShelfLink (Europa's modem, US channels) | `jupiter/callisto` (`callisto`): Europa's sources with its own panel file and home band | `shelfkit-callisto-full-*.hex` (first flash), `shelfkit-callisto-*.hex` (OTA) | as Europa | Galileo on the US band | Bring-up on 1.1.1: one unit on 1.1.1-84; ~20 on 1.1.0 builds of the port |
 | [**Saturn**](saturn.md) (moons not assigned yet) | SoluM ZBS243 labels | ZBS243 (8051 + 802.15.4) | IEEE 802.15.4 | `saturn/zbs243` (`saturn`) | `shelfkit-saturn-*.hex` | to be decided | Juno | Skeleton; no model chosen |
 
 ## Hubs and tools
 
 | Name | Hardware | Radio(s) | Serves | Firmware (`build-all` target) | Release file | Flashed with | Status |
 |---|---|---|---|---|---|---|---|
-| [**Galileo**](galileo.md) | A Europa board running hub firmware | AX5043, 868 MHz | Europa | `probes/galileo` (`galileo`) | `shelfkit-galileo-*.hex` | serial bootloader (server: Flash) | **In service** on COM3, 460800 baud |
+| [**Galileo**](galileo.md) | A Europa board running hub firmware | AX5043, 868 or 915 MHz (a setting) | Europa, Callisto | `probes/galileo` (`galileo`) | `shelfkit-galileo-*.hex` | serial bootloader (server: Flash) | **In service** on COM3, 460800 baud |
 | [**Juno**](juno.md) -1 / -2 | CC2531 USB stick | CC2531, 802.15.4 | Ganymede, later Saturn | `probes/juno` (`juno`) | `shelfkit-juno-*.hex` | CC Debugger + SmartRF Flash Programmer | Juno-1 in use with Ganymede (fw 1.1.1-71) |
 | [**Voyager**](voyager.md) | RP2350 (Pico 2) + CC2500 + CC1101 modules | CC2500 2.4 GHz, CC1101 868 MHz | Io (hub), Europa (listens only) | `probes/voyager` (`voyager`) | `shelfkit-voyager-*.uf2` | BOOTSEL drive, or open a port at 1200 baud | Built, not run |
 | [**Hubble**](hubble.md) | CH552T + INA219 power meter | none | measures any board | `telescopes/hubble` (`hubble`) | `shelfkit-hubble-*.hex` | WCH ROM bootloader (`wchisp`) | In use on the bench (fw 1.1.1-71) |
@@ -49,7 +49,7 @@ same line protocol (`P V Q L G S B`, see [wireless-link.md](../wireless-link.md)
 
 | | Europa | Callisto | Io | Ganymede | Saturn |
 |---|---|---|---|---|---|
-| **Galileo** (AX5043) | yes (868 MHz build) | yes (`SHELF_RF_US=1` build) | | | |
+| **Galileo** (AX5043) | yes (EU band) | yes (US band) | | | |
 | **Voyager** CC2500 port | | | yes | | |
 | **Voyager** CC1101 port | listens only (profiles 3/4) | | | | |
 | **Juno** (CC2531) | | | | yes | yes, once `saturn/zbs243` has a radio driver |

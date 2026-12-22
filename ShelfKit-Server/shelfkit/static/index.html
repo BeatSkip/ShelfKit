@@ -831,6 +831,18 @@
           <p class="hint">Sent to the hub when its port opens, after it resets, and when you save.
             The blue start-up flash and the red error blink stay on. Older hub firmware
             ignores it: flash the current shelfkit-galileo image to use this.</p>
+          <label>Radio band
+            <select id="set-hub-band">
+                <option value="auto">Built into the hub</option>
+                <option value="eu">EU · 868 MHz</option>
+                <option value="us">US · 915 MHz</option>
+            </select>
+          </label>
+          <p class="hint">Use the band that is allowed in your country. "Built into the hub"
+            leaves the hub on the band its firmware starts on (build-all.py --band). The hub and its tags must
+            be on the same one. Europa starts on EU and Callisto on US, the band its antenna is
+            made for; the other band works with less range. Changing it needs firmware 1.2.0-85
+            on the hub and the tag.</p>
           <label>Hub radio profile
             <select id="set-hub-radio">
                 <option value="0">0 · 868.3 MHz, original (1 %)</option>
@@ -842,7 +854,7 @@
                 <option value="6">6 · 868.5 MHz (1 %)</option>
             </select>
           </label>
-          <p class="hint">The channel the hub talks on, sent as F&lt;nn&gt; when you save and after it
+          <p class="hint">The channel the hub talks on, sent with the band as F&lt;nn&gt; when you save and after it
             resets (hub firmware 1.1.0-63). Tags only hear it on the same profile: queue it for
             the tags first, let them check in, then move the hub. A tag left behind finds the
             hub again on profile 0 after 6 missed check-ins.</p>
@@ -1028,17 +1040,9 @@
             </label>
             <p id="inspector-rail-note" class="interval-note" hidden></p>
             <label class="inspector-interval"
-                   title="The radio channel and coding the tag keeps. Move the hub too (Settings > Hub): a tag that misses 6 check-ins in a row tries profile 0 again, so it is never lost. Stored on the tag; it restarts into the new profile at its next check-in.">
+                   title="The radio channel and coding the tag keeps. Move the hub too (Settings > Hub): a tag that misses 6 check-ins in a row tries profile 0 of its band again. After a band change it is only heard once the hub is on that band. Stored on the tag; it restarts into the new profile at its next check-in.">
               <span>Radio profile</span>
-              <select id="inspector-radio">
-                <option value="0">0 · 868.3 MHz, original (1 %)</option>
-                <option value="1">1 · 869.525 MHz (10 %)</option>
-                <option value="2">2 · 869.85 MHz, 6 dBm (no duty limit)</option>
-                <option value="3">3 · 869.525 MHz fast, no FEC (10 %)</option>
-                <option value="4">4 · 869.85 MHz fast, 6 dBm, no FEC</option>
-                <option value="5">5 · 868.1 MHz (1 %)</option>
-                <option value="6">6 · 868.5 MHz (1 %)</option>
-              </select>
+              <select id="inspector-radio"></select>
             </label>
             <p id="inspector-radio-note" class="interval-note" hidden></p>
             <button id="inspector-service" type="button"

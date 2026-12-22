@@ -622,6 +622,14 @@ def main() -> int:
             get("/api/state")["airtime"])
         post("/api/prefs", {"hub_radio": 0})
         _until(lambda: "F00" in hub.written, 5.0)
+        hub.written.clear()
+        post("/api/prefs", {"hub_band": "us"})
+        time.sleep(1.0)
+        check("a hub from before the band setting is not sent a US code",
+              not any(w.startswith("F1") for w in hub.written), hub.written[-5:])
+        post("/api/prefs", {"hub_band": "auto"})
+        check("an unknown band is refused",
+              __import__("shelfkit.prefs", fromlist=["clean"]).clean({"hub_band": "jp"})[1] != [])
 
         # an image push to a big tag: N windows of 128-byte chunks
         hub.windows.clear()

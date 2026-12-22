@@ -174,10 +174,14 @@ uint8_t shelf_id_factory_reset(void) __reentrant
 #define CFG_RAIL_OFF    0x01        /* rec[7] bit 0: battery saver (SM_OP_SET_RAIL) */
 #define CFG_RADIO_SHIFT 1           /* rec[7] bits 3:1: radio profile (SM_OP_SET_RADIO) */
 #define CFG_RADIO_MASK  0x0E
+#define CFG_BAND_US     0x10        /* rec[7] bit 4: the US band (SHELF_RADIO_US), if bit 5 is set */
+#define CFG_BAND_SET    0x20        /* rec[7] bit 5: SM_OP_SET_RADIO chose the band. Clear (also in
+                                     * records from before 1.2.0): the build's default band */
 static uint16_t __xdata cfg_poll_s = SHELF_POLL_IDLE_S;
 static uint16_t __xdata cfg_crc;
 uint8_t __xdata shelf_rail_off;     /* rail.h; 0 until a record says otherwise */
-uint8_t __xdata shelf_radio_stored; /* shelf_id.h; 0 = the original 868.3 MHz format */
+uint8_t __xdata shelf_radio_stored = SHELF_RADIO_HOME;  /* shelf_id.h */
+static uint8_t __xdata cfg_band_set;    /* CFG_BAND_SET or 0 */
 /* what cfg_store() writes: file scope, the tag has no internal RAM for parameters */
 static uint16_t __xdata st_poll;
 static uint8_t __xdata st_flags;
@@ -203,23 +207,27 @@ void shelf_cfg_boot(void) __reentrant
         cfg_poll_s = cfg_crc;
         /* before the power-down below: in battery-saver mode that already cuts the rail */
         shelf_rail_off = (uint8_t)(rec[7] & CFG_RAIL_OFF);
-        shelf_radio_stored = (uint8_t)((rec[7] & CFG_RADIO_MASK) >> CFG_RADIO_SHIFT);
-        if (shelf_radio_stored >= SHELF_RADIO_PROFILES)
-            shelf_radio_stored = 0;
+        shelf_radio_stored = (uint8_t)(((rec[7] & CFG_RADIO_MASK) >> CFG_RADIO_SHIFT)
+                             | ((rec[7] & CFG_BAND_SET) ? (rec[7] & CFG_BAND_US)
+                                                        : SHELF_RADIO_BAND(SHELF_RADIO_HOME)));
+        cfg_band_set = (uint8_t)(rec[7] & CFG_BAND_SET);
+        if (!SHELF_RADIO_VALID(shelf_radio_stored))
+            shelf_radio_stored = SHELF_RADIO_HOME;
     }
     extflash_power_down();
     log_puts("poll every ");
     log_dec(cfg_poll_s);
     log_puts(shelf_rail_off ? " s, rail off, radio " : " s, radio ");
-    log_dec(shelf_radio_stored);
-    log_nl();
+    log_dec(SHELF_RADIO_NUM(shelf_radio_stored));
+    log_puts(SHELF_RADIO_BAND(shelf_radio_stored) ? " us\r\n" : " eu\r\n");
 }
 
 /* the flags byte for a record that keeps everything else as it is */
 static uint8_t cfg_flags(void)
 {
     return (uint8_t)((shelf_rail_off ? CFG_RAIL_OFF : 0)
-                     | (uint8_t)(shelf_radio_stored << CFG_RADIO_SHIFT));
+                     | (uint8_t)(SHELF_RADIO_NUM(shelf_radio_stored) << CFG_RADIO_SHIFT)
+                     | (cfg_band_set ? (uint8_t)(CFG_BAND_SET | SHELF_RADIO_BAND(shelf_radio_stored)) : 0));
 }
 
 /* Write st_poll / st_flags as the record, read it back. 1 = on flash and verified. */
@@ -286,12 +294,13 @@ uint8_t shelf_cfg_set_rail(uint8_t off)
 
 uint8_t shelf_cfg_set_radio(uint8_t p) __reentrant
 {
-    if (p >= SHELF_RADIO_PROFILES)
+    if (!SHELF_RADIO_VALID(p))
         return 0;
-    if (p == shelf_radio_stored)
+    if (p == shelf_radio_stored && cfg_band_set)
         return 1;
     st_poll = cfg_poll_s;
-    st_flags = (uint8_t)((cfg_flags() & (uint8_t)~CFG_RADIO_MASK) | (uint8_t)(p << CFG_RADIO_SHIFT));
+    st_flags = (uint8_t)((cfg_flags() & (uint8_t)~(CFG_RADIO_MASK | CFG_BAND_US))
+                         | (uint8_t)(SHELF_RADIO_NUM(p) << CFG_RADIO_SHIFT) | CFG_BAND_SET | SHELF_RADIO_BAND(p));
     if (!cfg_store())
         return 0;
     return 2;                       /* stored: the caller restarts the tag onto the new profile */

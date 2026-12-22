@@ -14,6 +14,7 @@ Exit code 0 = everything passed.
 from __future__ import annotations
 
 import json
+import re
 import sys
 import tempfile
 import threading
@@ -43,7 +44,9 @@ JUNO = ("*** ShelfKit hub, node 0001 net 5a dump=1 batch=1 show=0 unarm=1 board=
         "radio=cc2531 ch=25 fw=1.1.0-70")
 VOYAGER = ("*** ShelfKit hub, node 0001 net 5a dump=1 batch=1 show=0 board=a3 led=1 "
            "chip=CC2500 ch=3 mcu=rp2350 fw=1.1.0-70")
-EUROPA, GANYMEDE = 0x0100, 0x6C87
+GALILEO_BAND = ("*** ShelfKit hub, node 0001 net 5a dump=1 batch=1 show=1 unarm=1 wait=1 bgshow=1 "
+                "led=1 win=1 mc=1 radio=0 band=eu board=a1 fw=1.2.0-85")
+EUROPA, GANYMEDE, CALLISTO = 0x0100, 0x6C87, 0x3BD7
 
 
 def check(name: str, ok: bool, detail=None) -> None:
@@ -99,11 +102,11 @@ class FakeHub:
     def say(self, text: str) -> None:
         self.buf += (text + "\r\n").encode("latin-1")
 
-    def poll(self, addr: int, board: int) -> None:
+    def poll(self, addr: int, board: int, more: str = "") -> None:
         """A tag checks in through this hub, which answers from its pre-arms. The hub logs
         its answer first: that is on the air before it has time to print the poll."""
         self.say(f"RSP {addr:04x} cmd={'01' if addr in self.armed else '00'}")
-        self.say(f"POLL src={addr:04x} seq=01 rssi=-50 st=00 vdd=0300 up=3600s board={board:02x}")
+        self.say(f"POLL src={addr:04x} seq=01 rssi=-50 st=00 vdd=0300 up=3600s{more} board={board:02x}")
         self.armed.discard(addr)
 
     def write(self, data) -> int:
@@ -121,6 +124,11 @@ class FakeHub:
         elif line[:1] == "U":
             self.armed.discard(int(line[1:5], 16))
             self.say("OK unarm")
+        elif line[:1] == "F" and "band=" in self.banner:
+            code = int(line[1:], 16)
+            band = "us" if code & 0x10 else "eu"
+            self.banner = re.sub(r"radio=\d+ band=\w+", f"radio={code & 15} band={band}", self.banner)
+            self.say(f"OK radio {code & 15} band={band}")
         elif line[:1] in "SBN":
             raw = bytes.fromhex(line[1:])
             addr = int.from_bytes(raw[:2], "little")
@@ -190,6 +198,59 @@ def close(app) -> None:
     app.hubdisp.stop()
     for pane in app.panes.values():
         pane.worker.close()
+
+
+def test_band(tmp: Path) -> None:
+    print("one hub firmware, two bands")
+    from shelfkit import displays, hubhost
+    PORTS.clear()
+    PORTS.update({"COM_A": FakeHub(GALILEO_BAND), "COM_B": FakeHub(JUNO)})
+    store = Store(tmp / "band.db")
+    app = App([PortSpec("A", "COM_A"), PortSpec("B", "COM_B")], auto_open=True, store=store)
+    a, b = PORTS["COM_A"], PORTS["COM_B"]
+    a.say(GALILEO_BAND)
+    b.say(JUNO)
+    wait_for(lambda: {"a", "b"} <= set(app.pane_caps))
+    time.sleep(0.8)
+    a.say(GALILEO_BAND.replace("band=eu", "band=us"))
+    check("a hub built for the US band stays on it", wait_for(lambda: app._hub_band("a") == "us"))
+    time.sleep(0.8)
+    a.say(GALILEO_BAND)
+    wait_for(lambda: app._hub_band("a") == "eu")
+    check("nothing is sent while the setting is 'built into the hub'", not [w for w in a.written if w[:1] == "F"], a.written)
+    app.set_prefs({"hub_band": "us", "hub_radio": 1})
+    check("the US band is sent with the profile", wait_for(lambda: "F11" in a.written), a.written)
+    check("and shown", wait_for(lambda: app._radio_text("a") == "916 MHz"), app._radio_text("a"))
+    check("a 2.4 GHz hub is not told", not [w for w in b.written if w[:1] == "F"], b.written)
+    air = app.airtime("a")
+    check("no duty cycle on US", (air["band"], air["budget_s"]) == ("us", 3600.0), air)
+    a.banner = GALILEO_BAND
+    a.written.clear()
+    a.say(GALILEO_BAND)                             # it was reset: back on EU profile 0
+    check("a hub that was reset is put back", wait_for(lambda: "F11" in a.written, 8.0), a.written)
+
+    a.poll(CALLISTO, 0x14, " fw=1.1.1-84 avg=20uA life=900d radio=0 pf=00")
+    check("a Callisto from before the setting counts as US",
+          wait_for(lambda: app.tag_meta.get(CALLISTO, {}).get("radio") == 0x10), app.tag_meta)
+    info = app.state()["tag_info"][str(CALLISTO)]
+    check("its details", (info["radio"], info["band"], info["panel"], info["band_supported"])
+          == (0, "us", [104, 212], False), info)
+    check("it can't be told to change bands", not app.queue_tag_radio(CALLISTO, 0, "eu").get("ok"))
+    a.poll(EUROPA, 0x11, " fw=1.2.0-85 avg=20uA life=900d radio=17 pf=00")
+    wait_for(lambda: app.tag_meta.get(EUROPA, {}).get("radio") == 17)
+    check("a Europa on the US band", app._tag_band(EUROPA) == "us")
+    check("an unknown band is refused", not app.queue_tag_radio(EUROPA, 0, "jp").get("ok"))
+    later(app, EUROPA)
+    check("and can be sent back", app.queue_tag_radio(EUROPA, 2, "eu").get("ok")
+          and deliver(app, a, EUROPA, 0x11) and any("1002" in w for w in a.data(EUROPA)), a.data(EUROPA))
+    check("which is kept", app.tag_meta[EUROPA]["radio"] == 2 and next(
+        r for r in store.tags() if r["hex_id"] == "0100")["radio"] == 2)
+
+    preset = displays.preset_for_board(0x14)
+    frames = list(hubhost.image_messages(b"\xff" * 2756, b"\x00" * 2756))
+    check("a 2.2 inch picture is made for the wire", bool(frames) and preset.width == 104)
+    close(app)
+    store.close()
 
 
 # ── hubs ────────────────────────────────────────────────────────────────────
@@ -764,7 +825,7 @@ def main() -> int:
                      lambda: test_board_from_hub(tmp), lambda: test_picture_not_shown(tmp),
                      test_report_is_no_tap, test_single_hub,
                      lambda: test_add_hubs(tmp), lambda: test_rename(tmp),
-                     lambda: test_promote(tmp),
+                     lambda: test_promote(tmp), lambda: test_band(tmp),
                      lambda: test_restart_reopens_open_panes(tmp)):
             test()
     print("\n" + ("ALL PASS" if not FAILED else "FAILED: " + ", ".join(FAILED)))

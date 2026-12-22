@@ -34,20 +34,27 @@
 #include <libmftypes.h>
 
 /* ── Panel selection ──────────────────────────────────────────────────── */
-/* SHELF_PANEL_22=1 (Callisto): the US Vusion 2.2" BWR, whose panel is marked SE2213JS0E1 -
- * a Pervasive Displays E2213JS0 "Spectra" 2.13" BWR, 104 x 212 (13 bytes per row, MSB first).
- * Its controller wants 1 = ink in both planes, the reverse of the Z39, so the driver inverts
- * every byte on the way out (EPD_OUT) and the rest of the firmware and the server keep the
- * Z39's 0 = ink convention. Init sequence from Pervasive's PDLS_EXT3_Basic_Global library
- * (COG_SmallCJ_*). BUSY is low while busy, as on the Z39. */
-#if defined(SHELF_PANEL_22) && SHELF_PANEL_22
-#define EPD_W   104     /* portrait: 104 wide ...            */
-#define EPD_H   212     /* ... x 212 tall                    */
-#define EPD_OUT(b) ((uint8_t)~(b))   /* 1 = ink on this panel */
+/* One file per panel in panels/, picked with SHELF_PANEL=<id> in the target's
+ * sdcc-project.json. Such a file defines:
+ *   EPD_W, EPD_H              size in pixels, portrait; EPD_W a multiple of 8
+ *   EPD_OUT(b)                a transport byte (0 = ink) as this controller wants it
+ *   panel_init()              everything between the reset and the first plane
+ *   panel_before_refresh()    last steps before 0x12; returns BUSY's idle level
+ * The last two only under EPD_PANEL_CODE (epd.c). The server's side of a panel is its
+ * preset in ShelfKit-Server/shelfkit/displays.py. */
+#define SHELF_PANEL_GDEW026Z39  1       /* Vusion 2.6" BWR (Europa), the default */
+#define SHELF_PANEL_E2213JS0    2       /* Vusion 2.2" BWR (Callisto) */
+
+#ifndef SHELF_PANEL
+#define SHELF_PANEL SHELF_PANEL_GDEW026Z39
+#endif
+
+#if SHELF_PANEL == SHELF_PANEL_GDEW026Z39
+#include "panels/gdew026z39.h"
+#elif SHELF_PANEL == SHELF_PANEL_E2213JS0
+#include "panels/e2213js0.h"
 #else
-#define EPD_W   152     /* portrait: 152 wide ...            */
-#define EPD_H   296     /* ... x 296 tall (rotated 296x152)  */
-#define EPD_OUT(b) (b)
+#error "SHELF_PANEL: no such panel, see epd.h"
 #endif
 
 /* Bytes per monochrome plane: round up (W*H/8). 32-bit math: W*H does

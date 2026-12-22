@@ -5,10 +5,11 @@ Every ShelfKit tag belongs to a planet (manufacturer, high nibble of board_id) a
 the planet and highlighting that specific moon in orbit, paired with the tag's wireless ID,
 alias, notes, firmware, battery, and colour calibration swatches.
 
-Four layout classes adapt cleanly to any display preset (`displays.DisplayPreset`):
+Five layout classes adapt cleanly to any display preset (`displays.DisplayPreset`):
   * Class L  (width >= 600, landscape): e.g. Ganymede 800x480 7.4" BWRY
   * Class M  (300 <= width < 600, height >= 200): e.g. Io 400x300 4.4" BWR
   * Class S  (width < 300, portrait): e.g. Europa 152x296 2.6" BWR (default)
+  * Class P  (width < 140, portrait): e.g. Callisto 104x212 2.2" BWR
   * Class XS (height < 200, short landscape): e.g. Saturn / Mimas 296x128 2.9" BWR
 
 Everything is drawn strictly on the panel's own colour palette with anti-aliasing off
@@ -84,7 +85,7 @@ _BOARDS: dict[int, BoardMeta] = {
                     "EFR32FG22", "802.15.4 ch 25", "Juno", "RFRTx026D", "W25Q80 1MB · NTAG"),
     0x14: BoardMeta(0x14, "Jupiter", "Callisto", "SES-imagotag", 3,
                     ("Io", "Europa", "Ganymede", "Callisto"),
-                    "SES-imagotag", "TBD", "TBD", "TBD", "TBD", "SPI Flash"),
+                    '2.2" · 915M', "AX8052F143", "915 MHz FSK", "Galileo", "UU340 R2.0", "128KB · NTAG"),
     0x20: BoardMeta(0x20, "Saturn",  "Saturn",   "SoluM", 0,
                     ("Mimas", "Enceladus", "Tethys", "Dione", "Rhea", "Titan"),
                     "SoluM ZBS243 · 802.15.4", "ZBS243", "802.15.4 ch 25", "Juno", "ZBS243", "SPI Flash"),
@@ -116,6 +117,8 @@ def board_meta(board_id: int | None, display: displays.DisplayPreset | None = No
             board_id = 0x13
         elif display.id == displays.VUSION_26_BWR.id:
             board_id = 0x11
+        elif display.id == displays.VUSION_22_BWR.id:
+            board_id = 0x14
     if board_id is None:
         board_id = 0x11
     if board_id in _BOARDS:
@@ -892,6 +895,79 @@ def _draw_class_s(
     return img
 
 
+# ── Layout Class P: Pocket Portrait (width < 140, e.g. Callisto 104x212) ─────
+
+def _draw_class_p(
+    w: int, h: int, display: displays.DisplayPreset, meta: BoardMeta,
+    node_id: int, alias: str | None, note: str | None, when: datetime,
+    fw: dict | None, battery: dict | None, poll_s: int | None, rssi: int | None,
+) -> Image.Image:
+    """Class S with what does not fit left out: the ID stays as large, the emblem shares its
+    row with the panel size and the band, and the moon's name has a line of its own."""
+    img = Image.new("RGB", (w, h), WHITE)
+    d = ImageDraw.Draw(img)
+    d.fontmode = "1"
+    d.rectangle([0, 0, w - 1, h - 1], outline=BLACK, width=2)
+    m = 5
+    left, right, cx = m + 1, w - m - 1, w // 2
+    inner = right - left
+    plain, bold = _font(11, bold=False), _font(11)
+
+    # The red header is also what says which way is up
+    d.rectangle([m, m, w - 1 - m, m + 17], fill=RED)
+    _text(d, (left + 3, m + 1), "ShelfKit", font=_font(13), fill=WHITE)
+    _right(d, m + 2, f"0x{meta.board_id:02X}", bold, right - 3, fill=WHITE)
+
+    # Emblem (it says Jupiter), size and band; then the moon's name
+    draw_planet_moon_emblem(img, d, meta, m + 22, 38, planet_r=9,
+                            has_yellow="yellow" in display.colors)
+    tx = m + 47
+    for i, spec in enumerate(meta.short_spec.split("·")[:2]):
+        _text(d, (tx, 24 + 13 * i), _fits(spec.strip(), bold, right - tx), font=bold,
+              fill=BLACK if i else RED)
+    _centre(d, cx, 51, _fits(meta.moon.upper(), _font(14), inner), _font(14))
+    d.line([m, 71, w - 1 - m, 71], fill=BLACK)
+
+    # Hero wireless ID, in the middle of its space when nothing comes under it
+    note = (note or "").strip()
+    _centre(d, cx, 70 if alias or note else 87, f"{node_id:04X}", _font(36, mono=True))
+
+    foot = h - 56                       # the telemetry block and the calibration row
+    y = 106
+    if alias:
+        d.rectangle([m, y, w - 1 - m, y + 17], fill=BLACK)
+        _centre(d, cx, y + 2, _fits(alias, bold, inner - 4), bold, WHITE)
+        y += 19
+    room = (foot - 1 - y) // 13
+    if note and room > 0:
+        for line in _wrap(note, plain, inner, room):
+            _text(d, (left, y), line, font=plain)
+            y += 13
+
+    d.line([m, foot, w - 1 - m, foot], fill=BLACK)
+    _text(d, (left, foot + 3), "FW", font=plain)
+    _right(d, foot + 3, f"{fw['version']}-{fw['build']}" if fw else "unknown", bold, right)
+    if battery:
+        _battery(d, left, foot + 18, battery["percent"])
+        _right(d, foot + 16, f"{battery['volts']:.2f} V", bold, right,
+               fill=RED if battery["percent"] < 20 else BLACK)
+    else:
+        _text(d, (left, foot + 16), "Battery", font=plain)
+        _right(d, foot + 16, "unknown", bold, right)
+
+    # Colour calibration swatches and the date
+    d.line([m, h - 25, w - 1 - m, h - 25], fill=BLACK)
+    swatches, _legend = _palette_swatches(display)
+    side = 9 if len(swatches) <= 3 else 6
+    sx = left
+    for name, rgb in swatches:
+        d.rectangle([sx, h - 18, sx + side, h - 9], fill=rgb,
+                    outline=BLACK if name in ("white", "yellow") else rgb)
+        sx += side + 2
+    _right(d, h - 21, when.strftime("%Y-%m-%d"), plain, right)
+    return img
+
+
 # ── Layout Class XS: Short Landscape (height < 200, e.g. 296x128 Saturn) ─────
 
 def _draw_class_xs(
@@ -983,6 +1059,8 @@ def draw(
         return _draw_class_l(w, h, preset, meta, node_id, alias, note, stamp, fw, battery, poll_s, rssi)
     if h < 200 and w > h:
         return _draw_class_xs(w, h, preset, meta, node_id, alias, note, stamp, fw, battery, poll_s, rssi)
+    if w < 140:
+        return _draw_class_p(w, h, preset, meta, node_id, alias, note, stamp, fw, battery, poll_s, rssi)
     if w >= 300:
         return _draw_class_m(w, h, preset, meta, node_id, alias, note, stamp, fw, battery, poll_s, rssi)
     return _draw_class_s(w, h, preset, meta, node_id, alias, note, stamp, fw, battery, poll_s, rssi)

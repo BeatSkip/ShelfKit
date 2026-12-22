@@ -70,10 +70,15 @@ Everything builds with [`tooling/build-all.py`](tooling/build-all.py) from the r
 results land in `Release/` (see [tooling/README.md](tooling/README.md)):
 
 ```
-python ShelfKit-Firmware/tooling/build-all.py                       # europa, galileo, bootloader
+python ShelfKit-Firmware/tooling/build-all.py                       # europa, callisto, galileo, bootloader
+python ShelfKit-Firmware/tooling/build-all.py --band us             # the same, starting on 915 MHz
 python ShelfKit-Firmware/tooling/build-all.py --targets probes/galileo --no-record   # one target, a test build
 python ShelfKit-Firmware/tooling/build-all.py --targets every       # every platform
 ```
+
+`version.json` on `main` is the only build counter. A fork or branch builds with `--no-record`, and
+the build that gets a number is made on `main` after the merge; otherwise two different images end
+up with the same number.
 
 What wires a target to the rest of the tree, from inside a target such as `ShelfKit-Firmware/jupiter/europa/`:
 

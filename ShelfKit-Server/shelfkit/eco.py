@@ -29,7 +29,7 @@ code stream, whose Table 8 context starts afresh (so a zero run never crosses in
 the next colour). Palette order c = 0..N-1 (Table 3, SM_PLANE_* in shelfmsg.h):
 black, red, yellow, blue, green, orange, magenta.
 
-Europa (2.6" BWR, 152x296) sends every plane as its own N = 1 file: compress() and
+Europa (2.6" BWR, 152x296) and Callisto (2.2" BWR, 104x212) send every plane as its own N = 1 file: compress() and
 decode() below are that format, byte for byte as before. Ganymede (7.4" BWRY,
 480x800) takes one native N = 3 file [black, red, yellow]: compress_bwry() /
 decode_bwry().
@@ -302,12 +302,13 @@ def _smallest(tables, w_px: int, h_px: int) -> bytes:
     return min((_encode(tables, a, w_px, h_px) for a in (1, 2, 3, 4)), key=len)
 
 
-def compress(plane: bytes) -> bytes:
-    """One Europa plane (PLANE_BYTES, 0 = ink) -> the smallest N = 1 ECO file over
-    alpha = 1..4."""
-    if len(plane) != PLANE_BYTES:
-        raise ValueError(f"a plane is {PLANE_BYTES} bytes, got {len(plane)}")
-    return _smallest([_items(_chains(_mtf(_membership(plane)), W))], W, H)
+def compress(plane: bytes, size: tuple[int, int] = (W, H)) -> bytes:
+    """One black/white or red plane (0 = ink) of a `size` panel, Europa's by default -> the
+    smallest N = 1 ECO file over alpha = 1..4."""
+    w, h = size
+    if len(plane) != w * h // 8:
+        raise ValueError(f"a {w}x{h} plane is {w * h // 8} bytes, got {len(plane)}")
+    return _smallest([_items(_chains(_mtf(_membership(plane)), w))], w, h)
 
 
 def _mask_pixels(mask, n: int) -> bytearray:
@@ -605,11 +606,12 @@ def header(data: bytes) -> tuple[int, int, int]:
     return w, h, len(chans)
 
 
-def decode(data: bytes, band_bytes: int = BAND_BYTES) -> bytes:
-    """Europa ECO file -> panel plane (0 = ink), decoded band by band as the tag does."""
+def decode(data: bytes, band_bytes: int = BAND_BYTES, size: tuple[int, int] = (W, H)) -> bytes:
+    """N = 1 ECO file for a `size` panel (Europa's by default) -> its plane (0 = ink),
+    decoded band by band as the tag does. Another size is refused, as on the tag."""
     _, _, w, h, _, chans = _parse(data)
-    if (w, h) != (W, H):
-        raise ValueError("not a 152x296 plane")
+    if (w, h) != tuple(size):
+        raise ValueError(f"not a {size[0]}x{size[1]} plane")
     if len(chans) != 1:
         raise ValueError("palette size must be 1")
     _, _, (px,) = _decode_pixels(data, band_bytes * 8)

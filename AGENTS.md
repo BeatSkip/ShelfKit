@@ -27,11 +27,11 @@ Use the `shelfkit_*` tools to look at or control tags and hubs. Start with `shel
 | Name | What | Chip | Firmware (`ShelfKit-Firmware/`) | Talks to |
 |---|---|---|---|---|
 | **Europa** | tag, Vusion 2.6" black/white/red, 152×296 | AX8052F143 | `jupiter/europa` | Galileo |
-| **Callisto** | tag, Vusion 2.2" (US, 915 MHz) black/white/red, 104×212 | AX8052F143 | `jupiter/callisto` (Europa's sources) | Galileo (US build) |
+| **Callisto** | tag, Vusion 2.2" (US, 915 MHz) black/white/red, 104×212 | AX8052F143 | `jupiter/callisto` (Europa's sources) | Galileo (US band) |
 | **Ganymede** | tag, V300 7.4" + yellow, 800×480 | EFR32FG22 | `jupiter/ganymede` | Juno |
 | **Io** | tag, G1 4.4" (no working driver yet) | CC2510 | `jupiter/io` | Voyager |
 | **Saturn** | SoluM tags (skeleton) | ZBS243 | `saturn/zbs243` | Juno |
-| **Galileo** | hub, 868 MHz (915 MHz built with `SHELF_RF_US=1`) | AX8052F143 | `probes/galileo` | Europa (Callisto) |
+| **Galileo** | hub, 868 or 915 MHz (a setting) | AX8052F143 | `probes/galileo` | Europa, Callisto |
 | **Juno** | hub, USB stick, 2.4 GHz 802.15.4 | CC2531 | `probes/juno` | Ganymede |
 | **Voyager**, **Mariner** | hubs for Io, never run | RP2350, CC2510 | `probes/…` | Io |
 | **Hubble** | USB power meter | CH552T | `telescopes/hubble` | measures any board |
@@ -71,9 +71,11 @@ Tests are plain scripts, not pytest, and need no hardware. On Linux it is `.venv
 
 - Test builds use `--no-record` and their own `--out` folder. Without them a build takes the next version
   number and replaces the files in `Release/`.
+- `version.json` on `main` is the only build counter: forks and branches build with `--no-record`.
 - Never restore `version.json` or `build-log.md` from git: tags in use carry those numbers.
 - Never send a `-full-` image over the air or through the serial bootloader. It is for a first flash only.
-- A hub and its tags must keep the same radio settings: change them together.
+- A hub and its tags must keep the same radio settings (band and profile): change them together.
+- 868/915 MHz is a setting of Europa, Callisto and Galileo. `build-all.py --band eu|us` sets the default.
 - The server parses the hub's log lines, so keep their format.
 - `ShelfKit-Server/data/` is the owner's live database, with API keys in it. Never print its settings;
   use another database (`--db`) for tests.

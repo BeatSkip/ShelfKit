@@ -53,7 +53,7 @@
 #define SM_POLL_IMG_DS_HI   17
 /* From 1.1.0-63 (len SM_POLL_EXT3_LEN): the stored radio profile and settings. */
 #define SM_POLL_EXT3_LEN    20
-#define SM_POLL_RADIO       18      /* radio profile stored on the tag (shelfradio.h) */
+#define SM_POLL_RADIO       18      /* radio code stored on the tag (shelfradio.h) */
 #define SM_POLL_FLAGS       19      /* SM_PF_* */
 #define SM_PF_RAIL_OFF      0x01    /* battery saver (SM_OP_SET_RAIL) */
 #define SM_PF_FALLBACK      0x02    /* polling on profile 0 because the stored one lost the hub */
@@ -248,12 +248,13 @@
 #define SM_RAIL_OFF         1
 
 /*
- * Radio profile (hub -> tag), one DATA frame: [0] SM_OP_SET_RADIO, [1] profile (shelfradio.h)
+ * Radio profile (hub -> tag), one DATA frame: [0] SM_OP_SET_RADIO, [1] radio code (shelfradio.h:
+ * the profile, plus 0x10 for the US band; codes from 0x10 up need 1.2.0-85)
  *
  * Stored in the configuration record next to the interval and the rail policy. A change makes
  * the tag restart into the new profile a moment after the ACK. A tag that then misses
- * SM_RADIO_FALLBACK_FAILS polls in a row switches to profile 0 (868.3 MHz, the original
- * format) until it hears a hub there, and back again after as many misses on profile 0, so
+ * SM_RADIO_FALLBACK_FAILS polls in a row switches to profile 0 of the same band (EU: 868.3 MHz, the
+ * original format) until it hears a hub there, and back again after as many misses on profile 0, so
  * it can't be lost by a hub that didn't follow (or moved later). A factory reset forgets it.
  * Axsem tags from 1.1.0-63 on.
  */

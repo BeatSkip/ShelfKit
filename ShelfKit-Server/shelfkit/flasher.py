@@ -114,14 +114,14 @@ def same_port(a: str, b: str) -> bool:
 
 # Release/ also holds the other boards' builds (Io, Ganymede, Saturn, Juno, Mariner, Voyager,
 # Hubble, AXSDB: Documentation/fleet/README.md). They are not AX8052 images: never offer them to a
-# Europa tag or a Galileo hub. The AX8052 ones are shelfkit-europa*, shelfkit-galileo* and
+# Europa tag or a Galileo hub. The AX8052 ones are shelfkit-europa*, shelfkit-callisto*, shelfkit-galileo* and
 # shelfkit-ax8052-bootloader*. The names before the fleet layout (2026-12-15) are listed too.
 OTHER_FAMILIES = ("shelfkit-io", "shelfkit-ganymede", "shelfkit-saturn", "shelfkit-juno",
                   "shelfkit-mariner", "shelfkit-voyager", "shelfkit-hubble", "shelfkit-axsdb",
                   "shelfkit-texas", "shelfkit-silabs", "shelfkit-solum", "shelfkit-g1probe",
                   "shelfkit-rp2350", "shelfkit-power-meter")
-# board ids (shelfboard.h) of the images this flasher may program: Europa, Galileo
-AX8052_BOARDS = (0x11, 0xA1)
+# board ids (shelfboard.h) of the images this flasher may program: Europa, Callisto, Galileo
+AX8052_BOARDS = (0x11, 0x14, 0xA1)
 
 
 def axsem_image(name: str) -> bool:
@@ -267,7 +267,7 @@ class Flasher:
         board = file_board(file)
         if board is not None and board not in AX8052_BOARDS:
             return {"ok": False, "error": f"{file.name} is built for {board_name(board)}, "
-                                          "not an AX8052 board (Europa or Galileo)."}
+                                          "not an AX8052 board (Europa, Callisto or Galileo)."}
 
         exe = None
         if method == "debugger":

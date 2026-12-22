@@ -80,6 +80,14 @@ def europa_plane(seed):
     return bytes(out)
 
 
+def test_callisto() -> None:
+    print("Callisto: 104x212 planes")
+    size = (104, 212)
+    planes = [b"\xff" * 2756, b"\x00" * 2756, europa_plane(1)[:2756], europa_plane(3)[-2756:]]
+    check("round trip", all(eco.decode(eco.compress(p, size), 2756, size) == p for p in planes))
+    check("in odd bands too", all(eco.decode(eco.compress(p, size), 37, size) == p for p in planes))
+
+
 def test_europa() -> None:
     print("Europa: N = 1 files, bit for bit")
     check("blank plane", eco.compress(b"\xff" * 5624).hex() == "0143044350")
@@ -443,6 +451,7 @@ def test_frames() -> None:
 def main() -> int:
     t0 = time.perf_counter()
     test_europa()
+    test_callisto()
     test_multicolor()
     test_zero_runs_at_colour_boundaries()
     test_corrupt()

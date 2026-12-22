@@ -3,7 +3,7 @@
 One place decides what an image looks like on the panel, so the preview and the
 bytes sent to the tag can never disagree:
 
-    load -> rotate upright -> fit 152x296 -> quantise to black/white/red
+    load -> rotate upright -> fit the panel -> quantise to black/white/red
 
 `render()` returns the two transport planes *and* PNGs of the same frame: the
 colour "original" (after fit) and the 1:1 "on device" image. The browser never
@@ -74,7 +74,7 @@ class Render:
 
     @property
     def compress(self) -> bool:
-        """Whether the planes may go ECO-compressed: Europa's BWR planes one N = 1 file
+        """Whether the planes may go ECO-compressed: the BWR planes one N = 1 file
         each, Ganymede's BWRY frame one N = 3 file (image_messages falls back to plain
         chunks when ECO does not pay or does not fit the tag's buffer)."""
         return self.preset.encoding in ("bwr", "bwry")
@@ -195,13 +195,15 @@ def _planes_bayer(img: Image.Image) -> tuple[bytearray, bytearray]:
     return bw, red
 
 
-def planes_to_image(bw, red) -> Image.Image:
-    """The transport planes back as black/white/red pixels - the on-glass frame."""
-    img = Image.new("RGB", (PANEL_W, PANEL_H), "white")
+def planes_to_image(bw, red, size: tuple[int, int] = (PANEL_W, PANEL_H)) -> Image.Image:
+    """The transport planes of a `size` panel (Europa's by default) back as black/white/red
+    pixels - the on-glass frame."""
+    w, h = size
+    img = Image.new("RGB", (w, h), "white")
     px = img.load()
-    for y in range(PANEL_H):
-        for x in range(PANEL_W):
-            index = (y * PANEL_W + x) >> 3
+    for y in range(h):
+        for x in range(w):
+            index = (y * w + x) >> 3
             mask = 0x80 >> (x & 7)
             if not bw[index] & mask:
                 px[x, y] = (0, 0, 0)
@@ -254,7 +256,7 @@ def render(path: str | Path, fit: str = DEFAULT_FIT, dither: str = DEFAULT_DITHE
         else:
             bw, red = png2epd.to_planes(fitted, dither == "floyd-steinberg")
         midtone = _midtone_ratio(fitted)
-        device = planes_to_image(bw, red)
+        device = planes_to_image(bw, red, fitted.size)
 
     result = Render(
         key=key,

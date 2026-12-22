@@ -43,6 +43,11 @@ def test_presets() -> None:
           and (e.width, e.height) == (152, 296))
     check("board 0x13 -> 7.4 BWRY", displays.preset_for_board(0x13).id == "vusion-7.4-bwry")
     check("board 0x11 -> 2.6 BWR", displays.preset_for_board(0x11).id == "vusion-2.6-bwr")
+    c = displays.preset_for_board(0x14)
+    check("board 0x14 -> 2.2 BWR, 104x212", (c.id, c.width, c.height, c.encoding)
+          == ("vusion-2.2-bwr", 104, 212, "bwr"), c)
+    check("a BWR plane's bytes tell its panel", displays.bwr_size(2756) == (104, 212)
+          and displays.bwr_size(5624) == (152, 296))
     check("no board (old firmware) -> default",
           displays.preset_for_board(None).id == displays.DEFAULT_PRESET)
     check("unknown board -> default", displays.preset_for_board(0x7E).id == displays.DEFAULT_PRESET)

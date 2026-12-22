@@ -83,7 +83,6 @@ def decode_settle(zend):
         return DECODE_SETTLE_BWRY_S
     return DECODE_SETTLE_S + DECODE_S_PER_BYTE * n
 PLANE_BW, PLANE_RED = 0, 1
-ECO_PLANE_BYTES = 152 * 296 // 8   # eco.PLANE_BYTES: Europa's plane, one N = 1 file each
 BWRY_HALF_BYTES = 48000             # png2epd.BWRY_PLANE_BYTES: half a Ganymede 2bpp frame
 CHUNK = 28                  # SM_IMG_CHUNK
 BEGIN_SETTLE_S = 2.0        # the tag resets the panel after acknowledging BEGIN and answers nothing meanwhile.
@@ -142,6 +141,40 @@ RADIO_PROFILES = {
 }
 
 
+# The US band (firmware from 1.2.0-85): the same slots with the same power and coding on
+# 902-928 MHz channels. No duty cycle applies there.
+RADIO_PROFILES_US = {
+    n: (label, mhz) + RADIO_PROFILES[n][2:5] + (3600.0,) for n, label, mhz in (
+        (0, "915 MHz (US)", 915.0),
+        (1, "916 MHz (US)", 916.0),
+        (2, "917 MHz, 6 dBm (US)", 917.0),
+        (3, "916 MHz fast, no FEC (US)", 916.0),
+        (4, "917 MHz fast, 6 dBm, no FEC (US)", 917.0),
+        (5, "914 MHz (US)", 914.0),
+        (6, "913 MHz (US)", 913.0),
+    )
+}
+RADIO_BANDS = {"eu": RADIO_PROFILES, "us": RADIO_PROFILES_US}
+
+
+RADIO_US = 0x10             # shelfradio.h SHELF_RADIO_US
+
+
+def radio_code(profile: int, band: str = "eu") -> int:
+    """Profile and band in the one byte the hub's F command, the tag and its poll use."""
+    return profile | (RADIO_US if band == "us" else 0)
+
+
+def split_code(code: int) -> tuple[int, str]:
+    return code & 0x0F, "us" if code & RADIO_US else "eu"
+
+
+def radio_profile(profile: int = 0, band: str = "eu") -> tuple:
+    """A profile's row in its band's table; profile 0 for one that does not exist."""
+    table = RADIO_BANDS.get(band, RADIO_PROFILES)
+    return table.get(profile, table[0])
+
+
 def air_s(payload_len: int, profile: int = 0) -> float:
     """Estimated seconds on air for one hub frame carrying payload_len bytes."""
     _label, _mhz, _dbm, fec, preamble, _budget = RADIO_PROFILES.get(profile, RADIO_PROFILES[0])
@@ -149,9 +182,9 @@ def air_s(payload_len: int, profile: int = 0) -> float:
     return (2 if fec else 1) * bits / AIR_CHIP_RATE
 
 
-def duty_budget_s(profile: int = 0) -> float:
+def duty_budget_s(profile: int = 0, band: str = "eu") -> float:
     """Transmit seconds per rolling hour the profile's sub-band allows."""
-    return RADIO_PROFILES.get(profile, RADIO_PROFILES[0])[5]
+    return radio_profile(profile, band)[5]
 
 
 # ── 1.1.0-63: 128-byte chunks, windows, multicast (shelflink.h SL_T_WDATA) ──
@@ -241,7 +274,8 @@ def image_messages(bw, red, chunk=CHUNK, compress=True):
     and as plain CHUNKs otherwise (dithered photos). The hub's own panel (`D` lines)
     does not decode ECO: it is fed with compress=False.
 
-    Europa's 5624-byte BWR planes go as one N = 1 ECO file each. Ganymede's two
+    The planes of a BWR panel (displays.bwr_size: Europa, Callisto) go as one N = 1 ECO file
+    each. Ganymede's two
     48,000-byte BWRY halves are joined into the native 2bpp frame and go as ONE native
     multi-colour ECO file (N = 3: black, red, yellow) on plane 0 - ZCHUNKs, one ZEND -
     when it fits the tag's ECO_MAX_BWRY buffer, else as the plain halves on planes 0
@@ -267,12 +301,14 @@ def image_messages(bw, red, chunk=CHUNK, compress=True):
         if len(data) > 0x10000:
             raise ValueError(f"plane {plane} is {len(data)} bytes: chunk offsets are 16-bit")
         packed = None
-        if compress and len(data) == ECO_PLANE_BYTES:
-            try:
-                from . import eco
-            except ImportError:         # run as a script: shelfkit/ is on sys.path
-                import eco
-            packed = eco.compress(data)
+        try:
+            from . import displays, eco
+        except ImportError:             # run as a script: shelfkit/ is on sys.path
+            import displays
+            import eco
+        size = displays.bwr_size(len(data)) if compress else None
+        if size:
+            packed = eco.compress(data, size)
             if len(packed) > ECO_MAX or len(packed) >= len(data):
                 packed = None
         if packed is not None:
@@ -430,7 +466,12 @@ def planes_for(path, rotate, dither, display=None):
         import png2epd
     if display is not None and _is_bwry(display):
         return png2epd.load_bwry_planes(path, rotate, dither)
-    return png2epd.load_planes(path, rotate, dither)
+    try:
+        from . import displays
+    except ImportError:
+        import displays
+    panel = displays.preset(display)
+    return png2epd.load_planes(path, rotate, dither, (panel.width, panel.height))
 
 
 def cmd_show(hub, args):
@@ -521,7 +562,7 @@ def main():
                        help="default 90 (Europa), 0 for --display vusion-7.4-bwry")
         p.add_argument("--dither", action="store_true")
         p.add_argument("--display", default=None,
-                       help="the tags' panel preset: vusion-2.6-bwr (default) or vusion-7.4-bwry")
+                       help="the tags' panel preset: vusion-2.6-bwr (default), vusion-2.2-bwr or vusion-7.4-bwry")
     p = sub.add_parser("show", help="draw an image on the hub's own panel")
     p.add_argument("png")
     p.add_argument("--rotate", type=int, default=90, choices=[0, 90, 180, 270])

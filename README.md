@@ -1,7 +1,8 @@
 # ShelfKit
 
 **Supermarket shelf labels, repurposed into little e-paper screens you own.** ShelfKit turns
-SES-imagotag / Vusion price tags — both **Europa** (2.6" 152×296 BWR, AX8052F143 868 MHz, CR2450)
+SES-imagotag / Vusion price tags — **Europa** (2.6" 152×296 BWR, AX8052F143 868 MHz, CR2450), its
+US sibling **Callisto** (2.2" 104×212 BWR, 915 MHz, 2× CR2450; port by Mark Arvidson)
 and **Ganymede** (7.4" 800×480 4-colour BWRY, EFR32FG22 2.4 GHz IEEE 802.15.4, 4× CR2450) — into a
 fleet you drive from your own computer: custom firmware for the tags and USB hubs (**Galileo** and
 **Juno**), and a local web app that pushes images and runs small apps on them.
@@ -191,14 +192,17 @@ You need [SDCC](https://sdcc.sourceforge.net/) (verified with 3.6.0) for the 805
 Arm GNU Toolchain (`arm-none-eabi-gcc`) for Ganymede. Every target builds with one script:
 
 ```
-python ShelfKit-Firmware/tooling/build-all.py                                # Europa + Galileo + AX8052 bootloader
+python ShelfKit-Firmware/tooling/build-all.py                                # Europa + Callisto + Galileo + AX8052 bootloader
+python ShelfKit-Firmware/tooling/build-all.py --band us                      # the same, starting on 915 MHz
 python ShelfKit-Firmware/tooling/build-all.py --targets ganymede,ganymede-boot  # Ganymede app + 16 KB EFR32FG22 bootloader
 python ShelfKit-Firmware/tooling/build-all.py --targets juno                 # Juno CC2531 802.15.4 USB hub
 ```
 
 For **Europa**, this writes `Release/shelfkit-europa-latest.hex` (app-only OTA), `shelfkit-galileo-latest.hex`,
 `shelfkit-ax8052-bootloader-latest.hex`, and `shelfkit-europa-full-latest.hex` (first flash via
-[axsem-flasher.py](ShelfKit-Firmware/tooling/axsem-flasher.py) or the server's Flash screen).
+[axsem-flasher.py](ShelfKit-Firmware/tooling/axsem-flasher.py) or the server's Flash screen). **Callisto** gets the same two files under its own name.
+The radio band is a setting; `--band us` or `--band eu` picks the one an image starts on, see
+[radio-profiles.md](Documentation/radio-profiles.md).
 For **Ganymede**, it writes `Release/shelfkit-ganymede-full-latest.hex` (bootloader + app for first
 SWD flash with pyOCD; see [ganymede-bringup.md](Documentation/ganymede-bringup.md)) and
 `Release/shelfkit-ganymede-latest.hex` (app-only at `0x4000`, for wireless 24-bit OTA).

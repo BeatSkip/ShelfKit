@@ -66,7 +66,8 @@ def _host(handler):
 def _tags(app) -> list[dict]:
     with app.lock:
         known = sorted(set(app.tags) | set(app.tag_meta))
-        return [{"id": f"{a:04X}", "alias": (app.tag_meta.get(a) or {}).get("alias")}
+        return [{"id": f"{a:04X}", "alias": (app.tag_meta.get(a) or {}).get("alias"),
+                 "panel": app._panel_of(a)}
                 for a in known]
 
 

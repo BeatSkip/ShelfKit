@@ -62,10 +62,10 @@ uint8_t shelf_cfg_set_poll(uint16_t seconds) __reentrant;
  */
 uint8_t shelf_cfg_set_rail(uint8_t off);
 
-/** The radio profile stored in the record (0 when there is none). */
+/** The radio code stored in the record (shelfradio.h; SHELF_RADIO_HOME when there is none). */
 extern uint8_t __xdata shelf_radio_stored;
 
-/** Store a radio profile (SM_OP_SET_RADIO): 0 failed or no such profile, 1 already set,
+/** Store a radio code (SM_OP_SET_RADIO): 0 failed or no such band or profile, 1 already set,
  *  2 stored - the caller restarts the tag onto it. */
 uint8_t shelf_cfg_set_radio(uint8_t p) __reentrant;
 

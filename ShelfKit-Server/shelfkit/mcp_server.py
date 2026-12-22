@@ -172,6 +172,7 @@ def _active_tags_summary(state: dict, active_within_s: float | None = None) -> l
             "fw": fw_str,
             "rail_off": info.get("rail_off"),
             "radio": info.get("radio"),
+            "band": info.get("band"),
             "poll_s": info.get("poll_s") or info.get("poll_default_s"),
             "vdd_v": vdd.get("volts"),
             "vdd_last_v": vdd.get("last"),
@@ -388,7 +389,8 @@ def tool_tag_action(args: dict) -> dict:
         code, resp = _http("POST", f"/api/tags/{hex_id}/interval", {"seconds": seconds})
     elif action == "radio":
         profile = int(args["profile"])
-        code, resp = _http("POST", f"/api/tags/{hex_id}/radio", {"profile": profile})
+        code, resp = _http("POST", f"/api/tags/{hex_id}/radio",
+                           {"profile": profile, "band": args.get("band")})
     elif action == "ota":
         path = str(args.get("path") or "").strip()
         if not path:
@@ -644,6 +646,7 @@ TOOLS: list[dict[str, Any]] = [
                 "mode": {"type": "string", "enum": ["hold", "off"], "description": "For action='rail'."},
                 "seconds": {"type": "integer", "description": "For action='interval'."},
                 "profile": {"type": "integer", "description": "For action='radio' (0..6)."},
+                "band": {"type": "string", "enum": ["eu", "us"], "description": "For action='radio': 868 or 915 MHz; leave out to keep the tag's band. The hub must be on the same band to hear it."},
                 "path": {"type": "string", "description": "For action='ota', app-only tag image e.g. 'Release/shelfkit-europa-latest.hex'."},
                 "reason": {"type": "string", "enum": ["battery", "firmware", "other"], "description": "For action='archive_power'."},
                 "note": {"type": "string", "description": "Optional note for action='service' or 'archive_power'."},

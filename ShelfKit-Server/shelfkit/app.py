@@ -47,6 +47,8 @@ RAIL_MIN_FW = (1, 1, 0, 62)
 # 128-byte chunks, windowed sends, SM_OP_SET_RADIO and multicast updates (Axsem 1.1.0-63)
 BIG_MIN_FW = (1, 1, 0, 63)
 SM_OP_SET_RADIO = 16
+# The band (EU 868 / US 915 MHz) as a setting of the tag and the hub
+BAND_MIN_FW = (1, 2, 0, 85)
 SM_OP_MC_JOIN, SM_OP_MC_DONE, SM_OP_MC_STATUS, SM_OP_MC_MISS = 17, 18, 19, 20
 
 
@@ -67,6 +69,7 @@ HUB_FLAGS = ("dump", "batch", "show", "unarm", "wait", "bgshow", "win", "mc")
 RE_HUB_RADIO = re.compile(r"\bradio=(\d+)")
 RE_HUB_RADIO_NAME = re.compile(r"\b(?:radio|chip)=([A-Za-z]\w*)")   # cc2531, cc2510, CC2500
 RE_HUB_CHANNEL = re.compile(r"\bch=(\d+)")
+RE_HUB_BAND = re.compile(r"\bband=(\w+)")      # from 1.2.0-85; older hubs are EU only
 RE_HUB_BOARD = re.compile(r"\bboard=([0-9a-fA-F]{2})\b")
 RE_HUB_FASTBAUD = re.compile(r"\bfastbaud=(\d+)")
 RE_BAUD_OK = re.compile(r"^(OK baud (\d+)|ERR baud|ERR busy)")
@@ -76,12 +79,16 @@ HUB_FAST_BAUD = 460800
 HUB_BOARD_RADIO = {0xA1: "axsem", 0xA2: "cc2531", 0xA3: "cc2500", 0xA5: "cc2500"}
 HUB_NAME_RADIO = {"cc2531": "cc2531", "cc2510": "cc2500", "cc2500": "cc2500"}
 # ... and the one a tag board talks to (shelfboard.h: 0x2x are the Saturn ZBS243 labels)
-TAG_BOARD_RADIO = {0x11: "axsem", 0x12: "cc2500", 0x13: "cc2531",
+TAG_BOARD_RADIO = {0x11: "axsem", 0x12: "cc2500", 0x13: "cc2531", 0x14: "axsem",
                    **{board: "cc2531" for board in range(0x20, 0x27)}}
 # ... and the other way round: the board a tag must be when it has not reported one, by the
 # radio of the hub that hears it. One tag model per radio so far. A tag reports its board only
 # until a hub acknowledges it (then hourly), so a hub that ran before the server swallows it.
 HUB_RADIO_TAG_BOARD = {"axsem": 0x11, "cc2500": 0x12, "cc2531": 0x13}
+# The band a tag board starts on, the one its antenna is matched to (SHELF_RADIO_HOME). A board
+# that is not listed is an EU one. A tag can be told to use the other band.
+TAG_BOARD_BAND = {0x14: "us"}
+HUB_BAND_TAG_BOARD = {"eu": 0x11, "us": 0x14}
 # A tag two hubs hear at once stays with the hub that had it: a poll of the same check-in
 # through another hub within this long does not move it.
 HUB_STICKY_S = 2.0
@@ -119,7 +126,7 @@ RE_POLL_FW = re.compile(r"\bfw=(\d+)\.(\d+)\.(\d+)-(\d+) avg=(\d+)uA life=(\d+)d
 RE_POLL_VDD = re.compile(r"\bvdd=([0-9a-fA-F]{4})\b")
 # 1.1.0-63 polls: the radio profile the tag stores and its flags (SM_PF_*)
 RE_POLL_RADIO = re.compile(r"\bradio=(\d+) pf=([0-9a-fA-F]{2})\b")
-RE_RADIO_OK = re.compile(r"^(OK radio (\d+)|ERR radio|ERR busy)")
+RE_RADIO_OK = re.compile(r"^(OK radio (\d+)(?: band=(\w+))?|ERR radio|ERR busy)")
 SM_PF_RAIL_OFF, SM_PF_FALLBACK, SM_PF_TAP = 0x01, 0x02, 0x04
 # ... and how the battery holds up (1.1.0-63 extended polls: after a reset, a tap, hourly)
 RE_POLL_LOAD = re.compile(r"\bsag=([0-9a-fA-F]{2}) temp=(-?\d+) esag=([0-9a-fA-F]{2})\b")
@@ -637,7 +644,7 @@ class App:
         self._save_setting(prefs_mod.SETTING_KEY, merged)
         if "hub_led" in options:
             threading.Thread(target=self.sync_hub_led, daemon=True).start()
-        if "hub_radio" in options:
+        if "hub_radio" in options or "hub_band" in options:
             threading.Thread(target=self.sync_hub_radio, daemon=True).start()
         for key, port in changes.items():
             self._set_pane_port(key, port)
@@ -1085,6 +1092,10 @@ class App:
                 radio = RE_POLL_RADIO.search(text)
                 if radio:
                     profile, flags = int(radio.group(1)), int(radio.group(2), 16)
+                    board = RE_POLL_BOARD.search(text)
+                    if (board and TAG_BOARD_BAND.get(int(board.group(1), 16)) == "us"
+                            and (self._fw_tuple(addr) or ()) < BAND_MIN_FW):
+                        profile |= hubhost.RADIO_US     # US only, and it doesn't say so
                     meta = self.tag_meta.setdefault(addr, {"alias": None, "notes": None,
                                                            "row": None, "col": None})
                     rail_off = 1 if flags & SM_PF_RAIL_OFF else 0
@@ -1451,6 +1462,9 @@ class App:
             if want:
                 kinds = {k: self._hub_radio_kind(k) for k in self.hub_keys()
                          if self.panes[k].worker.is_open}
+                if want == "axsem":
+                    band = self._tag_band(addr)
+                    kinds = {k: kind for k, kind in kinds.items() if self._hub_band(k) == band}
                 # a hub whose banner names no radio counts as an Axsem one, after the others
                 for match in (want, None) if want == "axsem" else (want,):
                     for k, kind in kinds.items():
@@ -1468,15 +1482,30 @@ class App:
                 or HUB_NAME_RADIO.get(name)
                 or (None if name else "axsem"))     # firmware from before radio= and board=
 
+    def _hub_band(self, key: str) -> str:
+        """"eu" | "us": the band an Axsem hub runs on (its banner's band=)."""
+        return (self.pane_caps.get(key) or {}).get("band") or "eu"
+
+    def _tag_band(self, addr: int) -> str:
+        """"eu" | "us": the band a tag keeps, else the one its board starts on."""
+        with self.lock:
+            code = (self.tag_meta.get(addr) or {}).get("radio")
+            if code is not None:
+                return hubhost.split_code(code)[1]
+            return TAG_BOARD_BAND.get(self._board_of(addr), "eu")
+
     def _board_of(self, addr: int) -> int | None:
-        """The board id of a tag (shelfboard.h): what it reported, else what the radio of the
-        hub that hears it says (HUB_RADIO_TAG_BOARD), else None."""
+        """The board id of a tag (shelfboard.h): what it reported, else what the radio and band
+        of the hub that hears it say (HUB_RADIO_TAG_BOARD, HUB_BAND_TAG_BOARD), else None."""
         with self.lock:
             board = (self.tag_meta.get(addr) or {}).get("board")
             if board is not None:
                 return board
             key = self.tag_hub.get(addr)
-            return HUB_RADIO_TAG_BOARD.get(self._hub_radio_kind(key)) if key else None
+            kind = self._hub_radio_kind(key) if key else None
+            if kind == "axsem":
+                return HUB_BAND_TAG_BOARD.get(self._hub_band(key))
+            return HUB_RADIO_TAG_BOARD.get(kind)
 
     def _heard_by(self, addr: int, key: str) -> bool:
         """A tag polled through `key`. True when that gave it another hub than it had.
@@ -1509,8 +1538,7 @@ class App:
             return caps["radio_name"] + (f" ch {channel}" if channel is not None else "")
         if self._hub_radio_kind(key) != "axsem":
             return None
-        profile = hubhost.RADIO_PROFILES.get(caps.get("radio") or 0)
-        return f"{profile[1]:g} MHz" if profile else None
+        return f"{hubhost.radio_profile(caps.get('radio') or 0, self._hub_band(key))[1]:g} MHz"
 
     def _hub_tags(self) -> dict[str, int]:
         """How many tags each pane's hub serves."""
@@ -1586,8 +1614,10 @@ class App:
                     "rail_supported": self.rail_supported(addr)[0],
                     # the radio profile it stores (from its poll), a change still queued,
                     # and whether it is on its fallback (profile 0) right now
-                    "radio": meta.get("radio"),
+                    "radio": (None if meta.get("radio") is None
+                              else hubhost.split_code(meta["radio"])[0]),
                     "radio_fallback": meta.get("radio_fallback"),
+                    "band": self._tag_band(addr),
                     # its board id (shelfboard.h; None = not known), whether it is only
                     # worked out from its hub (_board_of), and the panel that board has
                     "board": self._board_of(addr),
@@ -1600,6 +1630,11 @@ class App:
                         (j["params"].get("profile") for j in reversed(self.queue)
                          if j["addr"] == addr and j["kind"] == "radio"
                          and j["state"] in ("pending", "running")), None),
+                    "band_pending": next(
+                        (j["params"].get("band") for j in reversed(self.queue)
+                         if j["addr"] == addr and j["kind"] == "radio"
+                         and j["state"] in ("pending", "running")), None),
+                    "band_supported": (self._fw_tuple(addr) or ()) >= BAND_MIN_FW,
                     "radio_supported": (self._fw_tuple(addr) or ()) >= BIG_MIN_FW,
                     "poll_pending_s": next(
                         (j["params"].get("seconds") for j in reversed(self.queue)
@@ -1654,7 +1689,10 @@ class App:
                 "pi": self.gpio.model,           # shows Settings > Raspberry Pi GPIO
                 "flash": self.flash.info(),
                 "multicast": self.mc_state(),
-                "radio_profiles": {str(k): v[0] for k, v in hubhost.RADIO_PROFILES.items()},
+                # the names of the radio profiles, per band; tag_info has each tag's band
+                "radio_profiles": {band: {str(k): v[0] for k, v in table.items()}
+                                   for band, table in hubhost.RADIO_BANDS.items()},
+                "hub_band": self._hub_band(self.hub_key()),
             }
 
     def poll(self, cursors: dict[str, str], event_cursor: int = 0) -> dict:
@@ -2166,13 +2204,14 @@ class App:
             self.sync_hub_led(key=key)
 
     def sync_hub_radio(self, key: str | None = None) -> dict:
-        """Put every Axsem hub (or only `key`) on the radio profile from Settings (F<hh>) when its banner says it
-        runs another. A hub without profiles (no radio= in the banner) is left alone
+        """Put every Axsem hub (or only `key`) on the band and radio profile from Settings
+        (F<hh>) when its banner says it runs another. A hub without profiles (no radio= in the banner) is left alone
         unless the setting asks for one it cannot run."""
         if key is None:
             results = [self.sync_hub_radio(each) for each in self.hub_keys()]
             return results[0] if results else {"ok": False, "error": "no hub"}
         want = int(self.prefs.get("hub_radio", 0) or 0)
+        band = self.prefs.get("hub_band") or "auto"
         pane = self.panes.get(key)
         if pane is None or not pane.worker.is_open:
             return {"ok": False, "error": "no open hub port"}
@@ -2185,8 +2224,14 @@ class App:
                 self.note(key, "# hub radio: this hub firmware has no radio profiles - "
                                "flash 1.1.0-63 or later to leave profile 0")
             return {"ok": want == 0, "radio": None}
-        if have == want:
-            return {"ok": True, "radio": have}
+        if band == "auto":          # stay on the band it was built with, or runs on now
+            band = self._hub_band(key)
+        if band != "eu" and not caps.get("band_set"):
+            self.note(key, "# hub radio: this hub firmware is EU only - flash 1.2.0-85 or later "
+                           "for the US band")
+            return {"ok": False, "error": "the hub firmware has no US band"}
+        if have == want and self._hub_band(key) == band:
+            return {"ok": True, "radio": have, "band": band}
         for _ in range(20):                  # a transfer may hold the radio: wait for it
             if not self._hub_busy(key):
                 break
@@ -2194,23 +2239,24 @@ class App:
         with pane.hb_lock:
             with self.lock:
                 start = pane.seq
-            if not pane.worker.write(f"F{want:02X}\n".encode("ascii")):
+            if not pane.worker.write(f"F{hubhost.radio_code(want, band):02X}\n".encode("ascii")):
                 return {"ok": False, "error": "port closed"}
             match = self._wait_line(key, RE_RADIO_OK, start, HEARTBEAT_TIMEOUT_S)
         if match is None or match.group(2) is None:
             answer = match.group(1) if match else "no answer"
-            self.note(key, f"# hub radio: could not switch to profile {want} ({answer})")
+            self.note(key, f"# hub radio: could not switch to {band.upper()} profile {want} ({answer})")
             return {"ok": False, "error": answer}
-        got = int(match.group(2))
+        got, band = int(match.group(2)), match.group(3) or "eu"
         with self.lock:
             seen = self.pane_caps.get(key)
             if seen is not None:
+                seen["band"] = band
                 seen["radio"] = got          # the banner is not printed again
             self._forget_arms(key)           # pre-arms went with the old radio setup
-            self.status = f"hub now on radio profile {got}"
+            self.status = f"hub now on {band.upper()} radio profile {got}"
         self._event("radio", None, f"hub on profile {got}: "
-                    + hubhost.RADIO_PROFILES.get(got, ("?",))[0])
-        return {"ok": True, "radio": got}
+                    + hubhost.radio_profile(got, band)[0])
+        return {"ok": True, "radio": got, "band": band}
 
     def _heartbeat_loop(self) -> None:
         """Check each hub again when it has been quiet for a while, or did not answer."""
@@ -2949,6 +2995,9 @@ class App:
             caps[name] = int(match.group(1), base) if match else None
         match = RE_HUB_RADIO_NAME.search(line)
         caps["radio_name"] = match.group(1) if match else None
+        match = RE_HUB_BAND.search(line)
+        caps["band"] = match.group(1).lower() if match else "eu"
+        caps["band_set"] = match is not None        # it can be told to change bands
         caps["board_name"] = firmware_board_name(caps["board"])
         return caps
 
@@ -3313,14 +3362,29 @@ class App:
         label = "battery saver" if off else "NFC tap"
         return self.enqueue("rail", addr, label, off=off)
 
-    def set_tag_radio(self, addr: int, profile) -> dict:
-        """Store a radio profile in the tag (SM_OP_SET_RADIO). It is sent on the hub's
+    def _radio_refusal(self, addr: int, band: str) -> str | None:
+        """Why this tag can't be told to use a profile of this band, or None."""
+        have = self._fw_tuple(addr)
+        if have is None or have < BIG_MIN_FW:
+            return f"{addr:04X}: radio profiles need 1.1.0-63 or later"
+        if have < BAND_MIN_FW and band != self._tag_band(addr):
+            return f"{addr:04X}: changing the band needs 1.2.0-85 or later"
+        return None
+
+    def set_tag_radio(self, addr: int, profile, band: str | None = None) -> dict:
+        """Store a band and radio profile in the tag (SM_OP_SET_RADIO). It is sent on the hub's
         current profile; the tag restarts into the new one after the ACK. Until the hub
         moves too, the tag finds it again through its fallback (every 6 missed polls it
-        tries profile 0, then its own)."""
+        tries profile 0 of the same band, then its own). After a band change that means
+        until the hub is on that band."""
         profile = int(profile)
-        if self._fw_tuple(addr) is None or self._fw_tuple(addr) < BIG_MIN_FW:
-            return {"ok": False, "error": f"{addr:04X}: radio profiles need 1.1.0-63 or later"}
+        band = band or self._tag_band(addr)
+        why = self._radio_refusal(addr, band)
+        if why:
+            return {"ok": False, "error": why}
+        code = hubhost.radio_code(profile, band)
+        # firmware without a band setting takes the bare profile number
+        wire = code if self._fw_tuple(addr) >= BAND_MIN_FW else profile
         key = self.hub_key_for(addr)
         pane = self.panes.get(key)
         if pane is None or not pane.worker.is_open:
@@ -3328,36 +3392,41 @@ class App:
         cancel = threading.Event()
         if not self._ping_hub(key, cancel):
             return {"ok": False, "error": "the hub did not answer P"}
-        if not self._send_frame(key, addr, bytes([SM_OP_SET_RADIO, profile]), cancel):
+        if not self._send_frame(key, addr, bytes([SM_OP_SET_RADIO, wire]), cancel):
             return {"ok": False, "error": "the tag did not acknowledge"}
         hex_code = f"{addr:04X}"
         with self.lock:
             meta = self.tag_meta.setdefault(addr, {"alias": None, "notes": None,
                                                    "row": None, "col": None})
-            meta["radio"] = profile
-            self.status = f"{hex_code} now keeps radio profile {profile}"
+            meta["radio"] = code
+            self.status = f"{hex_code} now keeps {band.upper()} radio profile {profile}"
         if self.store is not None:
-            self.store.update_tag(hex_code, radio=profile)
-        self._event("radio", hex_code, f"profile {profile}")
-        return {"ok": True, "id": hex_code, "profile": profile}
+            self.store.update_tag(hex_code, radio=code)
+        self._event("radio", hex_code, f"{band.upper()} profile {profile}")
+        return {"ok": True, "id": hex_code, "profile": profile, "band": band}
 
-    def queue_tag_radio(self, addr: int, profile) -> dict:
+    def queue_tag_radio(self, addr: int, profile, band: str | None = None) -> dict:
+        """Queue a profile change; `band` None keeps the tag's band."""
         try:
             profile = int(profile)
         except (TypeError, ValueError):
             return {"ok": False, "error": "the profile must be a number"}
         if profile not in hubhost.RADIO_PROFILES:
             return {"ok": False, "error": f"unknown radio profile {profile}"}
-        if self._fw_tuple(addr) is None or self._fw_tuple(addr) < BIG_MIN_FW:
-            return {"ok": False, "error": f"{addr:04X}: radio profiles need 1.1.0-63 or later"}
-        label = f"radio profile {profile}: {hubhost.RADIO_PROFILES[profile][0]}"
-        return self.enqueue("radio", addr, label, profile=profile)
+        if band is not None and band not in hubhost.RADIO_BANDS:
+            return {"ok": False, "error": f"unknown radio band {band}"}
+        band = band or self._tag_band(addr)
+        why = self._radio_refusal(addr, band)
+        if why:
+            return {"ok": False, "error": why}
+        label = f"radio profile {profile}: {hubhost.radio_profile(profile, band)[0]}"
+        return self.enqueue("radio", addr, label, profile=profile, band=band)
 
-    def queue_radio_all(self, profile) -> dict:
+    def queue_radio_all(self, profile, band: str | None = None) -> dict:
         """Queue a profile for every known tag that can take one; list the rest."""
         queued, skipped = [], []
         for addr in sorted(self.tag_seen):
-            result = self.queue_tag_radio(addr, profile)
+            result = self.queue_tag_radio(addr, profile, band)
             (skipped if result.get("ok") is False or result.get("error") else queued).append(
                 f"{addr:04X}")
         return {"ok": bool(queued), "queued": queued, "skipped": skipped}
@@ -3580,7 +3649,7 @@ class App:
 
     def _display_of(self, addr: int) -> str:
         """The display preset id of a tag, from its board (_board_of): Ganymede (0x13) is
-        the 7.4" BWRY, Io the 4.4" BWR, an unknown one the default 2.6" BWR."""
+        the 7.4" BWRY, Callisto the 2.2" BWR, Io the 4.4" BWR, an unknown one the default 2.6" BWR."""
         from . import displays
         return displays.preset_for_board(self._board_of(addr)).id
 
@@ -3804,13 +3873,14 @@ class App:
         key = key or self.hub_key()
         now = time.time()
         profile = self._hub_radio(key)
-        budget = hubhost.duty_budget_s(profile)
+        band = self._hub_band(key)
+        budget = hubhost.duty_budget_s(profile, band)
         with self.lock:
             total = sum(sec for at, sec, hub in self._air if hub == key and now - at <= 3600)
             armed = self._arms_on(key)
         return {"last_hour_s": round(total, 2), "budget_s": budget,
                 "percent": round(100 * total / budget, 1), "armed": armed,
-                "radio": profile, "radio_label": hubhost.RADIO_PROFILES[profile][0],
+                "radio": profile, "radio_label": hubhost.radio_profile(profile, band)[0], "band": band,
                 "radio_want": int(self.prefs.get("hub_radio", 0) or 0)}
 
     def _air_for(self, payloads: list[bytes], attempts: int, key: str) -> None:
@@ -4470,7 +4540,7 @@ class App:
                 finished = self._mc_repair(addr)
                 ok, error = bool(finished.get("ok")), finished.get("error")
             elif kind == "radio":
-                finished = self.set_tag_radio(addr, params.get("profile"))
+                finished = self.set_tag_radio(addr, params.get("profile"), params.get("band"))
                 ok, error = bool(finished.get("ok")), finished.get("error")
             elif kind == "rail":
                 finished = self.set_rail_mode(addr, params.get("off"))

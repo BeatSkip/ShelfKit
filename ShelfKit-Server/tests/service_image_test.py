@@ -1,4 +1,4 @@
-"""Service labels (shelfkit/service_image.py): the four layout classes, every pixel on the
+"""Service labels (shelfkit/service_image.py): the five layout classes, every pixel on the
 panel's own palette, a pixel-exact trip through preview.render(fit=stretch,
 dither=threshold) and ECO, and app.py drawing each tag's label for its own panel.
 
@@ -33,6 +33,7 @@ CASES = [   # (name, preset, board id, layout class)
     ("Io", IO, 0x12, "M"),
     ("Europa", displays.VUSION_26_BWR, 0x11, "S"),
     ("Mimas", MIMAS, 0x21, "XS"),
+    ("Callisto", displays.VUSION_22_BWR, 0x14, "P"),
 ]
 FW = {"version": "1.1.0", "build": 69, "text": "1.1.0-69", "avg_ua": 50, "life_days": 516}
 WHEN = datetime(2026, 12, 15, 9, 30)
@@ -80,7 +81,7 @@ def test_layouts() -> None:
 
     print("other planets, unknown boards and mismatches stay on the palette")
     for board in (None, 0x14, 0x20, 0x26, 0x31, 0x41, 0x51, 0x7F, 0xA1):
-        for preset in (displays.VUSION_26_BWR, displays.VUSION_74_BWRY, IO, MIMAS):
+        for preset in (displays.VUSION_26_BWR, displays.VUSION_22_BWR, displays.VUSION_74_BWRY, IO, MIMAS):
             img = service_image.draw(0x0101, "x", "y", WHEN, display=preset, board_id=board)
             bad = off_palette(img, preset)
             label = "None" if board is None else f"0x{board:02X}"
@@ -98,12 +99,13 @@ def test_layouts() -> None:
     check("Ganymede is Jupiter's third moon",
           (meta.planet, meta.moon, meta.orbit_index) == ("Jupiter", "Ganymede", 2))
     check("board_meta falls back from the display",
-          service_image.board_meta(None, displays.VUSION_74_BWRY).moon == "Ganymede")
+          service_image.board_meta(None, displays.VUSION_74_BWRY).moon == "Ganymede"
+          and service_image.board_meta(None, displays.VUSION_22_BWR).moon == "Callisto")
 
 
 def test_pipeline(tmp: Path) -> None:
     print("preview.render(stretch, threshold) and ECO")
-    for name, preset, board, _cls in CASES[0], CASES[2]:
+    for name, preset, board, _cls in CASES[0], CASES[2], CASES[4]:
         path = service_image.write(tmp / f"svc-{name}.png", 0x1A2B, "Shelf 4", "note", WHEN,
                                    FW, {"volts": 3.0, "percent": 95},
                                    display=preset, board_id=board, poll_s=300, rssi=-60)

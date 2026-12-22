@@ -456,9 +456,14 @@ static void cmd_batch(void)
     batch_step();
 }
 
-/* F<hh>: switch to radio profile hh (shelfradio.h). The radio is set up again from scratch
- * (reset, ranging, receive), ~50 ms; tags on another profile are not heard until the host
- * switches back. Not while a send is in flight. */
+static void log_band(void)
+{
+    log_puts(SHELF_RADIO_BAND(shelf_radio_profile) ? " band=us" : " band=eu");
+}
+
+/* F<hh>: switch to radio code hh (shelfradio.h: 00-06 = EU profile, 10-16 = US profile). The
+ * radio is set up again from scratch (reset, ranging for that band, receive), ~50 ms; tags on
+ * another channel are not heard until the host switches back. Not while a send is in flight. */
 static void cmd_radio(void)
 {
     int8_t hi = (line_len >= 3) ? hexval(line[1]) : -1;
@@ -483,7 +488,8 @@ static void cmd_radio(void)
         return;
     }
     log_puts("OK radio ");
-    log_dec(shelf_radio_profile);
+    log_dec(SHELF_RADIO_NUM(shelf_radio_profile));
+    log_band();
     log_nl();
 }
 
@@ -545,7 +551,8 @@ static void log_banner(void)
 #endif
     log_dec(hub_led);
     log_puts(" win=1 mc=1 radio=");
-    log_dec(shelf_radio_profile);
+    log_dec(SHELF_RADIO_NUM(shelf_radio_profile));
+    log_band();                         /* firmware before 1.2.0 has no band= and is EU only */
 #if SHELF_HOST_RX_ISR
     log_puts(" fastbaud=460800");
 #endif

@@ -6,13 +6,14 @@ on a canvas built from the tag's preset, so supporting another shelf label means
 adding a preset here, not touching any app that only reads `canvas.width` /
 `canvas.height`.
 
-Three panels are known: the Vusion 2.6" BWR on Europa (board 0x11, the default), the
-G1 4.4" BWR on Io (0x12, size only: it cannot be sent images yet) and the Vusion 7.4"
+Four panels are known: the Vusion 2.6" BWR on Europa (board 0x11, the default), the
+Vusion 2.2" BWR on Callisto (0x14), the G1 4.4" BWR on Io (0x12, size only: it cannot be sent images yet) and the Vusion 7.4"
 BWRY on Ganymede (0x13). A preset's `encoding` says
 how the push pipeline (png2epd, preview, hubhost) turns a frame into transport
 planes:
 
-  "bwr"   two 1-bit planes of 5624 bytes (black/white, red), ECO-compressible;
+  "bwr"   two 1-bit planes of width x height / 8 bytes (black/white, red), each
+          ECO-compressible on its own: 5624 bytes on Europa, 2756 on Callisto;
   "bwry"  one 2-bit frame in the panel's native 480x800 scan (00 black, 01 white,
           10 yellow, 11 red, MSB first): sent as one multi-colour ECO file (N=3,
           up to 16 KB) on plane 0 when it fits, or as two plain 48,000-byte halves
@@ -58,6 +59,13 @@ VUSION_26_BWR = register(DisplayPreset(
     colors={"black": (0, 0, 0), "white": (255, 255, 255), "red": (255, 0, 0)},
 ))
 
+VUSION_22_BWR = register(DisplayPreset(
+    id="vusion-2.2-bwr",
+    name='SES-imagotag Vusion 2.2" BWR (E2213JS0)',
+    width=104, height=212,
+    colors={"black": (0, 0, 0), "white": (255, 255, 255), "red": (255, 0, 0)},
+))
+
 VUSION_74_BWRY = register(DisplayPreset(
     id="vusion-7.4-bwry",
     name='SES-imagotag Vusion 7.4" BWRY (E2741QS0B3)',
@@ -84,6 +92,7 @@ BOARD_PRESETS: dict[int, str] = {
     0x11: VUSION_26_BWR.id,      # Europa
     0x12: G1_44_BWR.id,          # Io
     0x13: VUSION_74_BWRY.id,     # Ganymede
+    0x14: VUSION_22_BWR.id,      # Callisto
 }
 
 
@@ -96,6 +105,15 @@ def preset_for_board(board: int | None) -> DisplayPreset:
     """The panel of a tag that reported `board`; the default one for None (firmware
     from before board ids, which is always a Europa) or a board without a panel here."""
     return preset(BOARD_PRESETS.get(board) if board is not None else None)
+
+
+def bwr_size(plane_bytes: int) -> tuple[int, int] | None:
+    """(width, height) of the "bwr" panel whose planes are this long, None for no such panel.
+    A stored frame is only its planes, so two "bwr" panels must not share a plane size."""
+    for p in _PRESETS.values():
+        if p.encoding == "bwr" and p.width * p.height // 8 == plane_bytes:
+            return p.width, p.height
+    return None
 
 
 def presets() -> list[dict]:

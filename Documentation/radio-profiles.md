@@ -2,7 +2,16 @@
 
 Axsem hubs and tags from build **1.1.0-63** support seven switchable radio profiles (`shelfradio.h`, `platform/ax8052/shared/axradio/ax5043_phy.c`). A hub and a tag must use the same profile to hear each other.
 
-The table below is the EU band. Builds with `SHELF_RF_US=1` (Callisto and its hub) use the same seven slots with US channels and the same power and coding per slot: 0 = 915.000 MHz, 1 and 3 = 916.000, 2 and 4 = 917.000 (6 dBm), 5 = 914.000, 6 = 913.000. The EU duty-cycle budgets below don't apply to them.
+## Bands (1.2.0-85+)
+
+The AX5043 covers both 868 and 915 MHz, so the band is a setting next to the profile, in the same firmware. The table below is the **EU** band. The **US** band uses the same seven slots with the same power and coding: 0 = 915.000 MHz, 1 and 3 = 916.000, 2 and 4 = 917.000 (6 dBm), 5 = 914.000, 6 = 913.000. No EU duty-cycle budget applies there.
+
+- **Pick the band your country allows.** Nothing in the hardware or firmware checks it. The US channels are single-frequency FSK at 15 dBm; whether that meets FCC part 15 for your boards has not been measured here.
+- **What is fixed is the antenna matching**: Europa and Galileo boards 868 MHz, Callisto 915 MHz. The other band works with less range. A board can't measure which one it was matched to; its firmware goes by the model.
+- **Default band.** Europa and Galileo start on EU, Callisto on US. `build-all.py --band us` (or `eu`) builds images that start on that band for your region. An image that differs from the board's own default has the band in its name (`shelfkit-europa-us-latest.hex`).
+- **Changing it.** The hub: **Settings > Hub > Radio band** ("Built into the hub" leaves it on its firmware's default). A tag: **Tag inspector > Radio profile**, which lists both bands. A band that was set on a tag is stored and wins over the default of any image flashed later; a factory reset forgets it.
+- **On the wire** both are one byte, the *radio code*: `0x10` for US plus the profile. `F10` puts the hub on US profile 0; `SM_OP_SET_RADIO` and the poll carry the same byte. Older firmware refuses codes from `0x10` up.
+- **Fallback stays in the band.** A tag that loses its hub tries profile 0 of its own band, never the other band. After a band change it is only heard once a hub is on that band; if a tag seems lost, switch the hub to the other band for a while.
 
 ## Profiles
 
@@ -36,11 +45,11 @@ The server tracks hub transmit air time against the active profile's hourly budg
 
 ## Automatic Fallback (Why Tags Cannot Be Stranded)
 
-If a tag stores a non-zero profile and misses **6 consecutive check-ins** (`SM_RADIO_FALLBACK_FAILS`), it switches its radio back to **profile 0** (keeping its stored profile in flash) and sets `SM_PF_FALLBACK` in its next poll. Every further 6 consecutive misses toggle between profile 0 and its stored profile.
+If a tag stores a non-zero profile and misses **6 consecutive check-ins** (`SM_RADIO_FALLBACK_FAILS`), it switches its radio back to **profile 0** of its band (keeping its stored profile in flash) and sets `SM_PF_FALLBACK` in its next poll. Every further 6 consecutive misses toggle between profile 0 and its stored profile.
 
 - If you accidentally move a tag without moving the hub (or move the hub back to 0), the tag reappears on profile 0 on its own — even in **battery saver** mode where NFC tap wake is off.
 - The inspector flags a tag currently running in fallback (`Lost the hub on its own profile: on profile 0 for now`).
-- A **factory reset** (`SM_OP_WIPE`) clears the stored config record, returning the tag to profile 0.
+- A **factory reset** (`SM_OP_WIPE`) clears the stored config record, returning the tag to profile 0 of its default band.
 
 ## Fast Transfers & Multicast Firmware Updates (1.1.0-63+)
 

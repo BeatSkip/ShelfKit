@@ -16,7 +16,7 @@ Release file, Flash with, Talks to, Status, Units, Skill / deep docs. Read the c
 | Name | ID | What | Firmware folder (`ShelfKit-Firmware/`) | build-all | Release file | Hub / served |
 |---|---|---|---|---|---|---|
 | Europa | 0x11 | SES-imagotag Vusion 2.6" BWR, AX8052F143 | `jupiter/europa` + `platform/ax8052/bootloader` | `europa`, `bootloader` | `shelfkit-europa-*.hex`, `-full-` for a blank board | Galileo |
-| Callisto | 0x14 | SES-imagotag Vusion 2.2" BWR (US, 915 MHz), AX8052F143 | `jupiter/callisto` (Europa's sources + `SHELF_RF_US`, `SHELF_PANEL_22`) | `callisto` | `shelfkit-callisto-*.hex` | Galileo (`SHELF_RF_US=1` build) |
+| Callisto | 0x14 | SES-imagotag Vusion 2.2" BWR (US, 915 MHz), AX8052F143 | `jupiter/callisto` (Europa's sources + `SHELF_RADIO_HOME=0x10`, `SHELF_PANEL_E2213JS0`) | `callisto` | `shelfkit-callisto-*.hex` | Galileo (US band) |
 | Io | 0x12 | SES-imagotag G1 4.4" BWR, CC2510 + LPC1114 | `jupiter/io`, pin finder `jupiter/io-probe` | `io`, `io-probe` | `shelfkit-io-*.hex` | Voyager |
 | Ganymede | 0x13 | SES-imagotag V300 7.4" BWRY, EFR32FG22 | `jupiter/ganymede` | `ganymede` | `shelfkit-ganymede-*.hex` | Juno |
 | Saturn | 0x20 | SoluM ZBS243 labels (no moon yet) | `saturn/zbs243` | `saturn` | `shelfkit-saturn-*.hex` | Juno |
@@ -51,8 +51,9 @@ rather than trusting this table.
   (`HUB_RADIO_TAG_BOARD` in `app.py`); panel sizes per ID are in `displays.py`. The server refuses an OTA image whose ID differs from the tag's, and a Europa tag
   from 1.1.0-69 refuses one without its own ID. Never reuse or renumber an ID.
 - **Linked radios change together.** A hub and its tags must keep the same PHY:
-  - Europa/Callisto ↔ Galileo: `platform/ax8052/shared/axradio/ax5043_phy.c`; Callisto and a US
-    hub both need `SHELF_RF_US=1` (and Voyager's CC1101 decoder in
+  - Europa/Callisto ↔ Galileo: `platform/ax8052/shared/axradio/ax5043_phy.c`, and both on the
+    same band and profile, which are settings (`shelfradio.h`, `Documentation/radio-profiles.md`;
+    `build-all.py --band eu|us` sets the default) (and Voyager's CC1101 decoder in
     `probes/voyager/src/sniff.c`, which assumes HDLC, LSB first, sync CC AA CC AA, CRC-16);
   - Io ↔ Voyager: `platform/cc25xx/shared/cc_rf/cc_rf.c` and `probes/voyager/src/cc2500.c`;
   - Ganymede/Saturn ↔ Juno: 802.15.4 ch 25, PAN 0x535A (`platform/cc25xx/shared/cc_rf/inc/cc_rf.h`).

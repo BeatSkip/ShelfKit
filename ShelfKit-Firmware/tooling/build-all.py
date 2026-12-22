@@ -45,9 +45,11 @@ Targets, by fleet name (Documentation/fleet/README.md; the folder under ShelfKit
 brackets, and the folder path works as a target name too, e.g. ``--targets probes/galileo``):
 
 * ``europa`` (jupiter/europa: the AX8052F143 Vusion label), ``galileo`` (probes/galileo: its
-  hub) and ``bootloader`` (platform/ax8052/bootloader): SDCC. ``all`` (the default) is these three.
-* ``callisto`` (jupiter/callisto: the US Vusion 2.2", Europa's sources with ``SHELF_RF_US=1`` and
-  ``SHELF_PANEL_22=1``): SDCC. Its hub is ``galileo --define SHELF_RF_US=1``.
+  hub) and ``bootloader`` (platform/ax8052/bootloader): SDCC.
+* ``callisto`` (jupiter/callisto: the US Vusion 2.2"): SDCC, from Europa's sources with the other
+  panel, board id and home band. It gets its own release files. There is one ``galileo`` image
+  for both bands: the server tells the hub which one to use.
+* ``all`` (the default) is the AX8052 family, the four above.
 * ``io`` (jupiter/io: the TI CC2510 G1 label), ``io-probe`` (jupiter/io-probe: its pin finder),
   ``mariner`` (probes/mariner: the 2.4 GHz hub on a CC2510 adapter) and ``juno`` (probes/juno:
   the 802.15.4 hub on a CC2531 USB stick, for EFR32 tags): SDCC, from their own board file.
@@ -68,7 +70,13 @@ The names before the fleet layout (``axsem``, ``axsem-hub``, ``texas``, ``silabs
 ``g1probe``, ``texas-hub``, ``texas-hub-cc2531``, ``rp2350-hub``, ``power-meter``) still work.
 
 Release files are ``shelfkit-<target>`` (``-latest.hex`` or ``-<version>.hex``), the bootloader
-``shelfkit-ax8052-bootloader``, plus ``shelfkit-europa-full`` for the bootloader + label bundle.
+``shelfkit-ax8052-bootloader``, plus ``shelfkit-europa-full`` and
+``shelfkit-callisto-full`` for the bootloader + label bundles (a first flash).
+
+``--band us`` (or ``eu``) sets the radio band the AX5043 boards (europa, callisto, galileo) start
+on, for the region you are in. It stays a setting: the server can still change it. Without it
+each board starts on the band its antenna is made for (callisto us, the others eu), and a build
+that differs from that has the band in its name: ``shelfkit-galileo-us-latest.hex``.
 
 Only the release files of the targets being built are replaced; building ``io`` leaves
 the Europa files in ``Release/`` alone.
@@ -101,7 +109,8 @@ SDCC_DIRS = [Path(r"C:\Program Files\SDCC\bin"), Path(r"C:\Program Files (x86)\S
 SOURCE_SUFFIXES = {".c", ".asm", ".s", ".S"}
 # the name you pass to --targets -> folder under ShelfKit-Firmware/. The fleet names
 # (Documentation/fleet/README.md): moons are tag firmwares, probes hubs, telescopes tools.
-TARGETS = {"europa": "jupiter/europa", "callisto": "jupiter/callisto", "io": "jupiter/io", "io-probe": "jupiter/io-probe",
+TARGETS = {"europa": "jupiter/europa", "callisto": "jupiter/callisto",
+           "io": "jupiter/io", "io-probe": "jupiter/io-probe",
            "ganymede": "jupiter/ganymede", "saturn": "saturn/zbs243",
            "galileo": "probes/galileo", "juno": "probes/juno", "voyager": "probes/voyager",
            "mariner": "probes/mariner", "hubble": "telescopes/hubble",
@@ -119,10 +128,14 @@ OLD_NAMES = {"axsem": "europa", "texas": "io", "g1probe": "io-probe", "silabs": 
              "vusion": "europa", "hub": "galileo"}
 ALIASES = {**OLD_NAMES,
            **{folder: name for name, folder in TARGETS.items()}}
-GROUPS = {"all": ["europa", "galileo", "bootloader"], "every": list(TARGETS)}
-AXSEM_TAG = TARGETS["europa"]
-AXSEM_HUB = TARGETS["galileo"]
+GROUPS = {"all": ["europa", "callisto", "galileo", "bootloader"], "every": list(TARGETS)}
+AXSEM_TAGS = (TARGETS["europa"], TARGETS["callisto"])     # each gets a -full- bundle and the OTA size check
+AXSEM_HUBS = (TARGETS["galileo"],)
 AXSEM_BOOT = TARGETS["bootloader"]
+# --band: the AX5043 boards run on 868 and 915 MHz (shelfradio.h). The other radios have one band.
+BAND_TARGETS = AXSEM_TAGS + AXSEM_HUBS
+BANDS = {"eu": "0x00", "us": "0x10"}        # SHELF_RADIO_HOME
+BAND_BUILT: dict[str, str] = {}             # folder -> "us"/"eu", when --band changes its default
 EFR32_TAG = TARGETS["ganymede"]
 EFR32_BOOT = TARGETS["ganymede-boot"]
 EFR32_APP_BASE = 0x4000
@@ -304,7 +317,8 @@ def write_build_log(version: dict, results: list[dict], part: str | None) -> Non
             "the SHA-256 of the .hex file.\n\n"
             "| date | version | build | commit | images |\n|---|---|---|---|---|\n",
             encoding="utf-8")
-    images = "; ".join(f"{row['target']} {row['sha256']} ({row['bytes']} B)" for row in results)
+    images = "; ".join(f"{row['target']}{' ' + BAND_BUILT[row['target']] if row['target'] in BAND_BUILT else ''} "
+                       f"{row['sha256']} ({row['bytes']} B)" for row in results)
     note = f" (version bump: {part})" if part else ""
     with BUILD_LOG.open("a", encoding="utf-8") as log:
         log.write(f"| {datetime.now():%Y-%m-%d %H:%M} | {version['major']}.{version['minor']}."
@@ -398,10 +412,17 @@ def build_stem(name: str, version: str | None) -> str:
     return f"{name}-{version}" if version else f"{name}-latest"
 
 
+def home_band(folder: str) -> str:
+    """The band a board starts on in a plain build: its project's SHELF_RADIO_HOME, else eu."""
+    defines = load_project(FIRMWARE / folder).get("defines") or []
+    return next((band for band, value in BANDS.items() if f"SHELF_RADIO_HOME={value}" in defines), "eu")
+
+
 def slug(name: str) -> str:
     """probes/galileo -> shelfkit-galileo: the release name of a target folder (RELEASE), not
     build.output_name (the label and the hub both call their build 'firmware')."""
-    return RELEASE.get(name) or re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
+    stem = RELEASE.get(name) or re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
+    return f"{stem}-{BAND_BUILT[name]}" if name in BAND_BUILT else stem
 
 
 def display(path: Path) -> str:
@@ -591,7 +612,11 @@ def build_target(folder: str, out_dir: Path, version: str | None, clean: bool,
     build = project.get("build") or {}
     name = build.get("output_name") or "firmware"
     flags = board_flags(board) + [str(flag) for flag in build.get("flags") or []]
-    defines = [f"-D{d}" for d in project.get("defines") or []] + list(stamp or []) + [f"-D{d}" for d in extra or []]
+    own = [d for d in project.get("defines") or []
+           if not (folder in BAND_BUILT and d.startswith("SHELF_RADIO_HOME="))]
+    if folder in BAND_BUILT:
+        own.append(f"SHELF_RADIO_HOME={BANDS[BAND_BUILT[folder]]}")
+    defines = [f"-D{d}" for d in own] + list(stamp or []) + [f"-D{d}" for d in extra or []]
     include_flags = [f"-I{inc}" for inc in includes]
 
     sdcc = find_tool("sdcc")
@@ -743,7 +768,7 @@ def bundle_efr32(tag_hex: Path, boot_hex: Path, out_dir: Path, version: str | No
     return target
 
 
-def bundle(tag_hex: Path, boot_hex: Path, out_dir: Path, version: str | None) -> Path:
+def bundle(folder: str, tag_hex: Path, boot_hex: Path, out_dir: Path, version: str | None) -> Path:
     """Merge the bootloader and the application into the HEX one flash run needs.
 
     Two things make this more than a concatenation:
@@ -787,7 +812,7 @@ def bundle(tag_hex: Path, boot_hex: Path, out_dir: Path, version: str | None) ->
     merged[APP_VECTOR] = entry & 0xFF        # run_application() reads low byte first
     merged[APP_VECTOR + 1] = entry >> 8
 
-    name = build_stem(f"{slug(AXSEM_TAG)}-full", version)
+    name = build_stem(f"{slug(folder)}-full", version)
     target = out_dir / f"{name}.hex"
     target.write_text(write_hex(merged), encoding="utf-8")
     print(f"\n=== one HEX for both ===")
@@ -816,6 +841,11 @@ def main(argv: list[str] | None = None) -> int:
                         help="a throwaway build (a compile check, a test image): stamped with the "
                              "next number but version.json and build-log.md are left alone, so the "
                              "next real build reuses that number. Not with --bump/--set")
+    parser.add_argument("--band", choices=list(BANDS),
+                        help="the radio band europa, callisto and galileo start on: eu (868 MHz) or us "
+                             "(915 MHz). Default: each board's own (callisto us, the others eu). It stays "
+                             "a setting; a build that differs from the board's own is named "
+                             "shelfkit-<target>-<band>")
     parser.add_argument("--define", action="append", default=[], metavar="NAME[=VALUE]",
                         help="extra -D for every target, e.g. SHELF_LOG_UART=1 (repeatable); "
                              "use it with --out so the normal Release/ is left alone")
@@ -845,6 +875,15 @@ def main(argv: list[str] | None = None) -> int:
                      f"{list(TARGETS.values())}), all or every")
     chosen = list(dict.fromkeys(TARGETS[w] for w in wanted))
 
+    BAND_BUILT.clear()
+    if args.band:
+        for folder in chosen:
+            if folder in BAND_TARGETS and home_band(folder) != args.band:
+                BAND_BUILT[folder] = args.band
+        others = [f for f in chosen if f not in BAND_TARGETS and f != AXSEM_BOOT]
+        if others:
+            print(f"--band does not apply to {', '.join(others)}: no 868/915 MHz choice there")
+
     # every toolchain first, so a missing one stops the run before anything is deleted
     if any(not is_arm(folder) and not is_pico(folder) for folder in chosen):
         print(f"SDCC {find_tool('sdcc')}")
@@ -873,8 +912,9 @@ def main(argv: list[str] | None = None) -> int:
     # The names are stable, so a leftover build would sit next to the fresh one and invite
     # flashing the wrong file: the chosen targets' old files go (only theirs).
     stale = [path for folder in chosen for path in stale_files(out_dir, folder)]
-    if AXSEM_TAG in chosen and AXSEM_BOOT in chosen:
-        stale += stale_files(out_dir, f"{slug(AXSEM_TAG)}-full")
+    bundled = [tag for tag in AXSEM_TAGS if tag in chosen and AXSEM_BOOT in chosen]
+    for tag in bundled:
+        stale += stale_files(out_dir, f"{slug(tag)}-full")
     if EFR32_TAG in chosen and EFR32_BOOT in chosen:
         stale += stale_files(out_dir, f"{slug(EFR32_TAG)}-full")
     for path in stale:
@@ -895,13 +935,14 @@ def main(argv: list[str] | None = None) -> int:
     else:
         write_build_log(stamped, results, args.bump)
 
-    if not args.no_bundle and AXSEM_TAG in chosen and AXSEM_BOOT in chosen:
+    full_hexes = []
+    for tag in bundled if not args.no_bundle else []:
         by_target = {row["target"]: row["hex"] for row in results}
         try:
-            full_hex = bundle(by_target[AXSEM_TAG], by_target[AXSEM_BOOT],
-                              out_dir, args.version)
+            full_hexes.append(bundle(tag, by_target[tag], by_target[AXSEM_BOOT],
+                                     out_dir, args.version))
         except SystemExit as exc:
-            print(f"\n!!! could not bundle: {exc}")
+            print(f"\n!!! could not bundle {tag}: {exc}")
     if not args.no_bundle and EFR32_TAG in chosen and EFR32_BOOT in chosen:
         by_target = {row["target"]: row["hex"] for row in results}
         try:
@@ -916,16 +957,16 @@ def main(argv: list[str] | None = None) -> int:
     # is a wire-only test image on purpose.
     over_ota = False
     for row in results:
-        if row["target"] != AXSEM_TAG or not row.get("code"):
+        if row["target"] not in AXSEM_TAGS or not row.get("code"):
             continue
         if row["code"] > OTA_IMAGE_WINDOW:
             over_ota = True
-            print(f"\n!!! the tag image is {row['code']} B, over the {OTA_IMAGE_WINDOW} B OTA window"
+            print(f"\n!!! the {row['target']} image is {row['code']} B, over the {OTA_IMAGE_WINDOW} B OTA window"
                   f" by {row['code'] - OTA_IMAGE_WINDOW} B:")
             print("    it flashes over the wire, but ota-send.py and the server will refuse it.")
             print("    Free space in the application, or move bytes out of it.")
         else:
-            print(f"\nOTA size: the tag image is {row['code']} of {OTA_IMAGE_WINDOW} B, "
+            print(f"\nOTA size: the {row['target']} image is {row['code']} of {OTA_IMAGE_WINDOW} B, "
                   f"{OTA_IMAGE_WINDOW - row['code']} B free")
 
     if args.no_record:
@@ -934,15 +975,13 @@ def main(argv: list[str] | None = None) -> int:
         print(f"\n=== ready to flash: firmware {version_text(stamped)}, logged in {display(BUILD_LOG)} ===")
     for row in results:
         print(f"  {row['hex'].name:<44} {row['bytes']:>8} bytes  {row['usage']}")
-    full = locals().get("full_hex")
-    hub = next((row["hex"] for row in results if row["target"] == AXSEM_HUB), None)
-    if full is not None:
+    for full in full_hexes:
         print(f"\nTag:  python {HERE / 'axsem-flasher.py'} {full} -p COM4")
         print("      (the full image: bootloader + application + the reset vector that")
-        print("       points at the bootloader. Flashing shelfkit-europa-latest.hex alone overwrites")
+        print("       points at the bootloader. Flashing the application alone overwrites")
         print("       0x0000 with an ljmp to the application and BYPASSES the bootloader,")
         print("       so OTA updates can never be applied.)")
-    if hub is not None:
+    for hub in (row["hex"] for row in results if row["target"] in AXSEM_HUBS):
         print(f"Hub:  python {HERE / 'axsem-flasher.py'} {hub} -p COM4")
     if over_ota and not args.allow_oversize:
         print("\nFAILED: the tag image does not fit the OTA window (see above). "

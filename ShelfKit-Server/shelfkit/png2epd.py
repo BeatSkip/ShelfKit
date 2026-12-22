@@ -131,15 +131,15 @@ def fit_rotation(path, preferred=90, panel=(PANEL_W, PANEL_H)):
     return None, (width, height), (width, height)
 
 
-def load_planes(path, rotate=90, dither=False):
-    """Open a PNG, rotate it for the panel and return (bw, red) planes."""
+def load_planes(path, rotate=90, dither=False, panel=(PANEL_W, PANEL_H)):
+    """Open a PNG, rotate it for the panel (Europa's size by default) and return (bw, red) planes."""
     img = Image.open(path).convert("RGBA")
     if rotate:
         # PIL rotates counterclockwise; ROTATE_270 = 90 deg clockwise,
         # which puts the source LEFT edge at the top of the result.
         img = img.rotate((360 - rotate) % 360, expand=True)
-    if img.size != (PANEL_W, PANEL_H):
-        sys.exit(f"{path}: rotated size {img.size[0]}x{img.size[1]} != {PANEL_W}x{PANEL_H} "
+    if img.size != tuple(panel):
+        sys.exit(f"{path}: rotated size {img.size[0]}x{img.size[1]} != {panel[0]}x{panel[1]} "
                  f"(EPD_W x EPD_H in epd.h); resize the source accordingly")
     return to_planes(img, dither)
 
