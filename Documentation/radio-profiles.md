@@ -1,6 +1,8 @@
 # Radio Profiles & Channel Migration (1.1.0-63+)
 
-Axsem hubs and tags from build **1.1.0-63** support seven switchable radio profiles (`shelfradio.h`, `platform/ax8052/shared/axradio/config.c`). A hub and a tag must use the same profile to hear each other.
+Axsem hubs and tags from build **1.1.0-63** support seven switchable radio profiles (`shelfradio.h`, `platform/ax8052/shared/axradio/ax5043_phy.c`). A hub and a tag must use the same profile to hear each other.
+
+The table below is the EU band. Builds with `SHELF_RF_US=1` (Callisto and its hub) use the same seven slots with US channels and the same power and coding per slot: 0 = 915.000 MHz, 1 and 3 = 916.000, 2 and 4 = 917.000 (6 dBm), 5 = 914.000, 6 = 913.000. The EU duty-cycle budgets below don't apply to them.
 
 ## Profiles
 

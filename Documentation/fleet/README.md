@@ -28,7 +28,7 @@ Planets with no tags yet are reserved, so new brands land in a predictable place
 | [**Europa**](europa.md) (Jupiter) | SES-imagotag Vusion 2.6" BWR (UU340) | AX8052F143 (8051 + AX5043) | 868 MHz FSK, ShelfLink | `jupiter/europa` (`europa`) + `platform/ax8052/bootloader` | `shelfkit-europa-full-*.hex` (first flash), `shelfkit-europa-*.hex` (OTA) | AXSDB debugger (blank board; original FTDI or the RP2350 `axsdb` tool), serial bootloader, OTA | Galileo | **In service:** Europa-3DEA, -E1D6, -5F6C, -55FD |
 | [**Io**](io.md) (Jupiter) | SES-imagotag G1 4.4" BWR (RFRTx006H) | CC2510F32 + LPC1114 display co-processor | 2.4 GHz 250 kBaud MSK, ch 125 | `jupiter/io` (`io`); pin finder `jupiter/io-probe` (`io-probe`) | `shelfkit-io-*.hex`, `shelfkit-io-probe-*.hex` | CC Debugger + SmartRF Flash Programmer | Voyager (CC2500) | One unit erased, running g1probe; pins unverified; label not yet run |
 | [**Ganymede**](ganymede.md) (Jupiter) | SES-imagotag V300 7.4" BWRY (GU140, RFRTx026D) | EFR32FG22C121 (Cortex-M33) | IEEE 802.15.4, ch 25, PAN 0x535A | `jupiter/ganymede` (`ganymede`) + `platform/efr32xg22/bootloader` (`ganymede-boot`) | `shelfkit-ganymede-full-*.hex` (first flash), `shelfkit-ganymede-*.hex` (OTA) | SWD (Pico debugprobe + pyOCD; unlock = mass erase first), OTA | Juno | 2 units working: radio, compressed images, EM2 sleep and OTA verified |
-| *Callisto* (Jupiter) | free: the next SES-imagotag model | | | | | | | |
+| [**Callisto**](callisto.md) (Jupiter) | SES-imagotag Vusion 2.2" BWR, US (UU340 R2.0, FCC 2APO5-ESL) | AX8052F143 (8051 + AX5043) | 915 MHz FSK, ShelfLink (Europa's modem, US channels) | `jupiter/callisto` (`callisto`): Europa's sources with `SHELF_RF_US=1`, `SHELF_PANEL_22=1` | `shelfkit-callisto-*.hex` (OTA / serial bootloader) | as Europa | Galileo built with `SHELF_RF_US=1` | Bring-up on 1.1.1: one unit on 1.1.1-84; ~20 on 1.1.0 builds of the port |
 | [**Saturn**](saturn.md) (moons not assigned yet) | SoluM ZBS243 labels | ZBS243 (8051 + 802.15.4) | IEEE 802.15.4 | `saturn/zbs243` (`saturn`) | `shelfkit-saturn-*.hex` | to be decided | Juno | Skeleton; no model chosen |
 
 ## Hubs and tools
@@ -47,12 +47,12 @@ Planets with no tags yet are reserved, so new brands land in a predictable place
 A hub hears only tags with the same air interface. The server drives every hub with the
 same line protocol (`P V Q L G S B`, see [wireless-link.md](../wireless-link.md)).
 
-| | Europa | Io | Ganymede | Saturn |
-|---|---|---|---|---|
-| **Galileo** (AX5043) | yes | | | |
-| **Voyager** CC2500 port | | yes | | |
-| **Voyager** CC1101 port | listens only (profiles 3/4) | | | |
-| **Juno** (CC2531) | | | yes | yes, once `saturn/zbs243` has a radio driver |
+| | Europa | Callisto | Io | Ganymede | Saturn |
+|---|---|---|---|---|---|
+| **Galileo** (AX5043) | yes (868 MHz build) | yes (`SHELF_RF_US=1` build) | | | |
+| **Voyager** CC2500 port | | | yes | | |
+| **Voyager** CC1101 port | listens only (profiles 3/4) | | | | |
+| **Juno** (CC2531) | | | | yes | yes, once `saturn/zbs243` has a radio driver |
 
 ## Board IDs
 
@@ -65,7 +65,7 @@ The high nibble is the planet or class, the low nibble the moon. 0x00 means unkn
 | `0x11` | Europa | | `0xA1` | Galileo |
 | `0x12` | Io | | `0xA2` | Juno |
 | `0x13` | Ganymede | | `0xA3` | Voyager |
-| `0x14` | Callisto (reserved) | | `0xA4` | Pioneer (reserved, ESP32-S3) |
+| `0x14` | Callisto | | `0xA4` | Pioneer (reserved, ESP32-S3) |
 | `0x20` | Saturn, model not chosen | | `0xA5` | Mariner |
 | `0x21`–`0x26` | Saturn moons (reserved, by size) | | `0xE1` | Hubble |
 | | | | `0xE2` | AXSDB |
@@ -94,6 +94,8 @@ The ID is used in three places:
 ## Telling boards apart
 
 - **Europa**: 2.6" BWR, an onsemi AX8052F143 by the panel FPC, an NFC antenna, one CR2450.
+- **Callisto**: the same board with a 2.2" BWR panel (Pervasive, marked SE2213JS0E1), two
+  CR2450s, and a US FCC ID (2APO5-ESL) on the label.
 - **Io**: 4.4" BWR, two chips: a TI CC2510 and an NXP LPC1114. PCB marked RFRTx006H.
 - **Ganymede**: 7.4" BWRY (yellow), L-shaped PCB RFRTx026D, 4× CR2450, `FG22 C121` on the MCU.
   Not the E300 / `EDB2-*` tags (Qualcomm QCC710, BLE): those have no moon yet.

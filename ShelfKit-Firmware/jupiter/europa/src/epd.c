@@ -81,6 +81,19 @@ static uint8_t epd_cmd_wait(uint8_t cmd, uint16_t start_ms, uint16_t done_ms)
     return EPD_BUSY_DONE;
 }
 
+#if defined(SHELF_PANEL_22) && SHELF_PANEL_22
+/* Pervasive panel: BUSY is low while busy, high when ready (fixed polarity, as in
+ * Pervasive's own driver). Wait up to ms for ready; 1 = ready, 0 = still busy. */
+static uint8_t epd_wait_ready(uint16_t ms)
+{
+    while (!EPD_BUSY && ms) {
+        delay(1000);
+        ms--;
+    }
+    return EPD_BUSY ? 1 : 0;
+}
+#endif
+
 /* ── public API ───────────────────────────────────────────────────────── */
 
 void epd_open(void)
@@ -102,6 +115,24 @@ void epd_open(void)
     EPD_RST = 1;
     epd_delay_ms(100);
 
+#if defined(SHELF_PANEL_22) && SHELF_PANEL_22
+    /* Pervasive small Spectra panel: soft reset, temperature, panel setting. The resolution
+     * is fixed by the panel; power on comes after the data, in epd_refresh_begin(). The
+     * first power-up after boot can leave BUSY low for a while, and commands sent then draw
+     * nothing, so wait for ready first, as Pervasive does. */
+    (void)epd_wait_ready(2000);
+    epd_cmd(0x00);                      /* soft reset */
+    epd_data(0x0E);
+    epd_delay_ms(5);
+    (void)epd_wait_ready(2000);
+    epd_cmd(0xE5);                      /* input temperature: 25 C */
+    epd_data(0x19);
+    epd_cmd(0xE0);                      /* active temperature */
+    epd_data(0x02);
+    epd_cmd(0x00);                      /* PSR */
+    epd_data(0xCF);
+    epd_data(0x8D);
+#else
     /* Booster soft start */
     epd_cmd(0x06);
     epd_data(0x17);
@@ -124,6 +155,7 @@ void epd_open(void)
     /* VCOM and data interval */
     epd_cmd(0x50);
     epd_data(0x77);
+#endif
 }
 
 void epd_stream_begin(uint8_t cmd)
@@ -135,7 +167,7 @@ void epd_stream_write(const uint8_t __xdata *data, uint8_t len)
 {
     spi_select(SPI_DEV_EPD);
     while (len--)
-        spi_transfer(*data++);
+        spi_transfer(EPD_OUT(*data++));
     spi_deselect(SPI_DEV_EPD);
 }
 
@@ -157,7 +189,14 @@ static uint8_t __xdata refresh_idle;
 
 void epd_refresh_begin(void)
 {
+#if defined(SHELF_PANEL_22) && SHELF_PANEL_22
+    /* The Pervasive panel powers its booster after the frame data, just before the refresh. */
+    epd_cmd(0x04);
+    (void)epd_wait_ready(2500);
+    refresh_idle = 1;                   /* high = ready */
+#else
     refresh_idle = EPD_BUSY;
+#endif
     epd_cmd(0x12);
 }
 

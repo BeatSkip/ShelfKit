@@ -12,6 +12,10 @@
  * Base modem (profile 0):
  *   TX: 868.300 MHz, 2-FSK dev 25 kHz, 100 kbit/s, 15 dBm, HDLC + CRC-16, FEC
  *   RX: 868.300 MHz, 150 kHz BW, 100 kbit/s, hardware 3-byte address match
+ *
+ * SHELF_RF_US=1 (Callisto and its hub) swaps only the channel table for the US
+ * 902-928 MHz band (profile 0 = 915.000 MHz); the modem settings are the same and
+ * the VCO is ranged at start-up, so nothing else changes.
  */
 
 #include <ax8052f143.h>
@@ -69,8 +73,22 @@ struct shelf_radio_def {
     uint8_t preamble;
 };
 
+/* FREQA = f / 26 MHz * 2^24, LSB set as the AX5043 datasheet recommends. */
+#if defined(SHELF_RF_US) && SHELF_RF_US
+#define PHY_FREQ_P0         0x23313b15UL    /* 915.000 MHz */
 static const struct shelf_radio_def __code shelf_radio_defs[SHELF_RADIO_PROFILES] = {
-    { 0x21656a57UL, 0x0FFF, 1, SHELF_PREAMBLE_BITS }, /* 0  868.300 MHz 15 dBm FEC  (legacy) */
+    { PHY_FREQ_P0,  0x0FFF, 1, SHELF_PREAMBLE_BITS }, /* 0  915.000 MHz 15 dBm FEC  (US)     */
+    { 0x233b13b1UL, 0x0FFF, 1, 112 },                 /* 1  916.000 MHz 15 dBm FEC           */
+    { 0x2344ec4fUL, 0x05AD, 1, 112 },                 /* 2  917.000 MHz  6 dBm FEC           */
+    { 0x233b13b1UL, 0x0FFF, 0,  64 },                 /* 3  916.000 MHz 15 dBm fast          */
+    { 0x2344ec4fUL, 0x05AD, 0,  64 },                 /* 4  917.000 MHz  6 dBm fast          */
+    { 0x23276277UL, 0x0FFF, 1, 112 },                 /* 5  914.000 MHz 15 dBm FEC, 2nd hub  */
+    { 0x231d89d9UL, 0x0FFF, 1, 112 },                 /* 6  913.000 MHz 15 dBm FEC, 3rd hub  */
+};
+#else
+#define PHY_FREQ_P0         0x21656a57UL    /* 868.300 MHz */
+static const struct shelf_radio_def __code shelf_radio_defs[SHELF_RADIO_PROFILES] = {
+    { PHY_FREQ_P0, 0x0FFF, 1, SHELF_PREAMBLE_BITS }, /* 0  868.300 MHz 15 dBm FEC  (legacy) */
     { 0x21717a18UL, 0x0FFF, 1, 112 },                 /* 1  869.525 MHz 15 dBm FEC  (10 %)   */
     { 0x2174ad4bUL, 0x05AD, 1, 112 },                 /* 2  869.850 MHz  6 dBm FEC  (5 mW)   */
     { 0x21717a18UL, 0x0FFF, 0,  64 },                 /* 3  869.525 MHz 15 dBm fast          */
@@ -78,13 +96,14 @@ static const struct shelf_radio_def __code shelf_radio_defs[SHELF_RADIO_PROFILES
     { 0x21637237UL, 0x0FFF, 1, 112 },                 /* 5  868.100 MHz 15 dBm FEC  (1 %)    */
     { 0x21676276UL, 0x0FFF, 1, 112 },                 /* 6  868.500 MHz 15 dBm FEC  (1 %)    */
 };
+#endif
 
 uint8_t  __xdata shelf_radio_profile;
 uint8_t  __xdata shelf_radio_fec     = 0x13;
 uint8_t  __xdata shelf_radio_addrcfg = 0x01;
 uint16_t __xdata shelf_radio_txpwr   = 0x0FFF;
 
-static uint32_t __xdata phy_freq     = 0x21656a57UL;
+static uint32_t __xdata phy_freq     = PHY_FREQ_P0;
 static uint8_t  __xdata phy_prebits  = SHELF_PREAMBLE_BITS;
 static uint8_t  __xdata phy_pllrng;
 static uint8_t  __xdata phy_vcoi;

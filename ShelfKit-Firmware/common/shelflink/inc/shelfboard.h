@@ -32,7 +32,7 @@
 #define SHELF_BOARD_EUROPA      0x11    /* Vusion 2.6" BWR, AX8052F143 (jupiter/europa) */
 #define SHELF_BOARD_IO          0x12    /* G1 4.4" BWR, CC2510 + LPC1114 (jupiter/io, jupiter/io-probe) */
 #define SHELF_BOARD_GANYMEDE    0x13    /* V300 7.4" BWRY, EFR32FG22 (jupiter/ganymede) */
-#define SHELF_BOARD_CALLISTO    0x14    /* reserved: the next SES-imagotag model */
+#define SHELF_BOARD_CALLISTO    0x14    /* Vusion 2.2" BWR (US), AX8052F143, 915 MHz (jupiter/callisto) */
 
 /* Saturn = SoluM. 0x20 = a ZBS243 label whose model has no moon yet (saturn/zbs243);
  * moons by size: Mimas 0x21, Enceladus 0x22, Tethys 0x23, Dione 0x24, Rhea 0x25, Titan 0x26 */

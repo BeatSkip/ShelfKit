@@ -10,9 +10,9 @@
 #include "eco_rx.h"
 #include "epd.h"
 
-#define ECO_W           152u
-#define ECO_H           296u
-#define ECO_BITS        44992u          /* ECO_W * ECO_H */
+#define ECO_W           ((uint16_t)EPD_W)   /* 152 x 296, or 104 x 212 on Callisto */
+#define ECO_H           ((uint16_t)EPD_H)
+#define ECO_BITS        ((uint16_t)((uint32_t)EPD_W * EPD_H))
 #define ECO_RING        ECO_RING_LEN    /* = RING in eco.py */
 #define ECO_BAND_BYTES  ECO_BAND_BYTES_LEN
 #define ECO_BAND_BITS   (ECO_BAND_BYTES * 8u)

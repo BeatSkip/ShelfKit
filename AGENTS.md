@@ -27,10 +27,11 @@ Use the `shelfkit_*` tools to look at or control tags and hubs. Start with `shel
 | Name | What | Chip | Firmware (`ShelfKit-Firmware/`) | Talks to |
 |---|---|---|---|---|
 | **Europa** | tag, Vusion 2.6" black/white/red, 152×296 | AX8052F143 | `jupiter/europa` | Galileo |
+| **Callisto** | tag, Vusion 2.2" (US, 915 MHz) black/white/red, 104×212 | AX8052F143 | `jupiter/callisto` (Europa's sources) | Galileo (US build) |
 | **Ganymede** | tag, V300 7.4" + yellow, 800×480 | EFR32FG22 | `jupiter/ganymede` | Juno |
 | **Io** | tag, G1 4.4" (no working driver yet) | CC2510 | `jupiter/io` | Voyager |
 | **Saturn** | SoluM tags (skeleton) | ZBS243 | `saturn/zbs243` | Juno |
-| **Galileo** | hub, 868 MHz | AX8052F143 | `probes/galileo` | Europa |
+| **Galileo** | hub, 868 MHz (915 MHz built with `SHELF_RF_US=1`) | AX8052F143 | `probes/galileo` | Europa (Callisto) |
 | **Juno** | hub, USB stick, 2.4 GHz 802.15.4 | CC2531 | `probes/juno` | Ganymede |
 | **Voyager**, **Mariner** | hubs for Io, never run | RP2350, CC2510 | `probes/…` | Io |
 | **Hubble** | USB power meter | CH552T | `telescopes/hubble` | measures any board |

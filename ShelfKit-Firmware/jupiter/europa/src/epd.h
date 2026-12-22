@@ -34,8 +34,21 @@
 #include <libmftypes.h>
 
 /* ── Panel selection ──────────────────────────────────────────────────── */
+/* SHELF_PANEL_22=1 (Callisto): the US Vusion 2.2" BWR, whose panel is marked SE2213JS0E1 -
+ * a Pervasive Displays E2213JS0 "Spectra" 2.13" BWR, 104 x 212 (13 bytes per row, MSB first).
+ * Its controller wants 1 = ink in both planes, the reverse of the Z39, so the driver inverts
+ * every byte on the way out (EPD_OUT) and the rest of the firmware and the server keep the
+ * Z39's 0 = ink convention. Init sequence from Pervasive's PDLS_EXT3_Basic_Global library
+ * (COG_SmallCJ_*). BUSY is low while busy, as on the Z39. */
+#if defined(SHELF_PANEL_22) && SHELF_PANEL_22
+#define EPD_W   104     /* portrait: 104 wide ...            */
+#define EPD_H   212     /* ... x 212 tall                    */
+#define EPD_OUT(b) ((uint8_t)~(b))   /* 1 = ink on this panel */
+#else
 #define EPD_W   152     /* portrait: 152 wide ...            */
 #define EPD_H   296     /* ... x 296 tall (rotated 296x152)  */
+#define EPD_OUT(b) (b)
+#endif
 
 /* Bytes per monochrome plane: round up (W*H/8). 32-bit math: W*H does
  * not fit SDCC's 16-bit int. */
