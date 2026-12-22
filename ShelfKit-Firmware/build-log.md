@@ -89,3 +89,4 @@ Appended by `Tooling/build-all.py`. `dirty` = the build had uncommitted changes,
 | 2026-12-21 14:02 | 1.1.1 | 83 | abb95be dirty | jupiter/europa 53d8025d17dd1b25 (77019 B); probes/galileo 3201d39b6a7b9948 (65809 B); platform/ax8052/bootloader 24c6ad63d0074332 (23842 B) |
 | 2026-12-21 17:47 | 1.1.1 | 84 | 61bb60e dirty | jupiter/callisto 01ebc8204df658a9 (75306 B) |
 | 2026-12-23 00:27 | 1.2.0 | 85 | 726c15c dirty | jupiter/europa 276c3f1384595a93 (77700 B); jupiter/callisto c26b7749ad652e24 (77788 B); probes/galileo 5bf7812eadb10563 (66149 B); platform/ax8052/bootloader 24c6ad63d0074332 (23842 B) |
+| 2026-12-23 00:36 | 1.2.0 | 86 | ea30a5c dirty | probes/galileo 1ada8535bd445ec1 (67708 B) |

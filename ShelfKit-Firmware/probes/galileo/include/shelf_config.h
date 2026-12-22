@@ -22,6 +22,12 @@
 #define HUB_DISPLAY         1
 #endif
 
+/* Which panel the hub starts on: 0 = the 2.6" of a Europa board, 1 = the 2.2" of a Callisto
+ * board (epd.h EPD_PANEL_*). The host changes it with "E0" / "E1" (the server: Hubs > Panel). */
+#ifndef HUB_PANEL
+#define HUB_PANEL           0
+#endif
+
 /* 1 = reset the panel over SPI: epd_open() clears and sets RST_N, bit 0 of the IL0373's
  * panel setting (PSR, 0x00), which resets every register like the RST pin does. It comes on
  * top of the rail cycle. Because only the RST pin wakes the IL0373 from deep sleep (DSLP

@@ -13,7 +13,7 @@
 | **Firmware** | `ShelfKit-Firmware/jupiter/callisto` (build-all `callisto`): Europa's sources with `SHELF_RADIO_HOME=0x10` (US) and `SHELF_PANEL=SHELF_PANEL_E2213JS0`; `platform/ax8052/bootloader` as for Europa |
 | **Release file** | `shelfkit-callisto-latest.hex` (application: serial bootloader or OTA) and `shelfkit-callisto-full-latest.hex` (bootloader + application, for a blank board) |
 | **Flash with** | As Europa: the AXSDB debugger for a blank board, then `axsem-flasher.py` over the serial bootloader, or OTA from the server |
-| **Talks to** | A Galileo on the US band: the normal `shelfkit-galileo-latest.hex` with **Settings > Hub > Radio band** on US, or one built with `--band us` (`shelfkit-galileo-us-latest.hex`), which starts there. If the hub is itself a 2.2" board, switch its own screen off (Hubs page): that driver is for the 2.6" panel |
+| **Talks to** | A Galileo on the US band: the normal `shelfkit-galileo-latest.hex` with **Settings > Hub > Radio band** on US, or one built with `--band us` (`shelfkit-galileo-us-latest.hex`), which starts there. If the hub is itself a 2.2" board, set its panel to 2.2" on the Hubs page (hub firmware 1.2.0-86) |
 | **Status** | Bring-up on the 1.1.1 tree: 1.1.1-84 updated over the air from a 1.1.0-56 build, kept its id, draws and serves its NFC link (2026-12-21). About 20 tags in service on 1.1.0 builds of this port |
 | **Units** | Callisto-3BD7 on 1.1.1-84; the rest on 1.1.0 |
 | **Skill / deep docs** | `axsem-expert` skill; [europa.md](europa.md) for everything the boards share |

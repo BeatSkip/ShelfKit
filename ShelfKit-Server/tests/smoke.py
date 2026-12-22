@@ -174,6 +174,8 @@ class FakePort:
                     threading.Timer(self.draw_s, self.feed, (self.draw_says,)).start()
                 else:
                     self.feed("OK img\r\n")
+        elif line in ("E0", "E1"):
+            self.feed(f"OK panel {'104x212' if line == 'E1' else '152x296'}\r\n")
         elif line.startswith("F"):
             self.feed(f"OK radio {int(line[1:], 16)}\r\n")
         elif line[:1] in ("N", "M"):
@@ -872,6 +874,32 @@ def main() -> int:
         check("the frame is landscape, turned onto the 152x296 panel",
               hubdisp_mod.render([0x100]).size == (296, 152)
               and hubdisp_mod.render([0x100], rotate=270).size == (152, 296))
+        # the 2.2" panel of a hub on a Callisto board
+        disp.configure(panel="2.2")
+        disp.last_push = 0.0
+        hub.written.clear()
+        disp.tick()
+        wait_for(lambda: not app.display_busy, 5.0)
+        check("a hub that only knows the 2.6 inch panel is not drawn on as a 2.2 inch one",
+              "1.2.0-86" in (disp.last_result or "") and "E1" not in hub.written, disp.last_result)
+        hub.feed("*** ShelfKit hub, node 0001 net 5a dump=1 batch=1 show=1 panel=152x296\r\n")
+        wait_for(lambda: app.hub_capabilities().get("panel") == "152x296", 3.0)
+        disp.last_push = 0.0
+        disp.configure(refresh=True)
+        before = len(hub.panel)
+        disp.tick()
+        check("the hub is told its panel, then gets a 104x212 picture",
+              wait_for(lambda: not app.display_busy and len(hub.panel) == before + 46, 5.0)
+              and hub.written.count("E1") == 1, (len(hub.panel) - before, disp.last_result))
+        hub.written.clear()
+        disp.last_push = 0.0
+        disp.configure(refresh=True)
+        disp.tick()
+        wait_for(lambda: not app.display_busy and len(hub.panel) == before + 92, 5.0)
+        check("and only when it says another", "E1" not in hub.written and len(hub.panel) == before + 92)
+        check("the small frame", hubdisp_mod.render([0x100], rotate=90, size=(212, 104)).size == (104, 212))
+        check("an unknown panel is refused", disp.configure(panel="9.9")["panel"] == "2.2")
+        disp.configure(panel="auto")
         check("a bad rotation is refused", disp.configure(rotate=45)["rotate"] == 270)
         check("the display API answers", get("/api/hub-display")["timeout_s"] == 300)
         post("/api/hub-display", {"enabled": False})

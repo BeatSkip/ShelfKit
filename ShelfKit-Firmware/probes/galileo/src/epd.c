@@ -1,7 +1,12 @@
 /**
  * @file epd.c
- * @brief Minimal IL0373 / GDEW026Z39 (152x296 BWR) e-paper driver
+ * @brief The hub's panel driver: IL0373 / GDEW026Z39 (2.6", 152x296 BWR) and, when the host
+ * chose it, E2213JS0 (2.2", 104x212 BWR)
  *
+ * The 2.2" sequences are Callisto's own (e2213js0.h, by Mark Arvidson). It wants 1 = ink, and
+ * powers its booster after the data; the host and the flash keep 0 = ink for both.
+ *
+ * The 2.6":
  * Init sequence is byte-for-byte the sequence proven on this exact panel
  * on the SES-Imagotag tag, from three independent implementations:
  *   - andrei-tatar/imagotag-hack  firmware/src/display/epd.c  (8051, CC2510 tag)
@@ -26,6 +31,12 @@
 #include "spi.h"
 #include "board.h"
 #include "shelf_config.h"
+
+/* the 2.6" panel's size, for its TRES command */
+#define Z39_W               152
+#define Z39_H               296
+#define Z39_PLANE_BYTES     5624u
+#define E2213_PLANE_BYTES   2756u
 
 #if HUB_DISPLAY       /* shelf_config.h: no panel on this hub build */
 
@@ -84,7 +95,20 @@ static uint8_t epd_cmd_wait(uint8_t cmd, uint16_t start_ms, uint16_t done_ms)
     return EPD_BUSY_DONE;
 }
 
+/* Callisto's panel: panel_init(), panel_before_refresh() and EPD_OUT() */
+#define EPD_PANEL_CODE
+#include "e2213js0.h"
+
+uint8_t __xdata epd_panel = HUB_PANEL;
+uint16_t __xdata epd_plane_bytes = HUB_PANEL ? E2213_PLANE_BYTES : Z39_PLANE_BYTES;
+
 /* ── public API ───────────────────────────────────────────────────────── */
+
+void epd_select(uint8_t panel)
+{
+    epd_panel = panel;
+    epd_plane_bytes = panel == EPD_PANEL_E2213 ? E2213_PLANE_BYTES : Z39_PLANE_BYTES;
+}
 
 void epd_open(void)
 {
@@ -97,6 +121,10 @@ void epd_open(void)
     EPD_DC = 1;
     /* Hub: PB5 is the serial RX, so it is left alone. */
     epd_delay_ms(100);
+    if (epd_panel == EPD_PANEL_E2213) {
+        panel_init();                   /* has its own soft reset */
+        return;
+    }
 #if HUB_EPD_SOFT_RESET
     /* Soft reset over SPI: RST_N (PSR bit 0) low resets the controller's registers and
      * stops the booster, as the RST pin would; set it again before anything else, because
@@ -125,9 +153,9 @@ void epd_open(void)
 
     /* Resolution: 152 (wide) x 296 (tall) - the proven 3-byte form */
     epd_cmd(0x61);
-    epd_data((uint8_t)EPD_W);           /* 0x98 */
-    epd_data((uint8_t)(EPD_H >> 8));    /* 0x01 */
-    epd_data((uint8_t)EPD_H);           /* 0x28 */
+    epd_data((uint8_t)Z39_W);           /* 0x98 */
+    epd_data((uint8_t)(Z39_H >> 8));    /* 0x01 */
+    epd_data((uint8_t)Z39_H);           /* 0x28 */
 
     /* VCOM and data interval */
     epd_cmd(0x50);
@@ -142,8 +170,16 @@ void epd_stream_begin(uint8_t cmd)
 void epd_stream_write(const uint8_t __xdata *data, uint8_t len)
 {
     spi_select(SPI_DEV_EPD);
-    while (len--)
-        spi_transfer(*data++);
+    if (epd_panel == EPD_PANEL_E2213) {
+        while (len--) {
+            spi_transfer(EPD_OUT(*data));
+            data++;
+        }
+    }
+    else {
+        while (len--)
+            spi_transfer(*data++);
+    }
     spi_deselect(SPI_DEV_EPD);
 }
 
@@ -165,7 +201,10 @@ static uint8_t __xdata refresh_idle;
 
 void epd_refresh_begin(void)
 {
-    refresh_idle = EPD_BUSY;
+    if (epd_panel == EPD_PANEL_E2213)
+        refresh_idle = panel_before_refresh();
+    else
+        refresh_idle = EPD_BUSY;
     epd_cmd(0x12);
 }
 

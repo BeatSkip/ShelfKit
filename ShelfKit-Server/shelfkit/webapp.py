@@ -384,6 +384,7 @@ class Handler(BaseHTTPRequestHandler):
             if parts == ["api", "hub-display"]:
                 # {"enabled": true, "timeout_s": 300, "min_interval_s": 60, "title": "...",
                 #  "show_alias": true, "stats": true, "stats_interval_s": 1800, "rotate": 90,
+                #  "panel": "auto"|"2.6"|"2.2",
                 #  "refresh": true (redraw now)}
                 self.app.hubdisp.configure(refresh=bool(body.get("refresh")), **{
                     k: v for k, v in body.items() if k != "refresh"})

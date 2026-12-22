@@ -48,7 +48,7 @@ extern uint8_t __xdata hub_led;        /* main.c: the green activity flashes, se
 #define SLOT_SECTORS        3u
 #define SLOT_BYTES          (SLOT_SECTORS * 4096UL)
 #define SLOTS               4u
-#define IMG_BYTES           (2u * EPD_PLANE_BYTES)
+#define IMG_BYTES           (2u * epd_plane_bytes)
 
 #define RAIL_OFF_TICKS      SHELFHW_MS_TO_TICKS(300)
 #define RAIL_ON_TICKS       SHELFHW_MS_TO_TICKS(100)
@@ -146,10 +146,10 @@ static uint8_t on_chunk(void)
     if (msg[1] > SM_PLANE_RED)
         return IMG_RX_BAD;
     off = (uint16_t)msg[2] | ((uint16_t)msg[3] << 8);
-    if (off >= EPD_PLANE_BYTES || n > EPD_PLANE_BYTES - off)
+    if (off >= epd_plane_bytes || n > epd_plane_bytes - off)
         return IMG_RX_BAD;
     if (msg[1] == SM_PLANE_RED)
-        off += EPD_PLANE_BYTES;
+        off += epd_plane_bytes;
     if (off != pos)                     /* a repeat (lost answer) or a gap: END will tell */
         return IMG_RX_OK;
 
@@ -226,11 +226,11 @@ static void copy_step(void)
 
     if (pos == 0)
         epd_stream_begin(0x10);         /* black/white plane */
-    else if (pos == EPD_PLANE_BYTES)
+    else if (pos == epd_plane_bytes)
         epd_stream_begin(0x13);         /* red plane */
     n = COPY_CHUNK;
-    if (pos < EPD_PLANE_BYTES && EPD_PLANE_BYTES - pos < COPY_CHUNK)
-        n = EPD_PLANE_BYTES - pos;
+    if (pos < epd_plane_bytes && epd_plane_bytes - pos < COPY_CHUNK)
+        n = epd_plane_bytes - pos;
     else if (IMG_BYTES - pos < COPY_CHUNK)
         n = IMG_BYTES - pos;
     at = base;
@@ -302,6 +302,14 @@ void img_rx_poll(void)
             refresh_done(EPD_BUSY_TIMEOUT);
         break;
     }
+}
+
+uint8_t img_rx_panel(uint8_t panel)
+{
+    if (active || draw != DRAW_NONE)
+        return 0;
+    epd_select(panel);
+    return 1;
 }
 
 uint8_t img_rx_data(const uint8_t __xdata *payload, uint8_t len)

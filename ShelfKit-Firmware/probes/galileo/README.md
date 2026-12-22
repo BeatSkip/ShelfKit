@@ -23,10 +23,10 @@ radio: always in receive
 - **`src/main.c`** — the radio loop plus the **host command channel** on UART0 (115200 8N1), one hex
   line per command: `P` → `PONG`; `V` → re-print the boot banner; `S<addr:4><payload><chk:2>` → send one reliable frame and answer
   `SENT <addr> ok|fail att=N`; `B…` → the same for up to 16 frames in one line (the hub sends them back
-  to back); `N…` → windowed `SL_T_WDATA` send (up to 1100 B / 8 frames of 128 B, one ACK at the end, `SENT <addr> ok|fail att=N win=K`); `M…` → multicast `SL_T_WDATA` broadcast to a group address; `Q<id>` / `U<id>` → **pre-arm** / un-arm a tag; `W<id><hh>` → one-shot per-tag delay of `hh*10` s; `L<hh>` → ask every tag to wait `hh*10` s; `F<hh>` → switch band and radio profile (`00`-`06` EU, `10`-`16` US; `OK radio <n> band=eu|us`, see [Documentation/radio-profiles.md](../../../Documentation/radio-profiles.md)); `G0`/`G1` → green activity flashes off/on (`OK led 0|1`, back on after a reset; the banner says `led=1|0`); `D…` → draw on the hub's own panel (below). The
+  to back); `N…` → windowed `SL_T_WDATA` send (up to 1100 B / 8 frames of 128 B, one ACK at the end, `SENT <addr> ok|fail att=N win=K`); `M…` → multicast `SL_T_WDATA` broadcast to a group address; `Q<id>` / `U<id>` → **pre-arm** / un-arm a tag; `W<id><hh>` → one-shot per-tag delay of `hh*10` s; `L<hh>` → ask every tag to wait `hh*10` s; `F<hh>` → switch band and radio profile (`00`-`06` EU, `10`-`16` US; `OK radio <n> band=eu|us`, see [Documentation/radio-profiles.md](../../../Documentation/radio-profiles.md)); `G0`/`G1` → green activity flashes off/on (`OK led 0|1`, back on after a reset; the banner says `led=1|0`); `E0`/`E1` → the hub's own panel is the 2.6" / the 2.2" (`OK panel 152x296` / `OK panel 104x212`, back to the default after a reset); `D…` → draw on it (below). The
   reply goes out before anything is logged, because the tag only waits `SL_RSP_TIMEOUT_MS`. The boot
-  banner (`*** ShelfKit hub, node 0001 net 5a dump=1 batch=1 show=1 unarm=1 wait=1 bgshow=1 win=1 mc=1 radio=0 band=eu led=1`) advertises what this build can do:
-  `dump` relays flash read-backs and multicast `miss=` bitmaps, `batch` accepts `B`, `show`/`bgshow` accept `D`, `unarm`/`wait` accept `U`/`W`, `win`/`mc` accept `N`/`M` 128-byte windows and multicast, `radio` and `band` report the active profile and band (`F`; no `band` = firmware from before 1.2.0, EU only), and `fastbaud=460800` advertises the auto-negotiated 4× UART mode (`H4` / `H1`, backed by a high-priority `INT_UART0` RX ISR and a 3 s auto-revert if unconfirmed).
+  banner (`*** ShelfKit hub, node 0001 net 5a dump=1 batch=1 show=1 unarm=1 wait=1 bgshow=1 win=1 mc=1 radio=0 band=eu panel=152x296 led=1`) advertises what this build can do:
+  `dump` relays flash read-backs and multicast `miss=` bitmaps, `batch` accepts `B`, `show`/`bgshow` accept `D`, `unarm`/`wait` accept `U`/`W`, `win`/`mc` accept `N`/`M` 128-byte windows and multicast, `radio` and `band` report the active profile and band (`F`; no `band` = firmware from before 1.2.0, EU only), `panel` is the size of its own panel (`E`; no `panel` = firmware from before 1.2.0-86, 2.6" only), and `fastbaud=460800` advertises the auto-negotiated 4× UART mode (`H4` / `H1`, backed by a high-priority `INT_UART0` RX ISR and a 3 s auto-revert if unconfirmed).
 - **`src/img_rx.c`** — the hub's copy of the image receiver, fed by `D` lines instead of the radio.
 - **`src/epd.c`**, **`src/spi.c`**, **`src/flash.c`**, **`src/pwr.c`** — the panel
   driver and hardware helpers, shared in spirit with the tag (same hardware pin map).
@@ -69,7 +69,7 @@ $flags = @('-mmcs51','--model-small','--iram-size','256','--xram-size','8192','-
 # … the rest of src/*.c, then link with ../platform/ax8052/lib/*.lib
 ```
 
-The current release build (1.1.1-83, with the panel) is about 23.3 KB of code and 7.2 KB of XRAM (most of it the 2 KB host receive ring and the 1,100-byte batch/window buffers) out of the 59,389 B / 8,192 B the memory model allows; internal RAM is full (check the stack in the build's `.mem`).
+The current release build (1.2.0-86, with both panels) is about 24 KB of code and 7.2 KB of XRAM (most of it the 2 KB host receive ring and the 1,100-byte batch/window buffers) out of the 59,389 B / 8,192 B the memory model allows; internal RAM is full (check the stack in the build's `.mem`).
 
 ## Talking to it from the host
 
@@ -119,6 +119,13 @@ in meanwhile hears that nothing is waiting, and gets its queued changes at its n
 python ../../ShelfKit-Server/shelfkit/hubhost.py COM4 show pic.png
 python ../../ShelfKit-Server/shelfkit/hubhost.py COM4 stats       # CPU/RAM/disk of this PC
 ```
+
+One firmware drives both panels: the 2.6" of a Europa board and the 2.2" of a Callisto board. The
+server sends `E0` or `E1` before a picture when the banner says another panel than its setting
+(Hubs page). A plane is then 5,624 or 2,756 bytes. The 2.2" sequences come from
+`jupiter/europa/src/panels/e2213js0.h`, the file Callisto itself uses. `HUB_PANEL` in
+`shelf_config.h` is the default after a reset (`--define HUB_PANEL=1` for the 2.2"). The 2.2" has not
+run on a hub yet.
 
 `HUB_EPD_SOFT_RESET 1` (the default) also resets the panel over SPI in `epd_open()`, through `RST_N`,
 bit 0 of the IL0373's panel setting register. The hub then never sends deep sleep (`0x07`), which

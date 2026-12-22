@@ -26,7 +26,7 @@ from . import hubhost, prefs as prefs_mod, serial_link
 from .firmware import board_name as firmware_board_name
 from .flasher import Flasher, axsdb_problem, resolve_axsdb, same_port
 from .gpio_config import GpioConfig
-from .hub_display import HubDisplay
+from .hub_display import PANELS as HUB_PANELS, HubDisplay
 from .serial_link import DEFAULT_BAUD, PortSpec, SerialWorker, available_ports
 
 MAX_LOG_LINES = 5000
@@ -70,6 +70,8 @@ RE_HUB_RADIO = re.compile(r"\bradio=(\d+)")
 RE_HUB_RADIO_NAME = re.compile(r"\b(?:radio|chip)=([A-Za-z]\w*)")   # cc2531, cc2510, CC2500
 RE_HUB_CHANNEL = re.compile(r"\bch=(\d+)")
 RE_HUB_BAND = re.compile(r"\bband=(\w+)")      # from 1.2.0-85; older hubs are EU only
+RE_HUB_PANEL = re.compile(r"\bpanel=(\d+x\d+)")   # its own, from 1.2.0-86; before that 152x296
+RE_PANEL_OK = re.compile(r"^(OK panel (\d+x\d+)|ERR \w+)")
 RE_HUB_BOARD = re.compile(r"\bboard=([0-9a-fA-F]{2})\b")
 RE_HUB_FASTBAUD = re.compile(r"\bfastbaud=(\d+)")
 RE_BAUD_OK = re.compile(r"^(OK baud (\d+)|ERR baud|ERR busy)")
@@ -2998,6 +3000,8 @@ class App:
         match = RE_HUB_BAND.search(line)
         caps["band"] = match.group(1).lower() if match else "eu"
         caps["band_set"] = match is not None        # it can be told to change bands
+        match = RE_HUB_PANEL.search(line)
+        caps["panel"] = match.group(1) if match else None
         caps["board_name"] = firmware_board_name(caps["board"])
         return caps
 
@@ -4202,6 +4206,33 @@ class App:
             return key
         return next((k for k in self.hub_keys() if self.panes[k].worker.is_open
                      and self.hub_capabilities(key=k).get("show")), key)
+
+    def set_hub_panel(self, key: str, want: str) -> tuple[str | None, str]:
+        """Make the hub draw for the panel its board has (E<n>). -> (HUB_PANELS name, "") or
+        (None, why not). The hub forgets it at a reset, so this runs before every drawing and
+        only sends when its banner says something else. The caller holds `display_busy`."""
+        caps = self.hub_capabilities(probe=True, key=key)
+        have = next((name for name, (_n, size, _land) in HUB_PANELS.items()
+                     if size == caps.get("panel")), "2.6")
+        if want in ("auto", have):
+            return have, ""
+        if caps.get("panel") is None:
+            return None, "this hub firmware only knows the 2.6\" panel: flash 1.2.0-86 or later"
+        number, size, _land = HUB_PANELS[want]
+        pane = self.panes[key]
+        with pane.hb_lock:
+            with self.lock:
+                start = pane.seq
+            if not pane.worker.write(f"E{number}\n".encode("ascii")):
+                return None, "the hub port is closed"
+            match = self._wait_line(key, RE_PANEL_OK, start, HEARTBEAT_TIMEOUT_S)
+        if match is None or match.group(2) != size:
+            return None, f"the hub did not switch panels: {match.group(1) if match else 'no answer'}"
+        with self.lock:
+            seen = self.pane_caps.get(key)
+            if seen is not None:
+                seen["panel"] = size         # the banner is not printed again
+        return want, ""
 
     def show_on_hub(self, bw, red) -> tuple[bool, str]:
         """Draw two planes on the hub's own panel over the open hub port.

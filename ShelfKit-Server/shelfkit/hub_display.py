@@ -1,7 +1,8 @@
 """The hub's own e-paper panel: the fleet of connected tags, plus a line of server stats.
 
 The hub's panel is mounted **landscape**, so the frame is laid out 296 wide x 152 tall and
-turned by `rotate` degrees into the panel's native 152x296 before it is sent. The tags take
+turned by `rotate` degrees into the panel's native 152x296 before it is sent. A hub on a
+Callisto board has the 2.2" panel, 212 wide x 104 tall (`panel`, PANELS). The tags take
 the panel: a header with the title and the count, then their ids (with the alias when there
 is room). The server gets one footer line - CPU, RAM, disk and uptime - next to the time of
 the drawing.
@@ -32,6 +33,8 @@ Configuration (`App.hubdisp.configure()`, `GET/POST /api/hub-display`, or the
     stats             bool   the server statistics line in the footer (default True)
     stats_interval_s  int    redraw for fresh statistics this often, 0 = only when the tags
                              change (default 1800)
+    panel             str    "2.6" or "2.2": the panel of the hub's board, sent as E<n> before a
+                             drawing; "auto" (default) = the one the hub says it has
     rotate            int    90 or 270: which way the landscape frame is turned onto the
                              panel; flip it when the picture is upside down (default 90)
 
@@ -60,13 +63,15 @@ DEFAULTS = {
     "stats": True,
     "stats_interval_s": 1800,
     "rotate": 90,
+    "panel": "auto",
 }
 SETTING_KEY = "hub_display"
 TICK_S = 2.0
 FORCED_GAP_S = 60           # shortest time between redraws somebody asked for
 RETRY_GAP_S = 300           # after a redraw that failed
 LAND_W, LAND_H = 296, 152           # the hub panel as it is mounted
-ROW_H = 16
+# name -> (the hub's E<n> command, panel= in its banner, landscape size)
+PANELS = {"2.6": (0, "152x296", (LAND_W, LAND_H)), "2.2": (1, "104x212", (212, 104))}
 STAT_NAMES = {"CPU": "cpu", "RAM": "ram", "DISK": "disk"}
 
 
@@ -93,6 +98,8 @@ def _clean(options: dict) -> dict:
             value = None
         if value in (90, 270):
             out["rotate"] = value
+    if options.get("panel") in ("auto", *PANELS):
+        out["panel"] = options["panel"]
     return out
 
 
@@ -105,8 +112,9 @@ def _uptime_text(seconds: float | None) -> str:
 
 def render(ids: list[int], aliases: dict[int, str] | None = None, title: str = "ShelfKit hub",
            show_alias: bool = True, when: datetime | None = None, stats=None,
-           uptime_s: float | None = None, host: str | None = None, rotate: int | None = None):
-    """The panel frame: 296x152 landscape, or turned to the native 152x296 when `rotate`
+           uptime_s: float | None = None, host: str | None = None, rotate: int | None = None,
+           size: tuple[int, int] = (LAND_W, LAND_H)):
+    """The panel frame: `size` landscape, or turned to the panel's native portrait when `rotate`
     is given. `stats` is stats_image.collect()'s rows, or None for no statistics line."""
     from PIL import Image, ImageDraw
 
@@ -119,6 +127,9 @@ def render(ids: list[int], aliases: dict[int, str] | None = None, title: str = "
     except ImportError:
         from stats_image import WARN_PCT
 
+    LAND_W, LAND_H = size
+    small_panel = LAND_H < 120
+    row_h = 15 if small_panel else 16
     aliases = aliases or {}
     image = Image.new("RGB", (LAND_W, LAND_H), WHITE)
     d = ImageDraw.Draw(image)
@@ -126,17 +137,19 @@ def render(ids: list[int], aliases: dict[int, str] | None = None, title: str = "
     d.rectangle([0, 0, LAND_W - 1, LAND_H - 1], outline=BLACK, width=2)
 
     # header: title left, tag count right, white on black
-    d.rectangle([4, 4, LAND_W - 5, 25], fill=BLACK)
+    head_h = 18 if small_panel else 21
+    mid = 4 + head_h // 2 + (0 if small_panel else 1)
+    d.rectangle([4, 4, LAND_W - 5, 4 + head_h], fill=BLACK)
     count = f"{len(ids)} tag{'s' if len(ids) != 1 else ''}"
-    head = _font(14)
+    head = _font(13 if small_panel else 14)
     count_w = _width(count, head)
-    _text(d, (10, 15), _fits(title, head, LAND_W - count_w - 34), font=head, fill=WHITE, anchor="lm")
-    _text(d, (LAND_W - 10, 15), count, font=head, fill=WHITE, anchor="rm")
+    _text(d, (10, mid), _fits(title, head, LAND_W - count_w - 34), font=head, fill=WHITE, anchor="lm")
+    _text(d, (LAND_W - 10, mid), count, font=head, fill=WHITE, anchor="rm")
 
     # the fleet: the whole width between the header and the footer
-    top, bottom, right = 32, LAND_H - 20, LAND_W - 8
+    top, bottom, right = head_h + (6 if small_panel else 11), LAND_H - 20, LAND_W - 8
     mono, small = _font(14, mono=True), _font(11)
-    rows = max(1, (bottom - top) // ROW_H)
+    rows = max(1, (bottom - top) // row_h)
     if not ids:
         _text(d, (10, top + 2), "no tags connected", font=_font(13), fill=RED)
     else:
@@ -145,11 +158,13 @@ def render(ids: list[int], aliases: dict[int, str] | None = None, title: str = "
         # with aliases two wide columns, without them as many id columns as fit
         col_w = (right - 10) // 2 if with_alias else id_w + 16
         cols = max(1, (right - 10 + 16) // col_w) if not with_alias else 2
+        if small_panel and with_alias and len(ids) <= rows:
+            col_w, cols = right - 10, 1     # few enough for one column: whole aliases
         room = rows * cols
         shown = ids if len(ids) <= room else ids[:room - 1]
         for i, addr in enumerate(shown):
             x = 10 + (i // rows) * col_w
-            y = top + (i % rows) * ROW_H
+            y = top + (i % rows) * row_h
             _text(d, (x, y), f"{addr:04X}", font=mono, fill=BLACK)
             alias = aliases.get(addr) if with_alias else None
             if alias:
@@ -157,7 +172,7 @@ def render(ids: list[int], aliases: dict[int, str] | None = None, title: str = "
                        font=small, fill=BLACK)
         if len(ids) > len(shown):
             i = len(shown)
-            _text(d, (10 + (i // rows) * col_w, top + (i % rows) * ROW_H + 2),
+            _text(d, (10 + (i // rows) * col_w, top + (i % rows) * row_h + 2),
                    f"+{len(ids) - len(shown)}", font=_font(13), fill=RED)
 
     # footer: one line of server stats on the left, the time of drawing on the right
@@ -213,7 +228,10 @@ class HubDisplay:
     # ── configuration ─────────────────────────────────────────────────────
     def configure(self, refresh: bool = False, **options) -> dict:
         with self._lock:
+            panel = self.config["panel"]
             self.config.update(_clean(options))
+            if self.config["panel"] != panel:
+                self._force = True      # what is on the glass was drawn for the other one
             if refresh:
                 self._force = True
             config = dict(self.config)
@@ -293,16 +311,20 @@ class HubDisplay:
                     or any(job["state"] == "running" for job in app.queue)):
                 return False
             app.display_busy = True
+        ok = False
         try:
+            panel, why = app.set_hub_panel(key, config["panel"])
             with app.lock:
                 aliases = {a: (m.get("alias") or "") for a, m in app.tag_meta.items()}
-            stats, uptime, host = server_stats() if config["stats"] else (None, None, None)
-            frame = render(ids, aliases, config["title"], config["show_alias"], stats=stats,
-                           uptime_s=uptime, host=host, rotate=config["rotate"])
-            from . import png2epd
-            bw, red = png2epd.to_planes(frame.convert("RGBA"), False)
             self.last_push = time.time()
-            ok, why = app.show_on_hub(bw, red)
+            if panel is not None:
+                stats, uptime, host = server_stats() if config["stats"] else (None, None, None)
+                frame = render(ids, aliases, config["title"], config["show_alias"], stats=stats,
+                               uptime_s=uptime, host=host, rotate=config["rotate"],
+                               size=PANELS[panel][2])
+                from . import png2epd
+                bw, red = png2epd.to_planes(frame.convert("RGBA"), False)
+                ok, why = app.show_on_hub(bw, red)
         finally:
             with app.lock:
                 app.display_busy = False

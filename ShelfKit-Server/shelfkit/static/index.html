@@ -566,8 +566,17 @@
                   <input id="display-enabled" type="checkbox">
                   List the connected tags on the hub's panel
                 </label>
-                <p class="hint">The panel is drawn landscape: 296 wide, 152 tall.</p>
+                <p class="hint">The panel is drawn landscape. Pick the size of the board the hub runs on:
+                  with the wrong one the panel shows garbage or nothing, and the radio keeps working.
+                  The 2.2" one needs hub firmware 1.2.0-86.</p>
                 <div class="display-fields">
+                  <label class="field-inline">Panel
+                    <select id="display-panel">
+                      <option value="auto">Built into the hub</option>
+                      <option value="2.6">2.6" · 296 × 152 (Europa board)</option>
+                      <option value="2.2">2.2" · 212 × 104 (Callisto board)</option>
+                    </select>
+                  </label>
                   <label class="field-inline">Title
                     <input id="display-title-input" maxlength="24" spellcheck="false">
                   </label>

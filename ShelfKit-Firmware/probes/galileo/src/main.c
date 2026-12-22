@@ -29,6 +29,7 @@
 #include "pwr.h"
 #include "shelfradio.h"
 #include "img_rx.h"
+#include "epd.h"
 
 static uint8_t __xdata rsp[SM_RSP_LEN];
 static uint8_t __xdata delay_hint;      /* 10 s units, 0 = no request */
@@ -164,6 +165,8 @@ static void log_rx(const struct sl_rx __xdata *rx)
  *   W<hhhh><hh>                -> the next reply to tag hhhh asks it to wait hh*10 s: "OK wait"
  *   L<hh>                      -> ask every tag to wait hh*10 s before the next poll
  *   G<0|1>                     -> green activity flashes off / on: "OK led 0|1"
+ *   E<0|1>                     -> the hub's own panel: 0 = 2.6" 152x296, 1 = 2.2" 104x212:
+ *                                 "OK panel 152x296", or "ERR busy" while a picture is drawn
  *   S<addr:4><payload...><chk:2>   reliable DATA frame to node addr
  *                              -> "SENT <addr> ok|fail att=N" when finished
  * chk makes the sum of all decoded bytes (addr, payload, chk) 0 mod 256. A bad
@@ -330,6 +333,28 @@ static void batch_step(void)
  * the serial RX is also the panel's reset (img_rx.c). */
 #if HUB_DISPLAY
 #define IMG_SER_CHUNK   128
+
+static void log_panel(void)
+{
+    log_puts(epd_panel == EPD_PANEL_E2213 ? "104x212" : "152x296");
+}
+
+/* E0 / E1: which panel this board has (until the next reset) */
+static void cmd_panel(void)
+{
+    if (line_len < 2 || (line[1] != '0' && line[1] != '1')) {
+        log_puts("ERR hex\r\n");
+        return;
+    }
+    if (!img_rx_panel((uint8_t)(line[1] - '0'))) {
+        log_puts("ERR busy\r\n");
+        return;
+    }
+    log_puts("OK panel ");
+    log_panel();
+    log_nl();
+}
+
 static uint8_t __xdata img_buf[SM_IMG_HDR + IMG_SER_CHUNK + 1];     /* + the checksum */
 
 static void cmd_img(void)
@@ -553,6 +578,10 @@ static void log_banner(void)
     log_puts(" win=1 mc=1 radio=");
     log_dec(SHELF_RADIO_NUM(shelf_radio_profile));
     log_band();                         /* firmware before 1.2.0 has no band= and is EU only */
+#if HUB_DISPLAY
+    log_puts(" panel=");                /* before 1.2.0-86: none, and 152x296 only */
+    log_panel();
+#endif
 #if SHELF_HOST_RX_ISR
     log_puts(" fastbaud=460800");
 #endif
@@ -697,6 +726,8 @@ static void host_line(void)
 #if HUB_DISPLAY
         else if (line[0] == 'D')
             cmd_img();
+        else if (line[0] == 'E')
+            cmd_panel();
 #endif
         else {
             log_puts("ERR cmd");

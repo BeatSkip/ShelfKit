@@ -205,6 +205,7 @@ const ui = {
   displayStats: $("display-stats"),
   displayStatsInterval: $("display-stats-interval"),
   displayRotate: $("display-rotate"),
+  displayPanel: $("display-panel"),
   displayRefresh: $("display-refresh"),
   displayResult: $("display-result"),
   displayShown: $("display-shown"),
@@ -2983,6 +2984,7 @@ function renderHub() {
   }
   ui.displayStatsInterval.disabled = display.stats === false;
   if (active !== ui.displayRotate) ui.displayRotate.value = String(display.rotate ?? 90);
+  if (active !== ui.displayPanel) ui.displayPanel.value = display.panel || "auto";
   const blind = state?.panes?.find((item) => item.key === state.display_hub)?.caps?.show === false;
   ui.displayWarning.hidden = !blind;
   setText(ui.displayWarning, blind
@@ -3014,6 +3016,7 @@ async function saveDisplay(extra) {
       stats: ui.displayStats.checked,
       stats_interval_s: ui.displayStatsInterval.value === "" ? undefined : Number(ui.displayStatsInterval.value) * 60,
       rotate: Number(ui.displayRotate.value),
+      panel: ui.displayPanel.value,
       ...extra,
     });
   } catch (err) {
@@ -4004,7 +4007,7 @@ document.addEventListener("click", (event) => {
 });
 
 for (const input of [ui.displayEnabled, ui.displayAlias, ui.displayTitle, ui.displayTimeout, ui.displayInterval,
-                     ui.displayStats, ui.displayStatsInterval, ui.displayRotate]) {
+                     ui.displayStats, ui.displayStatsInterval, ui.displayRotate, ui.displayPanel]) {
   input.addEventListener("change", () => saveDisplay());
 }
 ui.displayRefresh.addEventListener("click", async () => {

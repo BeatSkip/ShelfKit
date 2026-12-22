@@ -19,6 +19,9 @@
 #define IMG_RX_FLASH    4
 uint8_t img_rx_data(const uint8_t __xdata *payload, uint8_t len);
 
+/* Choose the panel (epd.h EPD_PANEL_*). 0 = not now: a picture is on its way. */
+uint8_t img_rx_panel(uint8_t panel);
+
 /* Call from the main loop: resets the panel, copies the staged picture into it and watches the
  * refresh, a step at a time, so the radio keeps working. Prints "img done ..." and then the
  * END's answer when the panel has finished (or the wait ran out). */

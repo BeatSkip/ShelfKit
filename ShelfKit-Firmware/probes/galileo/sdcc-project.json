@@ -10,6 +10,7 @@
   ],
   "includes": [
     "include",
+    "../../jupiter/europa/src/panels",
     "../../platform/ax8052/sdk/libmf/include",
     "../../platform/ax8052/sdk/libaxdvk2/include",
     "../../platform/ax8052/shared/axradio/inc",
