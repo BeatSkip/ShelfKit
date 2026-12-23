@@ -1,0 +1,10 @@
+<!-- Landscape on any panel (the 2.2" is 212 x 104, the 2.6" 296 x 152): three red symbols
+     across the top, the slogan as large as fits under them. -->
+<screen orientation="landscape" padding="4" gap="2">
+  <row justify="center" gap="10">
+    <text size="18" color="red">{{ data.symbol }}</text>
+    <text size="18" color="red">{{ data.symbol }}</text>
+    <text size="18" color="red">{{ data.symbol }}</text>
+  </row>
+  <text size="32" bold="true" align="center" fit="shrink" lines="3" h="fill">{{ data.text }}</text>
+</screen>

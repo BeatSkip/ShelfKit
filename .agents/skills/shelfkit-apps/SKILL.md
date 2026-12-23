@@ -45,7 +45,8 @@ Primary sources in the repo (read them when a detail matters, since they win ove
   - `loader.py`, `screen.py`, `canvas.py`
 - More code: `shelfkit/inklayout/` (the layout engine and skill-file generator), `shelfkit/static/apps.js` (the Apps tab), `shelfkit/static/inkapps.html` (the playground).
 - Develop screen: `inkservices/develop.py`, `static/develop.js`. Install, update and remove: `inkservices/install.py`. New app wizard: `inkservices/scaffold.py`.
-- Example apps: `ShelfKit-Server/inkapps/{hello,pill,weather}/`.
+- Example apps: `ShelfKit-Server/inkapps/{hello,pill,weather,meds,slogan}/`. `meds` draws in Python to pick
+  one of two layouts per tag (a per-tag orientation); `slogan` is the smallest timer app.
 
 ## The model in one picture
 

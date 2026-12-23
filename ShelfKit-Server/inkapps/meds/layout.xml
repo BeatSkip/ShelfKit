@@ -1,0 +1,32 @@
+<!-- Portrait (the 2.2" panel is 104 wide x 212 high), in large print: the doses that are due
+     (red), or else the next ones (black). Taken and later times are one short line each. -->
+<screen orientation="portrait" padding="3" gap="2">
+  <row bg="black" padding="2 3" justify="center">
+    <text color="white" bold="true" size="20" align="center" fit="shrink" w="fill">{{ data.person }}</text>
+  </row>
+  <text size="14" bold="true" align="center" fit="shrink">{{ data.date }}</text>
+  <line color="black"/>
+  <repeat each="data.focus" as="s">
+    <col if="s.due" gap="0">
+      <row bg="red" padding="1 2">
+        <text size="14" bold="true" color="white" align="center" fit="shrink" w="fill">{{ s.label }}</text>
+      </row>
+      <repeat each="s.meds" as="m">
+        <text size="14" color="red" fit="wrap" lines="2">{{ m.text }}</text>
+      </repeat>
+    </col>
+    <col if="s.later" gap="0">
+      <text size="14" bold="true" fit="shrink">{{ s.label }}</text>
+      <repeat each="s.meds" as="m">
+        <text size="14" fit="wrap" lines="2">{{ m.text }}</text>
+      </repeat>
+    </col>
+  </repeat>
+  <spacer h="fill"/>
+  <text if="data.later" size="12" fit="shrink">{{ data.later }}</text>
+  <row if="data.done" gap="2">
+    <icon name="check"/>
+    <text size="12" fit="shrink" w="fill">{{ data.done }}</text>
+  </row>
+  <text if="data.footer" size="14" bold="true" align="center" color="{{ data.errors ? 'red' : 'black' }}" fit="wrap" lines="2">{{ data.footer }}</text>
+</screen>

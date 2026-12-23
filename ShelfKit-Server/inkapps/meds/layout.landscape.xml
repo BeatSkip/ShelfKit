@@ -1,0 +1,27 @@
+<!-- Landscape, extra-large print (setting "screen" = landscape): 212 wide x 104 high.
+     A slim name/date bar, then the one time of day that matters now: a red bar and its
+     medicines in big red letters when due, black when it's the next one. One small line
+     at the bottom for the rest of the day. -->
+<screen orientation="landscape" padding="2" gap="1">
+  <row bg="black" padding="1 3" gap="4">
+    <text color="white" bold="true" size="14" fit="shrink" w="fill">{{ data.person }}</text>
+    <text color="white" bold="true" size="14" align="right" fit="shrink">{{ data.date }}</text>
+  </row>
+  <repeat each="data.big" as="s">
+    <col if="s.due" gap="0" h="fill">
+      <row bg="red" padding="0 3">
+        <text size="20" bold="true" color="white" align="center" fit="shrink" w="fill">{{ s.label }}</text>
+      </row>
+      <text size="28" bold="true" color="red" align="center" fit="shrink" lines="2" h="fill">{{ s.meds_text }}</text>
+    </col>
+    <col if="s.later" gap="0" h="fill">
+      <text size="20" bold="true" align="center" fit="shrink">{{ s.label }}</text>
+      <text size="28" bold="true" align="center" fit="shrink" lines="2" h="fill">{{ s.meds_text }}</text>
+    </col>
+  </repeat>
+  <text if="data.big_footer" size="28" bold="true" align="center" color="{{ data.errors ? 'red' : 'black' }}" fit="shrink" lines="2" h="fill">{{ data.big_footer }}</text>
+  <row if="data.small" gap="3" justify="center">
+    <icon if="data.done" name="check"/>
+    <text size="14" bold="true" fit="shrink">{{ data.small }}</text>
+  </row>
+</screen>
