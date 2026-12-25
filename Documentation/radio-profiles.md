@@ -9,7 +9,7 @@ The AX5043 covers both 868 and 915 MHz, so the band is a setting next to the pro
 - **Pick the band your country allows.** Nothing in the hardware or firmware checks it. The US channels are single-frequency FSK at 15 dBm; whether that meets FCC part 15 for your boards has not been measured here.
 - **What is fixed is the antenna matching**: Europa and Galileo boards 868 MHz, Callisto 915 MHz. The other band works with less range. A board can't measure which one it was matched to; its firmware goes by the model.
 - **Default band.** Europa and Galileo start on EU, Callisto on US. `build-all.py --band us` (or `eu`) builds images that start on that band for your region. An image that differs from the board's own default has the band in its name (`shelfkit-europa-us-latest.hex`).
-- **Changing it.** The hub: **Settings > Hub > Radio band** ("Built into the hub" leaves it on its firmware's default). A tag: **Tag inspector > Radio profile**, which lists both bands. A band that was set on a tag is stored and wins over the default of any image flashed later; a factory reset forgets it.
+- **Changing it.** One hub: **Hubs > the hub > Radio band and channel**, where a hub can also have its own profile. All hubs without a band of their own: **Settings > Hub > Radio band** ("Built into the hub" leaves them on their firmware's default). So one server can run an EU hub and a US hub side by side. A tag: **Tag inspector > Radio profile**, which lists both bands. A band that was set on a tag is stored and wins over the default of any image flashed later; a factory reset forgets it.
 - **On the wire** both are one byte, the *radio code*: `0x10` for US plus the profile. `F10` puts the hub on US profile 0; `SM_OP_SET_RADIO` and the poll carry the same byte. Older firmware refuses codes from `0x10` up.
 - **Fallback stays in the band.** A tag that loses its hub tries profile 0 of its own band, never the other band. After a band change it is only heard once a hub is on that band; if a tag seems lost, switch the hub to the other band for a while.
 
@@ -36,7 +36,7 @@ The server tracks hub transmit air time against the active profile's hourly budg
    - Either per tag in **Tag inspector → Radio profile**, or for every 1.1.0-63 tag at once via **Settings → Hub → Queue this profile for every tag** (`POST /api/radio/move`).
    - Each tag receives `SM_OP_SET_RADIO` at its next check-in, stores the profile in its SPI flash config record, and restarts into the new profile.
    - Note: once a tag switches, it goes quiet on profile 0 until the hub moves too.
-4. **Move the hub** to the new profile in **Settings → Hub → Hub radio profile** and save.
+4. **Move the hub** to the new profile in **Settings → Hub → Hub radio profile** and save, or only one hub in **Hubs → the hub → Radio band and channel**.
    - The server sends `F<nn>` to the hub (and re-sends it automatically whenever the port opens or the hub resets).
    - Tags already switched to the new profile begin checking in immediately.
 5. **Collect any stragglers**:

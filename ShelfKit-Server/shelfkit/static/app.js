@@ -2862,6 +2862,72 @@ function hubRow(label, value, action, onClick) {
   return row;
 }
 
+const BAND_NAMES = { eu: "EU \u00b7 868 MHz", us: "US \u00b7 915 MHz" };
+
+/** Store this hub's own band and channel; the server sends them to the hub at once. */
+async function saveHubRadio(pane, options) {
+  try {
+    const response = await fetch(`/api/pane/${pane.key}/radio`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(options),
+    });
+    const result = await response.json();
+    signatures.hubRows = null;
+    if (result.state) render(result.state);
+    if (!result.ok) throw new Error(result.error || "the server refused it");
+    toast(result.sent ? `${paneTitle(pane)}: radio set.` : "Saved. The hub gets it when its port opens.");
+  } catch (err) {
+    signatures.hubRows = null;
+    render(state);
+    toast(`Radio of ${paneTitle(pane)}: ${err.message}`, "bad");
+  }
+}
+
+/** This hub's own radio band and channel. Only for hubs with the 868/915 MHz radio. */
+function hubRadioRow(pane) {
+  const caps = pane.caps || {};
+  const euOnly = !!caps.banner && !caps.band_set;     // firmware from before 1.2.0-85
+  const setting = prefs.hub_band && prefs.hub_band !== "auto" ? prefs.hub_band : null;
+  const band = pane.band || setting || caps.band || "eu";
+  const now = caps.banner ? `Now ${(caps.band || "eu").toUpperCase()}, ${pane.airtime.radio_label}. ` : "";
+  const row = hubRow("Radio band and channel", now + (euOnly
+    ? "This hub's firmware is EU only: flash shelfkit-galileo-latest.hex (1.2.0-85 or later) for the US band."
+    : "Tags only hear a hub on their own band and channel. Move the tags first, then the hub."));
+
+  const pick = (id, name, options, value) => {
+    const select = el("select", "hub-radio");
+    select.id = id;
+    select.setAttribute("aria-label", name);
+    select.append(...options);
+    select.value = value;
+    select.addEventListener("change", () => {
+      const options_ = { band: bands.value, profile: channels.value === "" ? "" : Number(channels.value) };
+      bands.disabled = channels.disabled = true;      // also lets the rows be drawn again
+      saveHubRadio(pane, options_);
+    });
+    return select;
+  };
+  const choice = (value, label) => {
+    const option = el("option", null, label);
+    option.value = value;
+    return option;
+  };
+  const bands = pick("hub-band", "Radio band of this hub", [
+    choice("", `Band as in Settings (${setting ? setting.toUpperCase() : "built into the hub"})`),
+    ...Object.entries(BAND_NAMES).map(([value, label]) => choice(value, label)),
+  ], pane.band || "");
+  bands.options[2].disabled = euOnly;
+  const channels = pick("hub-channel", "Radio channel of this hub", [
+    choice("", `Channel as in Settings (${prefs.hub_radio ?? 0})`),
+    ...profileOptions(band, (id) => id),
+  ], pane.profile ?? "");
+  const both = el("div", "hub-radios");
+  both.append(bands, channels);
+  row.append(both);
+  return row;
+}
+
 function renderHubDetail(pane, allRows) {
   const health = paneHealth(pane);
   const hub = isHubPane(pane);
@@ -2890,8 +2956,14 @@ function renderHubDetail(pane, allRows) {
   const silent = rows.filter((row) => row.status === "silent").length;
   const rowSig = JSON.stringify([pane.key, pane.port, pane.baud, pane.open, pane.status, pane.dtr,
     pane.lines, rows.length, silent, heartbeatText(pane),
-    Math.round(pane.airtime?.percent || 0), pane.airtime?.armed || 0]);
-  if (signatures.hubRows !== rowSig) {
+    Math.round(pane.airtime?.percent || 0), pane.airtime?.armed || 0,
+    pane.band, pane.profile, pane.airtime?.radio_label, pane.airtime?.band, pane.caps?.banner,
+    pane.caps?.band_set, prefs.hub_band, prefs.hub_radio, !!state.radio_profiles]);
+  // drawing the rows again would close the list while you pick from it
+  const active = document.activeElement;
+  const picking = !!active?.classList.contains("hub-radio") && !active.disabled;
+  if (signatures.hubRows !== rowSig && (!picking || signatures.hubRowsKey !== pane.key)) {
+    signatures.hubRowsKey = pane.key;
     signatures.hubRows = rowSig;
     const open = () => pickHubsView(pane.key, "console");
     const list = [
@@ -2909,8 +2981,9 @@ function renderHubDetail(pane, allRows) {
       list.push(hubRow("Tags",
         `${plural(rows.length, "tag")} check in through this hub${silent ? `, ${silent} silent` : ""}`,
         "Show on Fleet", () => { location.hash = "#fleet"; }));
-      const air = pane.airtime;
+      const air = pane.airtime;             // none for a 2.4 GHz hub
       if (air) {
+        list.push(hubRadioRow(pane));
         list.push(hubRow("Radio air time",
           `${air.last_hour_s.toFixed(1)} s sent in the last hour, ${air.percent}% of the ${air.budget_s} s `
           + `per hour radio profile ${air.radio} allows (${air.radio_label}) · ${plural(air.armed, "tag")} flagged for data. `

@@ -345,6 +345,8 @@ class Pane:
         # and over a port on the command line, until "Add hub" brings it back.
         self.removed = False
         self.label: str | None = None       # the user's own name for this hub ("Living room")
+        self.band: str | None = None        # this hub's own "eu" | "us"; None = as in Settings
+        self.profile: int | None = None     # ... and its own radio profile (the channel)
         # the last heartbeat: state None (not checked) | "checking" | "ok" | "fail"
         self.heartbeat: dict = {"state": None, "at": None, "ms": None, "why": None}
         # the hub LED setting this hub has confirmed ("OK led 0|1"); None = not sent since
@@ -375,6 +377,8 @@ class Pane:
             "key": self.key,
             "name": self.spec.name,
             "label": self.label,
+            "band": self.band,
+            "profile": self.profile,
             "port": self.spec.port,
             "baud": self.spec.baud,
             "live_baud": worker.live_baud,
@@ -538,6 +542,10 @@ class App:
             pane.hub_role = pane.added or bool(saved.get(f"pane.{key}.hub"))
             baud = saved.get(f"pane.{key}.baud")
             pane.label = str(saved.get(f"pane.{key}.label") or "") or None
+            band = saved.get(f"pane.{key}.band")
+            pane.band = band if band in hubhost.RADIO_BANDS else None
+            profile = saved.get(f"pane.{key}.profile")
+            pane.profile = profile if profile in hubhost.RADIO_PROFILES else None
             if saved.get(f"pane.{key}.removed"):
                 pane.removed = True
                 pane.spec.port = pane.worker.spec.port = ""
@@ -1885,6 +1893,51 @@ class App:
                     + (f"renamed to {label}" if label else "has no name of its own any more"))
         return {"ok": True, "key": key}
 
+    def set_hub_radio(self, key: str, options: dict) -> dict:
+        """This hub's own "band" and "profile" (the channel), kept over its resets and ours.
+        A missing one stays as it is; None or "" = the one from Settings. Sent at once when
+        the hub's port is open, else when it opens."""
+        pane = self.panes.get(key)
+        if pane is None or not self.is_hub(key):
+            return {"ok": False, "error": f"no hub {key}"}
+        band = options.get("band", pane.band) or None
+        if band is not None and band not in hubhost.RADIO_BANDS:
+            return {"ok": False, "error": f"unknown radio band {band}"}
+        profile = options.get("profile", pane.profile)
+        if profile in (None, ""):
+            profile = None
+        elif isinstance(profile, bool) or profile not in hubhost.RADIO_PROFILES:
+            return {"ok": False, "error": f"unknown radio profile {profile}"}
+        if self._hub_radio_kind(key) not in (None, "axsem"):
+            return {"ok": False, "error": "this hub's radio has no 868/915 MHz band"}
+        caps = self.pane_caps.get(key) or {}
+        if caps.get("banner"):
+            if band not in (None, "eu") and not caps.get("band_set"):
+                return {"ok": False,
+                        "error": "this hub's firmware is EU only: flash 1.2.0-85 or later"}
+            if profile and caps.get("radio") is None:
+                return {"ok": False,
+                        "error": "this hub's firmware has one channel: flash 1.1.0-63 or later"}
+        pane.band, pane.profile = band, profile
+        self._save_setting(f"pane.{key}.band", band or "")
+        self._save_setting(f"pane.{key}.profile", profile)
+        self._event("settings", None, f"{pane.label or pane.spec.name} radio: band "
+                    f"{band.upper() if band else 'as in Settings'}, profile "
+                    f"{'as in Settings' if profile is None else profile}")
+        if not pane.worker.is_open:
+            return {"ok": True, "key": key, "sent": False}
+        result = self.sync_hub_radio(key)
+        if not result["ok"]:
+            return {"ok": False, "error": f"saved, but the hub did not switch: {result['error']}"}
+        return {"ok": True, "key": key, "sent": True}
+
+    def _hub_radio_want(self, key: str) -> int:
+        """The radio profile this hub should run: its own, else the one from Settings."""
+        pane = self.panes.get(key)
+        if pane is not None and pane.profile is not None:
+            return pane.profile
+        return int(self.prefs.get("hub_radio", 0) or 0)
+
     def _set_role(self, pane: Pane, hub: bool) -> None:
         pane.hub_role = hub
         if not pane.added:
@@ -1900,7 +1953,7 @@ class App:
             self._fastbaud_failed.discard(key)
         pane.worker.close()
         if self.store is not None:
-            for field in ("port", "baud", "removed", "hub_port", "label"):
+            for field in ("port", "baud", "removed", "hub_port", "label", "band", "profile"):
                 self.store.forget_setting(f"pane.{key}.{field}")
 
     def remove_pane(self, key: str) -> dict:
@@ -1922,7 +1975,7 @@ class App:
             # its tags find their hub again at their next poll
             self.tag_hub = {a: k for a, k in self.tag_hub.items() if k != key}
             pane.removed = True
-            pane.label = None
+            pane.label = pane.band = pane.profile = None
             pane.heartbeat = {"state": None, "at": None, "ms": None, "why": None}
             pane.spec.port = pane.worker.spec.port = ""
             self.status = f"{pane.spec.name} removed"
@@ -1940,6 +1993,8 @@ class App:
             self._save_setting(f"pane.{key}.port", "")
             self._save_setting(f"pane.{key}.hub_port", "")
             self._save_setting(f"pane.{key}.label", "")
+            self._save_setting(f"pane.{key}.band", "")
+            self._save_setting(f"pane.{key}.profile", None)
             self._save_setting(f"pane.{key}.removed", True)
         self._event("settings", None, f"{pane.spec.name} removed"
                     + (f" (was {old_port})" if old_port else ""))
@@ -2206,15 +2261,16 @@ class App:
             self.sync_hub_led(key=key)
 
     def sync_hub_radio(self, key: str | None = None) -> dict:
-        """Put every Axsem hub (or only `key`) on the band and radio profile from Settings
+        """Put every Axsem hub (or only `key`) on its own band and radio profile, else
+        on those from Settings
         (F<hh>) when its banner says it runs another. A hub without profiles (no radio= in the banner) is left alone
         unless the setting asks for one it cannot run."""
         if key is None:
             results = [self.sync_hub_radio(each) for each in self.hub_keys()]
             return results[0] if results else {"ok": False, "error": "no hub"}
-        want = int(self.prefs.get("hub_radio", 0) or 0)
-        band = self.prefs.get("hub_band") or "auto"
+        want = self._hub_radio_want(key)
         pane = self.panes.get(key)
+        band = (pane.band if pane else None) or self.prefs.get("hub_band") or "auto"
         if pane is None or not pane.worker.is_open:
             return {"ok": False, "error": "no open hub port"}
         caps = self.hub_capabilities(probe=True, key=key)
@@ -3885,7 +3941,7 @@ class App:
         return {"last_hour_s": round(total, 2), "budget_s": budget,
                 "percent": round(100 * total / budget, 1), "armed": armed,
                 "radio": profile, "radio_label": hubhost.radio_profile(profile, band)[0], "band": band,
-                "radio_want": int(self.prefs.get("hub_radio", 0) or 0)}
+                "radio_want": self._hub_radio_want(key)}
 
     def _air_for(self, payloads: list[bytes], attempts: int, key: str) -> None:
         """Book a command's frames: each once, plus the extra attempts the hub reported."""

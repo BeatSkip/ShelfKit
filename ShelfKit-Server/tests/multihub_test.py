@@ -229,6 +229,34 @@ def test_band(tmp: Path) -> None:
     a.say(GALILEO_BAND)                             # it was reset: back on EU profile 0
     check("a hub that was reset is put back", wait_for(lambda: "F11" in a.written, 8.0), a.written)
 
+    a.written.clear()
+    done = app.set_hub_radio("a", {"band": "eu"})
+    check("a hub's own band wins over Settings", done["ok"] and "F01" in a.written
+          and app._hub_band("a") == "eu", (done, a.written))
+    check("and is in the page's state",
+          next(p for p in app.state()["panes"] if p["key"] == "a")["band"] == "eu")
+    a.banner = GALILEO_BAND.replace("band=eu", "band=us")
+    a.written.clear()
+    a.say(a.banner)
+    check("and is sent again after a reset", wait_for(lambda: "F01" in a.written, 8.0), a.written)
+    check("and is stored", store.settings().get("pane.a.band") == "eu")
+    check("a 2.4 GHz hub has no band", not app.set_hub_radio("b", {"band": "us"})["ok"])
+    check("an unknown hub band is refused", not app.set_hub_radio("a", {"band": "jp"})["ok"])
+    app.pane_caps["a"]["band_set"] = False
+    check("EU-only firmware is not told US", not app.set_hub_radio("a", {"band": "us"})["ok"]
+          and app.panes["a"].band == "eu")
+    app.pane_caps["a"]["band_set"] = True
+    a.written.clear()
+    check("its own channel wins too", app.set_hub_radio("a", {"profile": 5})["ok"]
+          and "F05" in a.written and app.airtime("a")["radio"] == 5 == app.airtime("a")["radio_want"], a.written)
+    check("the other hubs keep the one from Settings", app._hub_radio_want("b") == 1)
+    check("an unknown channel is refused", not app.set_hub_radio("a", {"profile": 9})["ok"])
+    check("both are stored", (store.settings().get("pane.a.band"), store.settings().get("pane.a.profile")) == ("eu", 5))
+    app.set_hub_radio("a", {"profile": ""})
+    a.written.clear()
+    check("cleared: the band from Settings again", app.set_hub_radio("a", {"band": ""})["ok"]
+          and "F11" in a.written, a.written)
+
     a.poll(CALLISTO, 0x14, " fw=1.1.1-84 avg=20uA life=900d radio=0 pf=00")
     check("a Callisto from before the setting counts as US",
           wait_for(lambda: app.tag_meta.get(CALLISTO, {}).get("radio") == 0x10), app.tag_meta)

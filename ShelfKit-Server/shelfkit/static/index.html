@@ -847,7 +847,8 @@
                 <option value="us">US · 915 MHz</option>
             </select>
           </label>
-          <p class="hint">Use the band that is allowed in your country. "Built into the hub"
+          <p class="hint">For every hub that has no band of its own (Hubs > a hub > Radio band and channel).
+            Use the band that is allowed in your country. "Built into the hub"
             leaves the hub on the band its firmware starts on (build-all.py --band). The hub and its tags must
             be on the same one. Europa starts on EU and Callisto on US, the band its antenna is
             made for; the other band works with less range. Changing it needs firmware 1.2.0-85
@@ -863,7 +864,7 @@
                 <option value="6">6 · 868.5 MHz (1 %)</option>
             </select>
           </label>
-          <p class="hint">The channel the hub talks on, sent with the band as F&lt;nn&gt; when you save and after it
+          <p class="hint">The channel for every hub that has none of its own, sent with the band as F&lt;nn&gt; when you save and after it
             resets (hub firmware 1.1.0-63). Tags only hear it on the same profile: queue it for
             the tags first, let them check in, then move the hub. A tag left behind finds the
             hub again on profile 0 after 6 missed check-ins.</p>

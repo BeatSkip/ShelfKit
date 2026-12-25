@@ -7,7 +7,7 @@
 | **Kind** | hub |
 | **Model** | a Europa board (Vusion 2.6" UU340) running hub firmware; a Callisto board (2.2") should do too, not tried yet, on a USB-serial adapter |
 | **MCU** | AX8052F143 (see [europa.md](europa.md)) |
-| **Radio** | AX5043, EU (868/869 MHz) or US (913-917 MHz) band with radio profiles 0-6 each, switched by the server (`F<hh>`, Settings > Hub). One firmware for both; `build-all.py --band us` only changes the band it starts on |
+| **Radio** | AX5043, EU (868/869 MHz) or US (913-917 MHz) band with radio profiles 0-6 each, switched by the server (`F<hh>`; per hub under Hubs > the hub > Radio band and channel, defaults under Settings > Hub). One firmware for both; `build-all.py --band us` only changes the band it starts on |
 | **Panel** | 2.6" or 2.2", a setting since 1.2.0-86 (**Hubs > the hub's own panel > Panel**, sent as `E0`/`E1`; the 2.2" is untested). On since 1.1.1-82 (`HUB_DISPLAY 1`): the hub collects the picture in its flash and draws it while the PC is quiet (a full refresh, ~20 s) |
 | **Power** | USB, through the adapter |
 | **Firmware** | `ShelfKit-Firmware/probes/galileo` (build-all `galileo`) |
