@@ -156,16 +156,7 @@
 
   // ── the prompt bar ───────────────────────────────────────────────────────
   function renderPrompt() {
-    const who = D.ai;
-    const el = $("dev-ai");
-    if (!who || who.error) {
-      const why = who && who.error ? who.error.replace(/: add .*$/, "") : "No AI service set up";
-      el.innerHTML = `${esc(why.charAt(0).toUpperCase() + why.slice(1))}.
-        <a href="#settings" data-ai-settings>Set one up</a>`;
-    } else {
-      el.innerHTML = `${esc(who.label)} · <code>${esc(who.model)}</code> ·
-        <a href="#settings" data-ai-settings>change</a>`;
-    }
+    aiModel($("dev-ai"), D.ai || { error: "no AI service is set up" });
     const running = D.job && D.job.status === "running";
     $("dev-send").disabled = running || !D.app;
     $("dev-send").textContent = running ? "Working…" : "Send";
@@ -1478,6 +1469,7 @@
     return el && !el.hidden;
   };
 
+  window.openAiSettings = openAiSettings;
   function openAiSettings() {
     location.hash = "#settings";
     if (typeof showSettingsTab === "function") showSettingsTab("ai");
@@ -1502,6 +1494,8 @@
     }
     location.hash = "#develop";
   };
+
+  document.addEventListener("ai-choice", (event) => { D.ai = event.detail; });
 
   // ── Settings › AI services ───────────────────────────────────────────────
   const AI = { data: null, note: {}, sign: {} };     // sign: what "Check sign-in" said
@@ -1566,6 +1560,7 @@
 
   function renderAi() {
     const d = AI.data;
+    if (d.current) aiModel.set(d.current);          // the chats show what was changed here
     $("ai-accounts").innerHTML = d.providers.map((p) => {
       const note = AI.note[p.id];
       if (p.kind === "program") return programCard(p, d.default, note);
@@ -1754,7 +1749,7 @@
               placeholder="any site; e.g. docs.python.org, open-meteo.com" spellcheck="false"></label>
         </div>
         <div class="setting-fields">
-          <label>Effort (Claude 5 models)
+          <label>Effort (also in the AI chat boxes)
             <select data-set="effort">${d.efforts.map((e) => `<option ${e === d.effort ? "selected" : ""}>${e}</option>`).join("")}</select></label>
           <label>Rounds to fix its own errors
             <input type="number" min="0" max="5" step="1" data-set="repair_rounds" value="${d.repair_rounds}"></label>

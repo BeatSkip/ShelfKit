@@ -186,9 +186,59 @@ def main() -> None:
     said = error("", "vibe")
     check("a model it does not offer is refused", "small, large" in said, said)
 
+    test_choice(s, calls)
     cli.program = lambda provider: None
     check("not installed is said", "not installed" in ai.describe(s, "claude-code")["error"])
     s.close()
+
+
+def test_choice(s, calls) -> None:
+    """The model and effort picker in the AI chats."""
+    os.environ["FAKE_MODE"] = ""
+    s.set_setting(ai.EFFORT_KEY, None)
+    s.set_setting("develop_config", {"effort": "low"})
+    check("the effort set before the picker existed still counts", ai.effort(s) == "low")
+    for p in ("claude-code", "vibe"):
+        ai.save(s, p, {"enabled": True})
+    ai.save(s, "vibe", {"model": "large"})
+    got = ai.choices(s)
+    check("only services that are ready are offered", [x["id"] for x in got["services"]] == ["claude-code", "vibe"], got)
+    got = ai.choose(s, "claude-code", "claude-sonnet-5-6", "xhigh")
+    now = got["current"]
+    check("a pick is kept", (now["provider"], now["model"], now["effort"])
+          == ("claude-code", "claude-sonnet-5-6", "xhigh") and ai.describe(s) == now, now)
+    calls()
+    ai.ask(s, "sys", [{"role": "user", "content": "x"}])
+    args = calls()[0]["args"]
+    check("and used for the next request", args[args.index("--model") + 1] == "claude-sonnet-5-6"
+          and args[args.index("--effort") + 1] == "xhigh", args)
+    ai.ask(s, "sys", [{"role": "user", "content": "x"}], provider="claude-code", model="claude-haiku-5-5", effort="low")
+    args = calls()[0]["args"]
+    check("a request keeps what it was started with", args[args.index("--model") + 1] == "claude-haiku-5-5"
+          and args[args.index("--effort") + 1] == "low", args)
+    got = ai.choose(s, effort="medium")
+    check("the effort alone can change", got["current"]["model"] == "claude-sonnet-5-6"
+          and got["current"]["effort"] == "medium", got["current"])
+    from shelfkit.inkservices import devconfig
+    check("Settings shows the same effort", devconfig.get(s)["effort"] == "medium")
+    devconfig.update(s, {"effort": "max", "repair_rounds": 1})
+    check("and can change it", ai.effort(s) == "max")
+    ai.models(s, "claude-code")
+    mine = ai.choices(s)["services"][0]
+    check("a loaded list is remembered, with the chosen model in it", mine["loaded"]
+          and [m["id"] for m in mine["models"]] == ["claude-opus-5-6", "claude-haiku-5-5", "claude-sonnet-5-6"], mine)
+    got = ai.choose(s, "vibe", "small")
+    check("a model without effort levels has none", got["current"]["effort"] is None
+          and got["services"][1]["models"][0]["efforts"] == [], got["current"])
+    check("OpenAI's reasoning models take three levels", ai.efforts_of("openai", "gpt-5") == ["low", "medium", "high"]
+          and ai.efforts_of("openai", "gpt-4o") == [] and ai._effort_for("openai", "gpt-5", "max") == "high")
+    for bad in ({"provider": "openai"}, {"effort": "huge"}, {"model": "x"}, {"provider": "vibe", "model": "a b"}):
+        try:
+            ai.choose(s, **bad)
+            check(f"refused: {bad}", False)
+        except ai.AIError:
+            check(f"refused: {bad}", True)
+    check("a refused pick changes nothing", ai.describe(s)["model"] == "small" and ai.effort(s) == "max")
 
 
 main()

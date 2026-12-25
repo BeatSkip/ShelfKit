@@ -46,6 +46,11 @@ long-lived poll connection per browser tab. The API is small and boring:
                                    (a key that does not exist yet makes a hub pane with that key)
     POST /api/hubs/add             {"port": "COM5", "baud": 115200, "name": ""} add another hub;
                                    answers with its pane "key"
+    POST /api/hubs/order           {"keys": ["b", "a"]} the order the Hubs screen lists them in
+    POST /api/hubs/connect         open every enabled hub, check that it answers, reset it if not;
+                                   progress is in the state's "hub_connect"
+    POST /api/pane/<key>/enable    {"enabled": false} close a hub and keep it closed, settings
+                                   kept; true opens it again
     POST /api/pane/<key>/port      {"port": "COM5", "baud": 115200} move a listed pane to that port
     POST /api/pane/<key>/rename    {"label": "Living room"}  your own name for a hub; "" = none
     POST /api/pane/<key>/radio     {"band": "eu"|"us"|"", "profile": 0..6|""}  this hub's own; "" = as in Settings
@@ -106,6 +111,7 @@ ASSETS = {
     "/app.js": "app.js",
     "/apps.js": "apps.js",               # the Apps screen
     "/templates.js": "templates.js",     # the Templates screen and the Fleet popout
+    "/aimodel.js": "aimodel.js",         # the model and effort picker in those chats
     "/airefs.js": "airefs.js",           # pictures pasted in the AI chats (Templates, Develop)
     "/develop.js": "develop.js",         # the Develop screen, Settings > AI services
     "/codeedit.js": "codeedit.js",       # its highlighter and go-to-definition
@@ -524,6 +530,10 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/hubs/add":
                 return self._pane_result(self.app.add_hub(
                     body.get("port"), body.get("baud"), body.get("name")))
+            if path == "/api/hubs/order":
+                return self._pane_result(self.app.set_hub_order(body.get("keys")))
+            if path == "/api/hubs/connect":
+                return self._pane_result(self.app.connect_hubs())
             if len(parts) == 4 and parts[1] == "pane":
                 return self._pane_command(parts[2], parts[3], body)
         except Exception as exc:  # noqa: BLE001 - a bad request must not kill the server
@@ -552,6 +562,10 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 result = self.app.change_port(key, body.get("port"), body.get("baud"))
             return self._pane_result(result)
+        elif action == "enable":
+            if not isinstance(body.get("enabled"), bool):
+                return self._error("enabled must be true or false")
+            return self._pane_result(self.app.set_hub_enabled(key, body["enabled"]))
         elif action == "rename":
             return self._pane_result(self.app.rename_hub(key, str(body.get("label") or "")))
         elif action == "radio":

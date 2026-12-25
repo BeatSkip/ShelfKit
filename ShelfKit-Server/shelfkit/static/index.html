@@ -471,6 +471,8 @@
         <span class="grow"></span>
         <button id="copy-logs" class="quiet" type="button">Copy logs</button>
         <a id="save-log" class="button quiet" href="/api/log" download="shelfkit-log.txt">Save log</a>
+        <button id="hubs-connect" type="button"
+                title="Open every enabled hub, check that it answers, and reset it if it doesn't">Connect all</button>
         <button id="hubs-add" class="primary" type="button"
                 title="Pick the serial port of a hub and open it. Several hubs can run side by side.">Add hub</button>
       </div>
@@ -500,7 +502,7 @@
               <div class="table-wrap">
                 <table class="grid hubs-table">
                   <thead>
-                    <tr><th>Hub</th><th>Type</th><th>Port</th><th class="num">Tags</th><th class="num">Silent</th><th>Status</th></tr>
+                    <tr><th>Hub</th><th>Type</th><th>Port</th><th class="num">Tags</th><th class="num">Silent</th><th>Status</th><th><span class="visually-hidden">Enable or disable</span></th></tr>
                   </thead>
                   <tbody id="hubs-rows"></tbody>
                 </table>
@@ -528,6 +530,7 @@
                 <span id="hub-sub" class="dim"></span>
               </div>
               <span id="hub-pill" class="pill"></span>
+              <button id="hub-enable" type="button"></button>
               <button id="hub-rename" type="button"
                       title="Give this hub a name of your own">Rename</button>
               <button id="hub-port" type="button"
@@ -765,8 +768,8 @@
             <div class="dev-prompt-foot">
               <span class="dev-sees"><span class="dev-sees-label">The AI sees</span><span id="dev-sees"></span></span>
               <span class="spacer"></span>
-              <span class="hint" id="dev-ai"></span>
               <kbd title="Send with Ctrl+Enter; Ctrl+K jumps here">Ctrl+Enter</kbd>
+              <span id="dev-ai"></span>
               <button class="primary" id="dev-send" type="submit">Send</button>
             </div>
           </form>
@@ -1276,6 +1279,7 @@
   <script src="/diag.js"></script>
   <script src="/diagfleet.js"></script>
   <script src="/airefs.js"></script>
+  <script src="/aimodel.js"></script>
   <script src="/apps.js"></script>
   <script src="/codeedit.js"></script>
   <script src="/develop.js"></script>

@@ -100,9 +100,11 @@
     input.multiple = true;
     input.hidden = true;
     input.addEventListener("change", () => { add([...input.files]); input.value = ""; });
-    const pick = el("button", "quiet ai-pick", "Add picture");
+    const pick = el("button", "quiet ai-pick");
     pick.type = "button";
-    pick.title = "Or paste or drop one here. Links in your message are opened and read";
+    pick.innerHTML = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11.5l-8.2 8.2a5 5 0 0 1-7.1-7.1l8.5-8.5a3.3 3.3 0 0 1 4.7 4.7l-8.5 8.5a1.7 1.7 0 0 1-2.4-2.4l7.8-7.8"/></svg>';
+    pick.setAttribute("aria-label", "Add picture");
+    pick.title = "Add picture. Or paste or drop one here. Links in your message are opened and read";
     pick.addEventListener("click", () => input.click());
     foot.prepend(pick, input);
 

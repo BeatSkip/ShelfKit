@@ -430,16 +430,10 @@
     E.send.type = "submit";
     E.undo = button("Undo the last AI change", "quiet", undoAi);
     const foot = el("div", "dev-prompt-foot");
-    const who = el("span", "hint");
-    if (T.list.ai.error) {
-      const link = el("a", null, "Settings › AI services");
-      link.href = "#settings";
-      who.append("Needs an AI service: add a key under ", link, ".");
-      E.send.disabled = true;
-    } else {
-      who.textContent = `${T.list.ai.label}, ${T.list.ai.model}`;
-    }
-    foot.append(who, el("span", "grow"), E.undo, E.send);
+    const who = el("span");
+    aiModel(who, T.list.ai);
+    E.send.disabled = Boolean(T.list.ai.error);
+    foot.append(el("span", "grow"), E.undo, who, E.send);
     form.append(E.ask, foot);
     E.refs = aiRefs(form, E.ask, foot);
     form.addEventListener("submit", (event) => { event.preventDefault(); askAi(); });
@@ -470,6 +464,11 @@
     if (status) E.chat.append(el("p", bad ? "warning" : "hint", status));
     E.undo.hidden = !T.undo.length || Boolean(T.job);
   }
+
+  document.addEventListener("ai-choice", (event) => {
+    if (T.list) T.list.ai = event.detail;
+    if (E.send) E.send.disabled = Boolean(T.job || event.detail.error);
+  });
 
   async function askAi() {
     const prompt = E.ask.value.trim();

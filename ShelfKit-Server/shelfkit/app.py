@@ -95,6 +95,7 @@ HUB_BAND_TAG_BOARD = {"eu": 0x11, "us": 0x14}
 # through another hub within this long does not move it.
 HUB_STICKY_S = 2.0
 HUBS_SETTING = "hubs.added"       # the panes added on the Hubs screen: [{"key", "name"}]
+HUB_ORDER_SETTING = "hubs.order"  # the order the Hubs screen lists them in: [pane key, ...]
 RESTART_OPEN_SETTING = "restart.open"  # one-shot: pane keys that were open before a restart
 RE_PANE_KEY = re.compile(r"[a-z0-9]{1,16}")
 MAX_PANES = 12
@@ -269,6 +270,7 @@ RE_PONG = re.compile(r"^PONG\b")
 RE_LED_OK = re.compile(r"^OK led ([01])")
 # Lines only a hub prints: seeing one proves the port is a hub, so it may be sent a heartbeat.
 # (A tag's debug port is never sent one: its UART RX pin is also the panel's reset.)
+RE_HUB_BOOT = re.compile(r"^\*\*\* ShelfKit hub")
 RE_HUB_LINE = re.compile(r"^(POLL src=|RSP |PONG\b|SENT |\*\*\* ShelfKit hub)")
 # The heartbeat: 'P' must answer 'PONG'. Sent when the hub's port opens, then whenever the hub
 # has said nothing for HEARTBEAT_QUIET_S (tags may poll only every few minutes, or not at all).
@@ -284,6 +286,9 @@ RE_BOOTLOADER = re.compile(r"^AX8052 Bootloader")
 RE_FIRMWARE = re.compile(r"^\*\*\* ShelfKit ")
 # How long after a reset pulse we still attribute a boot banner to that reset.
 RESET_ATTRIBUTION_S = 4.0
+# Connect all: how long a hub gets to print its banner after a reset, and to come to a verdict
+CONNECT_BOOT_S = 4.0
+CONNECT_CHECK_S = 25.0
 PORT_LIST_TTL_S = 2.0  # cache list_ports(): it is an OS enumeration, not free
 
 
@@ -344,6 +349,9 @@ class Pane:
         # Removed on the Hubs screen: no port, not opened, not listed, also across restarts
         # and over a port on the command line, until "Add hub" brings it back.
         self.removed = False
+        # Disabled on the Hubs screen: keeps its port and settings, but the port stays closed,
+        # also across restarts, until it is enabled again.
+        self.disabled = False
         self.label: str | None = None       # the user's own name for this hub ("Living room")
         self.band: str | None = None        # this hub's own "eu" | "us"; None = as in Settings
         self.profile: int | None = None     # ... and its own radio profile (the channel)
@@ -387,6 +395,7 @@ class Pane:
             "dtr": worker.dtr,
             "rts": worker.rts,
             "removed": self.removed,
+            "disabled": self.disabled,
             # reset/boot on Raspberry Pi GPIO pins instead of RTS/DTR, e.g. "reset=GPIO17, ..."
             "gpio": _gpio_text(self.spec.port),
             "lines": worker.rx_lines,
@@ -474,6 +483,10 @@ class App:
         self.keys: list[str] = []
         self.panes: dict[str, Pane] = {}
         self._restart_open: list[str] = []
+        self.hub_order: list[str] = []          # how the Hubs screen lists them; see hub_list()
+        # the last "Connect all": {"active", "at", "hubs": {key: {"state", "text"}}}
+        self.hub_connect: dict = {"active": False, "at": None, "hubs": {}}
+        self._connect_reset = threading.Lock()  # resets one at a time: see _connect_hub()
         for i, spec in enumerate(specs):
             key = pane_key(spec.name, i)
             self.keys.append(key)
@@ -492,11 +505,12 @@ class App:
             for key in list(self.keys):
                 if key == self.tag_key() and not self.prefs["show_tag_port"]:
                     continue                 # hidden in Settings: leave that port alone
-                if self.panes[key].removed:
-                    continue                 # removed on the Hubs screen
+                if self.panes[key].removed or self.panes[key].disabled:
+                    continue                 # removed or disabled on the Hubs screen
                 to_open.append(key)
         for key in self._restart_open:
-            if key in self.panes and not self.panes[key].removed and key not in to_open:
+            if (key in self.panes and not self.panes[key].removed
+                    and not self.panes[key].disabled and key not in to_open):
                 to_open.append(key)
         for key in to_open:
             self.open_pane(key)
@@ -538,6 +552,9 @@ class App:
             if isinstance(restart_open, list):
                 self._restart_open = [str(k) for k in restart_open if isinstance(k, str)]
         self._restore_hubs(saved)
+        order = saved.get(HUB_ORDER_SETTING)
+        if isinstance(order, list):
+            self.hub_order = [k for k in order if isinstance(k, str)]
         for key, pane in self.panes.items():
             port = saved.get(f"pane.{key}.port")
             pane.hub_role = pane.added or bool(saved.get(f"pane.{key}.hub"))
@@ -547,6 +564,7 @@ class App:
             pane.band = band if band in hubhost.RADIO_BANDS else None
             profile = saved.get(f"pane.{key}.profile")
             pane.profile = profile if profile in hubhost.RADIO_PROFILES else None
+            pane.disabled = bool(saved.get(f"pane.{key}.disabled"))
             if saved.get(f"pane.{key}.removed"):
                 pane.removed = True
                 pane.spec.port = pane.worker.spec.port = ""
@@ -1427,13 +1445,18 @@ class App:
     def hub_key(self) -> str:
         """The primary hub, used for anything that is not about one tag: the pane named
         'hub', else the first known to be a hub, else the first that received anything,
-        else the first pane. A removed one counts only when there is nothing better."""
+        else the first pane. A disabled or removed one counts only when there is nothing
+        better, and a disabled hub still goes before a port that may not be one."""
         with self.lock:
             named = [k for k in self.keys
                      if self.panes[k].spec.name.strip().lower() == "hub"]
-            live = [k for k in self.keys if not self.panes[k].removed]
+            listed = [k for k in self.keys if not self.panes[k].removed]
+            live = [k for k in listed if not self.panes[k].disabled]
+            known = [k for k in listed if self.panes[k].hub_seen or self.panes[k].hub_role]
             for group in ([k for k in named if k in live],
-                          [k for k in live if self.panes[k].hub_seen or self.panes[k].hub_role],
+                          [k for k in known if k in live],
+                          [k for k in named if k in listed],
+                          known,
                           named,
                           [k for k in self.keys if self.panes[k].worker.rx_lines]):
                 if group:
@@ -1458,6 +1481,30 @@ class App:
             first = self.hub_key()
             hubs = [k for k in self.keys if self.is_hub(k) and not self.panes[k].removed]
             return sorted(hubs, key=lambda k: k != first)
+
+    def hub_list(self) -> list[str]:
+        """Every hub pane that is not removed, in the order the user gave them; one that has
+        no place yet comes last. Only for showing: which hub is the primary one does not
+        depend on it."""
+        with self.lock:
+            place = {key: i for i, key in enumerate(self.hub_order)}
+            hubs = [k for k in self.keys if self.is_hub(k) and not self.panes[k].removed]
+            return sorted(hubs, key=lambda k: place.get(k, len(place)))
+
+    def set_hub_order(self, keys) -> dict:
+        """List the hubs in this order. Hubs left out keep their order, after the others."""
+        if not isinstance(keys, list) or not all(isinstance(k, str) for k in keys):
+            return {"ok": False, "error": "keys must be a list of pane keys"}
+        with self.lock:
+            known = self.hub_list()
+            unknown = [k for k in keys if k not in known]
+            if unknown:
+                return {"ok": False, "error": f"no hub {unknown[0]}"}
+            wanted = list(dict.fromkeys(keys))
+            self.hub_order = wanted + [k for k in known if k not in wanted]
+            order = list(self.hub_order)
+        self._save_setting(HUB_ORDER_SETTING, order)
+        return {"ok": True}
 
     def hub_key_for(self, addr: int | None = None) -> str:
         """The hub to reach a tag through: the one that last heard it, else (that one is
@@ -1681,8 +1728,11 @@ class App:
                 "tags": [[addr, count] for addr, count in sorted(self.tags.items())],
                 "tag_info": detail,
                 "hub": self.hub_key(),          # the primary one
+                "hub_order": self.hub_list(),
+                "hub_connect": {**self.hub_connect, "hubs": dict(self.hub_connect["hubs"])},
                 "hubs": [{name: p[name] for name in
-                          ("key", "name", "label", "title", "port", "open", "status", "radio_text",
+                          ("key", "name", "label", "title", "port", "open", "disabled", "status",
+                           "radio_text",
                            "tags", "caps", "heartbeat", "airtime")}
                          for p in pane_states if p["is_hub"] and not p["removed"]],
                 "display_hub": self.display_key(),
@@ -1739,6 +1789,10 @@ class App:
             with self.lock:
                 self.status = f"{pane.spec.name} is being used to flash, wait for it to finish"
             return
+        if pane.disabled:
+            with self.lock:
+                self.status = f"{pane.label or pane.spec.name} is disabled, enable it first"
+            return
         with self.lock:
             if port is not None and port.strip():
                 pane.spec.port = port.strip()
@@ -1769,6 +1823,8 @@ class App:
             self._unremove(pane)             # opening a port is adding the hub back
         self.gpio.apply(pane)                # the pane's GPIO pins follow it to a new port
         pane.worker.open()
+        if pane.disabled:                    # disabled while it was opening
+            pane.worker.close()
         with self.lock:
             self.status = f"{pane.spec.name}: {pane.worker.status}"
             opened = pane.worker.is_open
@@ -1956,7 +2012,8 @@ class App:
             self._fastbaud_failed.discard(key)
         pane.worker.close()
         if self.store is not None:
-            for field in ("port", "baud", "removed", "hub_port", "label", "band", "profile"):
+            for field in ("port", "baud", "removed", "hub_port", "label", "band", "profile",
+                          "disabled"):
                 self.store.forget_setting(f"pane.{key}.{field}")
 
     def remove_pane(self, key: str) -> dict:
@@ -1978,6 +2035,7 @@ class App:
             # its tags find their hub again at their next poll
             self.tag_hub = {a: k for a, k in self.tag_hub.items() if k != key}
             pane.removed = True
+            pane.disabled = False
             pane.label = pane.band = pane.profile = None
             pane.heartbeat = {"state": None, "at": None, "ms": None, "why": None}
             pane.spec.port = pane.worker.spec.port = ""
@@ -1998,6 +2056,7 @@ class App:
             self._save_setting(f"pane.{key}.label", "")
             self._save_setting(f"pane.{key}.band", "")
             self._save_setting(f"pane.{key}.profile", None)
+            self._save_setting(f"pane.{key}.disabled", False)
             self._save_setting(f"pane.{key}.removed", True)
         self._event("settings", None, f"{pane.spec.name} removed"
                     + (f" (was {old_port})" if old_port else ""))
@@ -2018,7 +2077,9 @@ class App:
             return {"ok": False, "error": f"{pane.spec.name} is already on {pane.spec.port}. "
                     "Remove it first"}
         self._new_device(key)                # another device: read its banner afresh
-        was_removed = pane.removed
+        was_removed, was_disabled = pane.removed, pane.disabled
+        if was_disabled:                     # adding it by hand is enabling it
+            self._set_disabled(pane, False)
         self.open_pane(key, port, baud)      # also un-removes it and claims its GPIO pins
         if not pane.worker.is_open:
             status = pane.worker.status
@@ -2028,6 +2089,8 @@ class App:
                 self.gpio.apply(pane)
                 self._save_setting(f"pane.{key}.removed", True)
                 self._save_setting(f"pane.{key}.port", "")
+            if was_disabled:
+                self._set_disabled(pane, True)
             return {"ok": False, "error": f"{port} didn't open: {status}"}
         self._event("settings", None, f"{pane.spec.name} added on {port}")
         return {"ok": True}
@@ -2060,6 +2123,20 @@ class App:
         was_open = pane.worker.is_open
         if was_open and same_port(old_port, port) and baud in (None, "", old_baud):
             return {"ok": True}
+        if pane.disabled:                    # write it down; it opens when it is enabled
+            if self._known_hub(key):
+                self._set_role(pane, True)   # still a hub, though the new port has not said so
+            if not same_port(old_port, port):
+                self._new_device(key)
+            with self.lock:
+                pane.spec.port = pane.worker.spec.port = port
+                pane.spec.baud = pane.worker.spec.baud = baud or old_baud
+                pane.spec.guessed = False
+            self.gpio.apply(pane)
+            self._save_setting(f"pane.{key}.port", pane.spec.port)
+            self._save_setting(f"pane.{key}.baud", pane.spec.baud)
+            self._event("settings", None, f"{pane.spec.name} moved to {port} (disabled)")
+            return {"ok": True}
         self._new_device(key)                # another device: read its banner afresh
         if was_open:
             pane.worker.close()
@@ -2089,6 +2166,162 @@ class App:
         pane.worker.close()
         with self.lock:
             self.status = f"{pane.spec.name}: closed"
+
+    def _set_disabled(self, pane: Pane, disabled: bool) -> None:
+        pane.disabled = disabled
+        self._save_setting(f"pane.{pane.key}.disabled", disabled)
+
+    def set_hub_enabled(self, key: str, enabled: bool) -> dict:
+        """Disable a hub: close its port and leave it closed, also across restarts, with its
+        name, port and radio settings kept. Enabling opens the port again; "open" says whether
+        that worked."""
+        pane = self.panes.get(key)
+        if pane is None or pane.removed:
+            return {"ok": False, "error": f"no hub {key}"}
+        title = pane.label or self._hub_title(key) or pane.spec.name
+        if enabled:
+            if pane.disabled:
+                self._set_disabled(pane, False)
+                self._event("settings", None, f"{title} enabled")
+            if pane.spec.port and not pane.worker.is_open:
+                self.open_pane(key)
+            return {"ok": True, "key": key, "open": pane.worker.is_open,
+                    "status": pane.worker.status if pane.spec.port else "no port set"}
+        if pane.disabled:
+            return {"ok": True, "key": key, "open": False}
+        if not self.is_hub(key):
+            return {"ok": False, "error": f"{pane.spec.name} is not a hub"}
+        if self.flash.active and self.flash.pane == key:
+            return {"ok": False, "error": f"{title} is being used to flash. "
+                    "Wait for it to finish"}
+        if self._transfer_running():
+            return {"ok": False, "error": "The hub is busy with a transfer. Wait for it first"}
+        self._set_disabled(pane, True)
+        pane.worker.close()
+        with self.lock:
+            self._forget_arms(key)           # what waits for its tags is armed again later
+            pane.heartbeat = {"state": None, "at": None, "ms": None, "why": None}
+            self.status = f"{title} disabled"
+        self._event("settings", None, f"{title} disabled")
+        return {"ok": True, "key": key, "open": False}
+
+    # ── connect all ────────────────────────────────────────────────────────
+    def connect_hubs(self) -> dict:
+        """Open every enabled hub, check that each answers, and reset one that does not. Runs
+        in the background, all hubs at once; /api/state has the progress in "hub_connect"."""
+        with self.lock:
+            if self.hub_connect["active"]:
+                return {"ok": False, "error": "Already connecting the hubs"}
+            # a port that was only guessed for an unused pane is not a hub to open
+            keys = [k for k in self.hub_list() if not self.panes[k].disabled
+                    and (self._known_hub(k)
+                         or (self.panes[k].spec.port and not self.panes[k].spec.guessed))]
+            if not keys:
+                return {"ok": False, "error": "There is no enabled hub to connect"}
+            self.hub_connect = {"active": True, "at": time.time(), "hubs": {
+                k: {"state": "working", "text": "Waiting"} for k in keys}}
+        threading.Thread(target=self._connect_all, args=(keys,), name="hub-connect",
+                         daemon=True).start()
+        return {"ok": True, "keys": keys}
+
+    def _connect_all(self, keys: list[str]) -> None:
+        threads = [threading.Thread(target=self._connect_one, args=(key,), daemon=True)
+                   for key in keys]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        with self.lock:
+            good = sum(hub["state"] == "ok" for hub in self.hub_connect["hubs"].values())
+            self.hub_connect["active"] = False
+        self._event("hub", None, f"connect all: {good} of {len(keys)} hubs ready")
+
+    def _connect_one(self, key: str) -> None:
+        try:
+            state, text = self._connect_hub(key)
+        except Exception as exc:  # noqa: BLE001 - one hub must not leave the job running
+            state, text = "failed", f"{type(exc).__name__}: {exc}"
+        self._connect_step(key, text, state)
+
+    def _connect_step(self, key: str, text: str, state: str = "working") -> None:
+        with self.lock:
+            self.hub_connect["hubs"][key] = {"state": state, "text": text}
+
+    def _connect_hub(self, key: str) -> tuple[str, str]:
+        """One hub of Connect all: ("ok" | "failed", what to tell the user)."""
+        pane = self.panes[key]
+        busy = ("ok", "Busy with a transfer or a flash, left alone")
+        if self._hub_busy(key):
+            return busy if pane.worker.is_open or self.flash.pane == key else (
+                "failed", "Closed, and a transfer is running. Try again after it")
+        if not pane.spec.port:
+            return "failed", "No port set"
+        if pane.worker.lost:                 # unplugged and back: the old handle is dead
+            pane.worker.close()
+        if not pane.worker.is_open:
+            self._connect_step(key, "Opening the port")
+            self.open_pane(key)
+            if not pane.worker.is_open:
+                return "failed", f"The port didn't open: {pane.worker.error or 'closed'}"
+        if not self._heartbeat_target(key):
+            return "ok", "Port open. Not checked: nothing there has said it is a hub yet"
+
+        self._connect_step(key, "Checking that it answers")
+        verdict = self._connect_check(key)
+        if verdict == "ok":
+            return "ok", "Answers"
+        if verdict == "busy":
+            return busy
+        # One reset at a time: the BOOT level a board needs is learned from what comes up
+        # after *our* reset (pulse_reset), and that is remembered for one pane only.
+        with self._connect_reset:
+            if self._hub_busy(key):
+                return busy
+            self._connect_step(key, "No answer, resetting it")
+            with self.lock:
+                start = pane.seq
+            if verdict == "fail" and self.pulse_reset(key):
+                if self._wait_line(key, RE_HUB_BOOT, start, CONNECT_BOOT_S):
+                    time.sleep(HEARTBEAT_OPEN_DELAY_S)
+                verdict = self._connect_check(key)
+                if verdict == "ok":
+                    return "ok", "Answers after a reset"
+                if verdict == "busy":
+                    return busy
+        # A hub that is a USB device itself (Juno, Voyager) has no reset line on its port:
+        # opening the port again is what can bring that one back.
+        if verdict == "fail" and not self._hub_busy(key):
+            self._connect_step(key, "Still no answer, opening the port again")
+            pane.worker.close()
+            self.open_pane(key)
+            if not pane.worker.is_open:
+                return "failed", f"No answer, and the port didn't open again: " \
+                                 f"{pane.worker.error or 'closed'}"
+            verdict = self._connect_check(key)
+            if verdict == "ok":
+                return "ok", "Answers after opening the port again"
+            if verdict == "busy":
+                return busy
+        if not pane.worker.is_open:
+            return "failed", "The port was closed meanwhile"
+        return "failed", "No answer, also not after a reset. Unplug it and plug it back in"
+
+    def _connect_check(self, key: str) -> str:
+        """A fresh heartbeat: "ok", "fail", "busy" (a transfer started) or "closed". One that
+        is already on its way (the port just opened) counts too."""
+        pane = self.panes[key]
+        began = time.time()
+        end = time.monotonic() + CONNECT_CHECK_S
+        while time.monotonic() < end:
+            if self._hub_busy(key):
+                return "busy"
+            if not pane.worker.is_open:
+                return "closed"
+            result = self.heartbeat(key, "connect all")
+            if result.get("state") in ("ok", "fail") and (result.get("at") or 0) >= began:
+                return result["state"]
+            time.sleep(0.05)
+        return "fail"
 
     # ── the hub's heartbeat ────────────────────────────────────────────────
     def _heartbeat_target(self, key: str) -> bool:

@@ -1,5 +1,9 @@
 """Settings › AI services, over HTTP.
 
+    GET  /api/ai/choices                the picker in the AI chats: {current: {provider, label, model,
+                                        effort} or {error}, services: [{id, label, loaded,
+                                        models: [{id, efforts}]}]}
+    POST /api/ai/choose   {provider?, model?, effort?}     use these from now on, in both chats
     GET  /api/ai                        the providers: key set?, last 4, model, enabled, default
     POST /api/ai/account  {provider, api_key?, model?, base_url?, enabled?, default?, web_search?,
                            allow_api_key?}
@@ -18,7 +22,8 @@ from __future__ import annotations
 
 from http import HTTPStatus
 
-from . import AIError, check, models, public, save, save_token, set_default, sign_in, sign_in_status
+from . import (AIError, check, choices, choose, describe, models, public, save, save_token, set_default,
+               sign_in, sign_in_status)
 
 
 def _store(handler):
@@ -29,12 +34,17 @@ def _store(handler):
     return store
 
 
+def _view(store, accounts: dict) -> dict:
+    """Settings' own view, plus what the AI chats use now."""
+    return {**accounts, "current": describe(store)}
+
+
 def handle_get(handler, path: str, query: dict) -> bool:
-    if path != "/api/ai":
+    if path not in ("/api/ai", "/api/ai/choices"):
         return False
     store = _store(handler)
     if store is not None:
-        handler._json(public(store))
+        handler._json(choices(store) if path == "/api/ai/choices" else _view(store, public(store)))
     return True
 
 
@@ -49,11 +59,13 @@ def handle_post(handler, path: str, body: dict) -> bool:
         if path == "/api/ai/account":
             changes = {k: body[k] for k in ("api_key", "model", "base_url", "enabled", "default", "web_search",
                                             "allow_api_key") if k in body}
-            handler._json(save(store, provider, changes))
+            handler._json(_view(store, save(store, provider, changes)))
         elif path == "/api/ai/default":
-            handler._json(set_default(store, provider))
+            handler._json(_view(store, set_default(store, provider)))
+        elif path == "/api/ai/choose":
+            handler._json(choose(store, provider or None, body.get("model") or None, body.get("effort")))
         elif path == "/api/ai/check":
-            handler._json({**check(store, provider), **public(store)})
+            handler._json({**check(store, provider), **_view(store, public(store))})
         elif path == "/api/ai/status":
             handler._json(sign_in_status(store, provider))
         elif path == "/api/ai/signin":

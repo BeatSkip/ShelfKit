@@ -167,6 +167,8 @@ const ui = {
   navShelvesGroup: $("nav-shelves-group"),
   hubsSummary: $("hubs-summary"),
   hubsAdd: $("hubs-add"),
+  hubsConnect: $("hubs-connect"),
+  hubEnable: $("hub-enable"),
   hubsList: document.querySelector(".hubs-list"),
   hubsAll: document.querySelector('.hubs-item[data-view="all"]'),
   hubsCount: $("hubs-count"),
@@ -658,7 +660,7 @@ function hubText(key) {
   const pane = key && (state?.panes || []).find((item) => item.key === key);
   if (!pane) return "Not known yet (at its next check-in)";
   return [paneTitle(pane), pane.radio_text, portText(pane.port)].filter(Boolean).join(" · ")
-    + (pane.open ? "" : " · closed");
+    + (pane.disabled ? " · disabled" : pane.open ? "" : " · closed");
 }
 
 /** A port as people know it: a Windows device path is long, its COM number is not. */
@@ -1447,6 +1449,7 @@ function renderHeadline(all) {
   const closed = hub && !hub.open;
   ui.fleetOpenHub.hidden = !closed;
   ui.fleetOpenHub.textContent = hub?.removed ? "Add hub"
+    : hub?.disabled ? `Enable ${paneTitle(hub)}`
     : hub?.port ? `Open hub port ${portText(hub.port)}` : "Set up the hub port";
 
   if (hub?.removed) {
@@ -1458,7 +1461,7 @@ function renderHeadline(all) {
     return;
   }
   if (closed) {
-    setText(ui.fleetHeadline, "The hub port is closed");
+    setText(ui.fleetHeadline, hub.disabled ? "The hub is disabled" : "The hub port is closed");
     setClass(ui.fleetSubline, "subline");
     setText(ui.fleetSubline, all.length
       ? "These are the tags from the last session. No tag can check in until the port is open."
@@ -2400,6 +2403,11 @@ function buildPane(pane) {
   });
 
   view.openBtn.addEventListener("click", () => {
+    const now = (state?.panes || []).find((item) => item.key === pane.key);
+    if (now?.disabled) {
+      setHubEnabled(now, true);
+      return;
+    }
     const verb = view.openBtn.textContent === "Close" ? "close" : "open";
     command(pane.key, verb, { port: view.port.value.trim(), baud: view.baud.value });
   });
@@ -2497,14 +2505,15 @@ function renderPanes() {
     setText(view.name, isHub ? `${paneTitle(pane)} (${pane.name})` : `Second port (${pane.name})`);
     if (active !== view.port) view.port.value = pane.port || "";
     if (active !== view.baud) view.baud.value = pane.baud;
-    setText(view.openBtn, pane.open ? "Close" : "Open");
+    setText(view.openBtn, pane.disabled ? "Enable" : pane.open ? "Close" : "Open");
+    view.port.disabled = view.baud.disabled = !!pane.disabled;
     view.openBtn.classList.toggle("primary", !pane.open);
     view.dtrBtn.classList.toggle("on", !!pane.dtr);
     view.dtrBtn.setAttribute("aria-pressed", String(!!pane.dtr));
     view.resetBtn.disabled = !pane.open;
     view.sendBtn.disabled = !pane.open;
     const error = pane.status.startsWith("error");
-    setText(view.statusText, pane.status);
+    setText(view.statusText, pane.disabled ? "disabled" : pane.status);
     setClass(view.status, `pane-status${error ? " error" : ""}`);
     setClass(view.statusMark, `mark ${error ? "s-alert" : pane.open ? "s-online" : "s-silent"}`);
   }
@@ -2546,8 +2555,154 @@ function rowsOf(pane, rows) {
 }
 /** Panes the Hubs screen lists: the hub unless removed, the tag port unless Settings hides it. */
 function listedPanes() {
+  // the hubs in the order they were dragged to, then the debug ports
+  const order = state?.hub_order || [];
+  const place = (pane) => (order.includes(pane.key) ? order.indexOf(pane.key) : order.length);
   return (state?.panes || []).filter((pane) => !pane.removed
-    && (isHubPane(pane) || prefs.show_tag_port !== false));
+    && (isHubPane(pane) || prefs.show_tag_port !== false)).sort((a, b) => place(a) - place(b));
+}
+
+/** POST that shows the server's own reason when it refuses; null then. */
+async function hubRequest(url, body, failed) {
+  try {
+    const response = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body || {}),
+    });
+    const result = await response.json();
+    if (result.state) render(result.state);
+    if (!result.ok) throw new Error(result.error || "the server refused it");
+    return result;
+  } catch (err) {
+    toast(`${failed}: ${err.message}`, "bad");
+    return null;
+  }
+}
+
+/** Disable a hub (its port closes and stays closed, everything else is kept) or enable it. */
+async function setHubEnabled(pane, enabled) {
+  const title = paneTitle(pane);
+  const result = await hubRequest(`/api/pane/${pane.key}/enable`, { enabled },
+    `${title} not ${enabled ? "enabled" : "disabled"}`);
+  if (!result) return;
+  if (!enabled) toast(`${title} disabled. Its port is closed; its settings are kept.`);
+  else if (result.open) toast(`${title} enabled.`);
+  else toast(`${title} enabled, but its port is not open: ${result.status}`, "bad");
+}
+
+// ── connect all ────────────────────────────────────────────────────────────
+let connectWatched = false;        // this page started one: say how it ended
+
+async function connectHubs() {
+  const result = await hubRequest("/api/hubs/connect", {}, "Not connected");
+  if (!result) return;
+  connectWatched = true;
+  pickHubsView("all");
+}
+
+function renderConnect() {
+  const job = state?.hub_connect || {};
+  ui.hubsConnect.disabled = !!job.active
+    || !(state?.panes || []).some((pane) => isHubPane(pane) && !pane.removed && !pane.disabled);
+  setText(ui.hubsConnect, job.active ? "Connecting…" : "Connect all");
+  if (!connectWatched || job.active) return;
+  connectWatched = false;
+  const all = Object.entries(job.hubs || {});
+  const bad = all.filter(([, hub]) => hub.state !== "ok").map(([key]) => key);
+  const names = (state.panes || []).filter((pane) => bad.includes(pane.key)).map(paneTitle);
+  if (bad.length) toast(`${all.length - bad.length} of ${plural(all.length, "hub")} connected. Not working: ${names.join(", ")}`, "bad");
+  else toast(all.length === 1 ? "The hub is connected." : `All ${all.length} hubs are connected.`);
+}
+
+/** What Connect all is doing with, or found out about, one hub; gone after two minutes. */
+function connectText(pane) {
+  const job = state?.hub_connect || {};
+  const hub = job.hubs?.[pane.key];
+  if (!hub || pane.disabled || (!job.active && Date.now() / 1000 - job.at > 120)) return null;
+  return hub;
+}
+
+// ── the order of the hubs: drag the grip, or the arrow keys on it ──────────
+let hubDrag = null;                // the key of the hub being dragged
+
+function hubKeys() {
+  return listedPanes().filter(isHubPane).map((pane) => pane.key);
+}
+
+function saveHubOrder(keys) {
+  if (keys.join() === hubKeys().join()) return Promise.resolve();
+  state.hub_order = keys;          // at once; the server's answer follows
+  draw();
+  return hubRequest("/api/hubs/order", { keys }, "Order not saved");
+}
+
+function createHubSlot(pane) {
+  const slot = el("div", "hubs-slot");
+  const item = createHubsItem(pane);
+  const grip = el("span", "grip");
+  grip.tabIndex = 0;
+  grip.draggable = true;
+  grip.setAttribute("role", "button");
+  grip.title = "Drag to move this hub (or the up and down arrow keys)";
+  slot.append(item, grip);
+  slot._item = item;
+  slot._grip = grip;
+  const clear = () => slot.classList.remove("drop-before", "drop-after");
+  const after = (event) => {
+    const box = slot.getBoundingClientRect();
+    return event.clientY > box.top + box.height / 2;
+  };
+  grip.addEventListener("dragstart", (event) => {
+    hubDrag = slot.dataset.key;
+    event.dataTransfer.effectAllowed = "move";
+    event.dataTransfer.setData("text/plain", hubDrag);
+    event.dataTransfer.setDragImage(slot, 10, 10);
+    slot.classList.add("dragging");
+  });
+  grip.addEventListener("dragend", () => {
+    hubDrag = null;
+    slot.classList.remove("dragging");
+    draw();
+  });
+  slot.addEventListener("dragover", (event) => {
+    if (!hubDrag || hubDrag === slot.dataset.key) return;
+    event.preventDefault();
+    slot.classList.toggle("drop-after", after(event));
+    slot.classList.toggle("drop-before", !after(event));
+  });
+  slot.addEventListener("dragleave", clear);
+  slot.addEventListener("drop", (event) => {
+    clear();
+    if (!hubDrag || hubDrag === slot.dataset.key) return;
+    event.preventDefault();
+    const moved = hubDrag;
+    hubDrag = null;
+    const keys = hubKeys().filter((key) => key !== moved);
+    keys.splice(keys.indexOf(slot.dataset.key) + (after(event) ? 1 : 0), 0, moved);
+    saveHubOrder(keys);
+  });
+  grip.addEventListener("keydown", (event) => {
+    const step = { ArrowUp: -1, ArrowDown: 1 }[event.key];
+    if (!step) return;
+    event.preventDefault();
+    const keys = hubKeys();
+    const from = keys.indexOf(slot.dataset.key);
+    const to = from + step;
+    if (to < 0 || to >= keys.length) return;
+    keys.splice(to, 0, keys.splice(from, 1)[0]);
+    saveHubOrder(keys);
+    grip.focus();                  // moving the node in the page takes the focus away
+  });
+  return slot;
+}
+
+function updateHubSlot(slot, pane) {
+  slot.dataset.key = pane.key;
+  slot.classList.toggle("off", !!pane.disabled);
+  slot._grip.hidden = hubKeys().length < 2;
+  slot._grip.setAttribute("aria-label", `Move ${paneTitle(pane)}. Drag, or press the up or down arrow.`);
+  updateHubsItem(slot._item, pane);
 }
 
 /** Remove the shown hub (or debug port): close it and forget its port and GPIO pins. */
@@ -2669,7 +2824,8 @@ function openPortDialog(pane, mode, port) {
   setText(addUi.title, mode === "add" ? "Add hub" : `Change the ${what}'s port`);
   setText(addUi.hint, mode === "add"
     ? "Pick the serial port the hub is connected to. It opens right away."
-    : `Now on ${portText(pane.port) || "no port"}. Pick the new one; it opens right away, and the old one is kept if it doesn't.`);
+    : `Now on ${portText(pane.port) || "no port"}. ${pane.disabled ? "Pick the new one; it opens when you enable the hub."
+      : "Pick the new one; it opens right away, and the old one is kept if it doesn't."}`);
   setText(addUi.ok, mode === "add" ? "Add hub" : "Change port");
   addUi.error.hidden = true;
   addUi.ok.disabled = false;
@@ -2725,6 +2881,7 @@ addUi.form.addEventListener("submit", async (event) => {
   }
 });
 function paneHealth(pane) {
+  if (pane.disabled) return { word: "Disabled", cls: "off" };
   if (pane.status.startsWith("error")) return { word: "Error", cls: "bad" };
   if (!pane.open) return { word: "Closed", cls: "off" };
   const hb = pane.heartbeat || {};
@@ -2782,7 +2939,7 @@ function updateHubsItem(button, pane) {
   setText(button._name, paneTitle(pane));
   const tags = isHubPane(pane) ? ` · ${plural(pane.tags || 0, "tag")}` : "";
   const radio = pane.radio_text ? `${pane.radio_text} · ` : "";
-  setText(button._sub, `${radio}${portText(pane.port) || "no port"}${pane.open ? "" : " · closed"}${tags}`);
+  setText(button._sub, `${radio}${portText(pane.port) || "no port"}${pane.disabled ? " · disabled" : pane.open ? "" : " · closed"}${tags}`);
   setClass(button._dot, `dot ${health.cls}`);
   button._dot.title = health.word;
   button.setAttribute("aria-pressed", String(hubsView === pane.key));
@@ -2797,7 +2954,9 @@ function hubsTile(label, value, of, note, tone) {
 }
 
 function renderHubsOverview(listed, rows) {
-  const hubs = listed.filter(isHubPane);
+  const every = listed.filter(isHubPane);
+  const hubs = every.filter((pane) => !pane.disabled);
+  const off = every.length - hubs.length;
   const connected = hubs.filter((pane) => pane.open).length;
   const silent = rows.filter((row) => row.status === "silent").length;
   const heard = rows.length - silent;
@@ -2808,7 +2967,8 @@ function renderHubsOverview(listed, rows) {
 
   const tiles = [
     ["Hubs connected", String(connected), ` / ${hubs.length}`,
-      hubs.map((pane) => `${paneTitle(pane)} on ${portText(pane.port) || "no port"}`).join(", "),
+      [...hubs.map((pane) => `${paneTitle(pane)} on ${portText(pane.port) || "no port"}`),
+        ...(off ? [`${off} disabled`] : [])].join(", "),
       connected < hubs.length ? "bad" : ""],
     ["Tags heard", String(heard), ` / ${rows.length}`,
       silent ? `${silent} silent` : "None silent", silent ? "bad" : "ok"],
@@ -2830,10 +2990,18 @@ function renderHubsOverview(listed, rows) {
     open.type = "button";
     open.addEventListener("click", () => pickHubsView(tr.dataset.key, "overview"));
     const pill = el("span", "pill");
-    tr.append(el("td"), el("td", "dim"), el("td", "mono"), el("td", "num"), el("td", "num"), el("td"));
+    tr.append(el("td"), el("td", "dim"), el("td", "mono"), el("td", "num"), el("td", "num"), el("td"), el("td", "num"));
     tr.cells[0].append(open);
-    tr.cells[5].append(pill);
-    Object.assign(tr, { _open: open, _pill: pill });
+    const note = el("span", "hubs-connect-text");
+    tr.cells[5].append(pill, note);
+    const toggle = el("button", "link");
+    toggle.type = "button";
+    toggle.addEventListener("click", () => {
+      const now = (state?.panes || []).find((item) => item.key === tr.dataset.key);
+      if (now) setHubEnabled(now, !!now.disabled);
+    });
+    tr.cells[6].append(toggle);
+    Object.assign(tr, { _open: open, _pill: pill, _note: note, _toggle: toggle });
     return tr;
   }, (tr, pane) => {
     tr.dataset.key = pane.key;
@@ -2847,6 +3015,13 @@ function renderHubsOverview(listed, rows) {
       ? String(own.filter((row) => row.status === "silent").length) : "–");
     setText(tr._pill, health.word);
     setClass(tr._pill, `pill ${health.cls}`);
+    const note = connectText(pane);
+    tr._note.hidden = !note;
+    setText(tr._note, note?.text || "");
+    setClass(tr._note, `hubs-connect-text${note?.state === "failed" ? " bad" : ""}`);
+    tr._toggle.hidden = !isHubPane(pane) && !pane.disabled;
+    setText(tr._toggle, pane.disabled ? "Enable" : "Disable");
+    tr._toggle.setAttribute("aria-label", `${pane.disabled ? "Enable" : "Disable"} ${paneTitle(pane)}`);
   });
 
   // tags that need you: a low battery or a failed command first, then the silent ones
@@ -2984,6 +3159,11 @@ function renderHubDetail(pane, allRows) {
     setText(ui.hubRemove, hub ? "Remove hub" : "Remove port");
   }
   ui.hubRename.hidden = !hub;
+  ui.hubEnable.hidden = !hub && !pane.disabled;
+  setText(ui.hubEnable, pane.disabled ? "Enable" : "Disable");
+  ui.hubEnable.classList.toggle("primary", !!pane.disabled);
+  ui.hubEnable.title = pane.disabled ? "Open its port and use it again"
+    : "Close its port and leave it closed until you enable it. Its settings are kept.";
   setText(ui.hubPill, health.word);
   setClass(ui.hubPill, `pill ${health.cls}`);
 
@@ -3000,7 +3180,7 @@ function renderHubDetail(pane, allRows) {
   ui.hubCapsSection.hidden = !hub;
 
   const silent = rows.filter((row) => row.status === "silent").length;
-  const rowSig = JSON.stringify([pane.key, pane.port, pane.baud, pane.open, pane.status, pane.dtr,
+  const rowSig = JSON.stringify([pane.key, pane.port, pane.baud, pane.open, pane.disabled, pane.status, pane.dtr,
     pane.lines, rows.length, silent, heartbeatText(pane),
     Math.round(pane.airtime?.percent || 0), pane.airtime?.armed || 0,
     pane.band, pane.profile, pane.airtime?.radio_label, pane.airtime?.band, pane.caps?.banner,
@@ -3014,9 +3194,9 @@ function renderHubDetail(pane, allRows) {
     const open = () => pickHubsView(pane.key, "console");
     const list = [
       hubRow("Connection",
-        `USB serial on ${portText(pane.port) || "no port yet"} at ${pane.baud} baud · ${pane.status}${heartbeatText(pane)}`,
-        pane.open ? "Close" : "Open",
-        () => command(pane.key, pane.open ? "close" : "open", { port: pane.port, baud: pane.baud })),
+        `USB serial on ${portText(pane.port) || "no port yet"} at ${pane.baud} baud · ${pane.disabled ? "disabled, so it stays closed" : pane.status}${heartbeatText(pane)}`,
+        pane.disabled ? "Enable" : pane.open ? "Close" : "Open",
+        () => (pane.disabled ? setHubEnabled(pane, true) : command(pane.key, pane.open ? "close" : "open", { port: pane.port, baud: pane.baud }))),
     ];
     if (hub && pane.open && pane.heartbeat?.state) {
       list.push(hubRow("Heartbeat",
@@ -3061,7 +3241,9 @@ function renderHub() {
   setText(ui.hubsSummary, `${plural(hubs.length, "hub")} · ${plural(rows.length, "tag")}`);
   setText(ui.hubsCount, `Hubs · ${hubs.length}`);
   ui.hubsAll.setAttribute("aria-pressed", String(hubsView === "all"));
-  syncKeyed(ui.hubsHubs, hubs, (pane) => pane.key, createHubsItem, updateHubsItem);
+  // a poll that moves nodes under the pointer would cancel the drag
+  if (!hubDrag) syncKeyed(ui.hubsHubs, hubs, (pane) => pane.key, createHubSlot, updateHubSlot);
+  renderConnect();
   syncKeyed(ui.hubsDebug, ports, (pane) => pane.key, createHubsItem, updateHubsItem);
   ui.hubsDebugTitle.hidden = !ports.length;
 
@@ -3164,7 +3346,9 @@ function renderChrome() {
   ui.status.title = state.status;
 
   // one closed or silent hub is enough to warn; the text names the first that needs a look
-  const hubs = (state.panes || []).filter((pane) => isHubPane(pane) && !pane.removed);
+  // a disabled one is closed on purpose
+  const every = (state.panes || []).filter((pane) => isHubPane(pane) && !pane.removed);
+  const hubs = every.filter((pane) => !pane.disabled);
   const silent = (pane) => pane.open && pane.heartbeat?.state === "fail";
   const hub = hubs.find((pane) => !pane.open || silent(pane)) || hubs[0] || hubPane();
   const open = !!hub?.open;
@@ -3174,7 +3358,7 @@ function renderChrome() {
   setClass(ui.linkMark, `mark ${open && !dead ? "s-online" : "s-alert"}`);
   if (addUi.dialog.open) renderAddHubPorts();
   const which = hub && hubs.length > 1 ? paneTitle(hub) : "Hub";
-  setText(ui.linkText, !hubs.length ? "No hub" : dead ? `${which} not answering`
+  setText(ui.linkText, !hubs.length ? (every.length ? "All hubs disabled" : "No hub") : dead ? `${which} not answering`
     : open ? `Hub on ${portText(hub.port)}` : `${which} port closed`);
 
   const waiting = (state.queue || []).filter(
@@ -3983,6 +4167,7 @@ ui.fleetAll.addEventListener("change", () => {
 ui.fleetOpenHub.addEventListener("click", () => {
   const hub = hubPane();
   if (hub?.removed) addHub();
+  else if (hub?.disabled) setHubEnabled(hub, true);
   else if (hub?.port) command(hub.key, "open", { port: hub.port, baud: hub.baud });
   else location.hash = "#hub";
 });
@@ -4088,6 +4273,11 @@ ui.copyLogs.addEventListener("click", copyLogs);
 ui.hubsAll.addEventListener("click", () => pickHubsView("all"));
 ui.hubsConsole.addEventListener("click", () => pickHubsView(state?.hub || "all", "console"));
 ui.hubsAdd.addEventListener("click", addHub);
+ui.hubsConnect.addEventListener("click", connectHubs);
+ui.hubEnable.addEventListener("click", () => {
+  const pane = (state?.panes || []).find((item) => item.key === hubsView);
+  if (pane) setHubEnabled(pane, !!pane.disabled);
+});
 ui.hubPort.addEventListener("click", changePort);
 ui.hubRename.addEventListener("click", renameHub);
 ui.hubRemove.addEventListener("click", () => {

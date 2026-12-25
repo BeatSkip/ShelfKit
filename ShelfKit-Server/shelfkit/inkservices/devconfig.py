@@ -5,7 +5,7 @@ Kept in the main database under one key. Everything has a default that matches h
 agent worked before this page existed, so an untouched install behaves the same.
 
     capabilities  web search limits (the switch is per service, in Settings › AI services),
-                  effort (Claude 5 models), repair rounds
+                  effort (ai.effort: the same one the picker in the AI chats sets), repair rounds
     permissions   which file types a proposal may write, whether the app may use the
                   network, whether a proposal may change the app's settings
     skill files   the built-in parts of the system prompt (each can be left out, except the
@@ -15,10 +15,11 @@ from __future__ import annotations
 
 import re
 
+from .. import ai
+
 KEY = "develop_config"
 
 FILE_TYPES = ("py", "xml", "md", "json", "txt", "toml", "sprite")
-EFFORTS = ("low", "medium", "high", "xhigh", "max")
 PARTS = (   # the built-in skill files, in the order the system prompt holds them
     ("rules", "Rules", "How ShelfKit apps work, the hardware, and the answer format. Always sent."),
     ("sdk", "SDK source", "shelfkit/inkservices/sdk.py, so the agent knows every call an app can make."),
@@ -33,7 +34,6 @@ DOMAIN = re.compile(r"^(?=.{1,253}$)[a-z0-9-]+(\.[a-z0-9-]+)+(/[^\s]*)?$")
 DEFAULTS = {
     "web_search_max": 5,       # searches per request (Claude, OpenAI)
     "web_domains": [],         # only these sites (Claude, OpenAI; empty: any)
-    "effort": "high",          # Claude 5 models: how hard it thinks
     "repair_rounds": 2,        # times it may fix its own errors before you see them
     "file_types": list(FILE_TYPES),
     "allow_network": True,     # generated apps may call tag.fetch_json
@@ -55,10 +55,12 @@ def get(store) -> dict:
         if k in out:
             out[k] = v
     out["parts"] = {**DEFAULTS["parts"], **(raw.get("parts") or {})}
+    out["effort"] = ai.effort(store) if store is not None else ai.DEFAULT_EFFORT
     return out
 
 
 def _save(store, cfg: dict) -> dict:
+    ai.set_effort(store, cfg["effort"])
     store.set_setting(KEY, {k: cfg[k] for k in DEFAULTS})
     return get(store)
 
@@ -87,8 +89,8 @@ def update(store, body: dict) -> dict:
                 domains.append(d)
             cfg[key] = domains[:32]
         elif key == "effort":
-            if value not in EFFORTS:
-                raise ConfigError(f"effort is one of {', '.join(EFFORTS)}")
+            if value not in ai.EFFORTS:
+                raise ConfigError(f"effort is one of {', '.join(ai.EFFORTS)}")
             cfg[key] = value
         elif key == "repair_rounds":
             try:
@@ -153,7 +155,7 @@ def skill(store, name: str, text=None, enabled=None, remove: bool = False,
 
 def public(store) -> dict:
     cfg = get(store)
-    return {**cfg, "file_types_all": list(FILE_TYPES), "efforts": list(EFFORTS),
+    return {**cfg, "file_types_all": list(FILE_TYPES), "efforts": list(ai.EFFORTS),
             "part_info": [{"id": i, "label": l, "about": a} for i, l, a in PARTS],
             "max_skill": MAX_SKILL}
 

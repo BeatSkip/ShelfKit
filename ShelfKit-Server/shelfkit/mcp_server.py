@@ -130,7 +130,7 @@ def _hubs_summary(state: dict) -> list[dict]:
             "hub": hub.get("title"),
             "radio": hub.get("radio_text"),
             "port": hub.get("port"),
-            "status": hub.get("status"),
+            "status": "disabled" if hub.get("disabled") else hub.get("status"),
             "primary": hub.get("key") == state.get("hub"),
             "heartbeat": (hub.get("heartbeat") or {}).get("state"),
             "tags": hub.get("tags"),

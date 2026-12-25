@@ -580,8 +580,10 @@ def _run_agent(host, store, job: dict, provider: str | None, ctx: dict) -> None:
         _step(job, f"Read {', '.join(current)}" + (f", {' and '.join(read)}" if read else ""),
               f"{len(current)} files" + (f"; examples: {', '.join(refs)}" if refs and on.get("examples", True) else "")
               + (f"; your skill files: {', '.join(mine)}" if mine else ""))
-        ask_kw = {"web_search": {"max": cfg["web_search_max"], "domains": cfg["web_domains"]},
-                  "effort": cfg["effort"]}
+        # what was picked when the owner pressed Send: a later pick is for the next request
+        ask_kw = {"provider": job["who"].get("provider") or provider, "model": job["who"].get("model"),
+                  "web_search": {"max": cfg["web_search_max"], "domains": cfg["web_domains"]},
+                  "effort": job["who"].get("effort") or cfg["effort"]}
         history = list(_HISTORY.get(app_id, []))
         user = f"{_context_text(host, store, app_id, ctx)}\n\n=== the owner asks ===\n{job['prompt']}"
         urls = airefs.links_of(job["prompt"], [m["content"] for m in history if m["role"] == "user"])
@@ -596,7 +598,7 @@ def _run_agent(host, store, job: dict, provider: str | None, ctx: dict) -> None:
             user = f"{material}\n\n{user}"
         messages = history + [{"role": "user", "content": airefs.content(user, pictures)}]
         _step(job, f"Asking {job['who']['label']}", job["who"]["model"], state="running")
-        reply = ai.ask(store, system, messages, provider=provider, json_mode=True, **ask_kw)
+        reply = ai.ask(store, system, messages, json_mode=True, **ask_kw)
         _asked(job, reply)
         answer = ai.parse_json(reply["text"])
         plan = [str(s)[:200] for s in (answer.get("plan") or [])][:8]
@@ -625,7 +627,7 @@ def _run_agent(host, store, job: dict, provider: str | None, ctx: dict) -> None:
                 {"role": "user", "content": "Your change was checked (not run) and has these problems:\n- "
                  + "\n- ".join(problems) + "\nAnswer again with the same JSON, with the complete "
                  "corrected files."}]
-            reply = ai.ask(store, system, messages, provider=provider, json_mode=True, **ask_kw)
+            reply = ai.ask(store, system, messages, json_mode=True, **ask_kw)
             _asked(job, reply)
             answer = ai.parse_json(reply["text"])
 

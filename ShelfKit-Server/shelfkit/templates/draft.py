@@ -85,13 +85,15 @@ def start(service, store, body: dict) -> dict:
         _JOBS[job["id"]] = job
         for old in [k for k, v in _JOBS.items() if time.time() - v["started"] > 3600]:
             del _JOBS[old]
-    threading.Thread(target=_run, args=(service, store, job, prompt, display, body, images),
+    # what was picked when the owner pressed Send: a later pick is for the next request
+    pick = {k: who.get(k) for k in ("provider", "model", "effort")}
+    threading.Thread(target=_run, args=(service, store, job, prompt, display, body, images, pick),
                      name=f"template-{job['id']}", daemon=True).start()
     return job
 
 
 def _run(service, store, job: dict, prompt: str, display: str, body: dict,
-         images: list[dict]) -> None:
+         images: list[dict], pick: dict) -> None:
     try:
         panel = displays.preset(display)
         orientation = body.get("orientation")
@@ -121,7 +123,7 @@ def _run(service, store, job: dict, prompt: str, display: str, body: dict,
             ask = f"{material}\n\n{ask}"
         messages = history + [{"role": "user", "content": refs.content(ask, pictures)}]
         for attempt in range(REPAIR_ROUNDS + 1):
-            reply = ai.ask(store, system, messages, json_mode=True)
+            reply = ai.ask(store, system, messages, json_mode=True, **pick)
             draft, problems = _check(service, answer := ai.parse_json(reply["text"]), display)
             if draft:
                 job["draft"] = draft

@@ -31,6 +31,7 @@ from importlib.util import find_spec
 
 ACCOUNTS_KEY = "ai_accounts"          # {provider: {api_key, model, base_url, enabled}}
 DEFAULT_KEY = "ai_default"            # the provider the Develop screen uses
+EFFORT_KEY = "ai_effort"              # how hard a model thinks; the picker in the AI chats sets it
 TOKENS_KEY = "api_tokens"             # {name: {value, note, at}}: tokens apps read with tag.token()
 
 
@@ -77,6 +78,9 @@ _FALLBACK_MODELS = ("claude-fable-5-2", "claude-fable-5-1", "claude-opus-5-5", "
                     "claude-sonnet-5-5")
 # Claude models that take an effort level
 EFFORT_MODELS = ("claude-opus-5", "claude-sonnet-5", "claude-fable-5", "claude-haiku-5")
+EFFORTS = ("low", "medium", "high", "xhigh", "max")
+DEFAULT_EFFORT = "high"               # coding work: more than the models' own default
+MAX_MODELS = 300                      # of a provider's list, kept for the picker
 
 
 class AIError(Exception):
@@ -205,13 +209,75 @@ def _account(store, provider: str | None) -> tuple[Provider, dict]:
     return p, acc
 
 
+def efforts_of(provider: str, model: str) -> list[str]:
+    """The effort levels this model takes; [] = it has no such setting."""
+    if provider in ("anthropic", "claude-code") and model.startswith(EFFORT_MODELS):
+        return list(EFFORTS)
+    if provider == "openai" and re.match(r"(gpt-5|o3|o4)", model) and not re.search(r"-(chat|pro)", model):
+        return ["low", "medium", "high"]
+    return []
+
+
+def effort(store) -> str:
+    """The owner's effort setting. Before the picker it was part of the Develop settings."""
+    value = store.setting(EFFORT_KEY, None) or (store.setting("develop_config", {}) or {}).get("effort")
+    return value if value in EFFORTS else DEFAULT_EFFORT
+
+
+def set_effort(store, value: str) -> None:
+    if value not in EFFORTS:
+        raise AIError(f"effort is one of {', '.join(EFFORTS)}")
+    store.set_setting(EFFORT_KEY, value)
+
+
+def _effort_for(provider: str, model: str, wanted: str) -> str | None:
+    """What to send to this model: the wanted level, else the highest it has."""
+    levels = efforts_of(provider, model)
+    return (wanted if wanted in levels else levels[-1]) if levels else None
+
+
 def describe(store, provider: str | None = None) -> dict:
-    """{provider, label, model} that ask() would use, or {error}."""
+    """{provider, label, model, effort} that ask() would use, or {error}. effort is None for a
+    model that has no such setting."""
     try:
         p, acc = _account(store, provider)
     except AIError as exc:
         return {"error": str(exc)}
-    return {"provider": p.id, "label": p.label, "model": acc.get("model") or p.default_model}
+    model = acc.get("model") or p.default_model
+    return {"provider": p.id, "label": p.label, "model": model,
+            "effort": _effort_for(p.id, model, effort(store))}
+
+
+def choices(store) -> dict:
+    """What the picker in the AI chats offers: every service that is ready, with its models."""
+    accounts = _accounts(store)
+    services = []
+    for p in PROVIDERS.values():
+        acc = accounts.get(p.id, {})
+        if not (_ready(p, acc) and acc.get("enabled", bool(acc.get("api_key")))):
+            continue
+        # the chosen one is always there, also when it was typed in by hand
+        names = dict.fromkeys([*(acc.get("models") or p.models or (p.default_model,))])
+        names.setdefault(acc.get("model") or p.default_model)
+        services.append({"id": p.id, "label": p.label, "loaded": bool(acc.get("models")),
+                         "models": [{"id": m, "efforts": efforts_of(p.id, m)} for m in names]})
+    return {"current": describe(store), "services": services}
+
+
+def choose(store, provider: str | None = None, model: str | None = None,
+           effort: str | None = None) -> dict:
+    """Pick the service, model and effort that both AI chats use from now on."""
+    if effort is not None and effort not in EFFORTS:
+        raise AIError(f"effort is one of {', '.join(EFFORTS)}")
+    if model and not provider:
+        raise AIError("say which AI service the model is from")
+    if provider:
+        if provider not in [s["id"] for s in choices(store)["services"]]:
+            raise AIError(f"{provider!r} is not switched on under Settings › AI services")
+        save(store, provider, {"default": True, **({"model": model} if model else {})})
+    if effort is not None:
+        set_effort(store, effort)
+    return choices(store)
 
 
 # ── API tokens for apps ───────────────────────────────────────────────────────
@@ -253,13 +319,15 @@ def token_value(store, name: str) -> str | None:
 
 # ── asking ────────────────────────────────────────────────────────────────────
 def ask(store, system: str, messages: list[dict], *, provider: str | None = None,
-        json_mode: bool = False, max_tokens: int = 32000, timeout: float = 600.0,
+        model: str | None = None, json_mode: bool = False, max_tokens: int = 32000, timeout: float = 600.0,
         web_search: dict | None = None, effort: str | None = None) -> dict:
     """{text, provider, model, usage, seconds, searches}. messages: [{role: user|assistant,
     content: str, or refs.content()'s blocks with pictures}]. web_search ({max, domains}): the limits for a search, used only when the
-    service's "web search" box is ticked (Settings › AI services). effort: Claude 5 models."""
+    service's "web search" box is ticked (Settings › AI services). model and effort: the owner's
+    choice when left out."""
     p, acc = _account(store, provider)
-    model = acc.get("model") or p.default_model
+    model = model or acc.get("model") or p.default_model
+    effort = _effort_for(p.id, model, effort or globals()["effort"](store))
     started = time.monotonic()
     searches: list[str] = []
     pictures = any(isinstance(m["content"], list) for m in messages)
@@ -274,11 +342,11 @@ def ask(store, system: str, messages: list[dict], *, provider: str | None = None
                                          max_tokens, timeout, search, effort, searches)
         elif search and p.search == "openai":
             text, usage = _ask_openai_responses(p, acc, model, system, _blocks(messages, "responses"),
-                                                json_mode, max_tokens, timeout, search, searches)
+                                                json_mode, max_tokens, timeout, search, searches, effort)
         else:
             text, usage = _ask_openai(p, acc, model, system, _blocks(messages, "chat"), json_mode,
                                       max_tokens, timeout,
-                                      search if p.search == "deepseek" else None, searches)
+                                      search if p.search == "deepseek" else None, searches, effort)
     except AIError as exc:
         if pictures and re.search(r": (400|415|422) ", str(exc)):
             raise AIError(f"{exc} (this request had pictures: {model} may not be able to read "
@@ -408,7 +476,7 @@ def _openai_errors(p: Provider, exc):
 
 
 def _ask_openai_responses(p: Provider, acc, model, system, messages, json_mode, max_tokens, timeout,
-                          search, searches):
+                          search, searches, effort=None):
     """OpenAI with web search: its Responses API runs the searches on OpenAI's servers."""
     import openai
 
@@ -420,6 +488,7 @@ def _ask_openai_responses(p: Provider, acc, model, system, messages, json_mode, 
     try:
         reply = client.responses.create(
             model=model, max_output_tokens=max_tokens, tools=[tool],
+            **({"reasoning": {"effort": effort}} if effort else {}),
             max_tool_calls=int(search.get("max") or 5),
             instructions=system + ("\n\nAnswer with one JSON object and nothing else." if json_mode else ""),
             input=[{"role": m["role"], "content": m["content"]} for m in messages])
@@ -439,7 +508,7 @@ def _ask_openai_responses(p: Provider, acc, model, system, messages, json_mode, 
 
 
 def _ask_openai(p: Provider, acc, model, system, messages, json_mode, max_tokens, timeout,
-                search=None, searches=None):
+                search=None, searches=None, effort=None):
     import openai
 
     client = openai.OpenAI(api_key=acc["api_key"], base_url=acc.get("base_url") or p.base_url or None,
@@ -454,6 +523,8 @@ def _ask_openai(p: Provider, acc, model, system, messages, json_mode, max_tokens
         params["response_format"] = {"type": "json_object"}
     if p.id == "openai":
         params["max_completion_tokens"] = max_tokens
+        if effort:
+            params["reasoning_effort"] = effort
     else:
         params["max_tokens"] = min(max_tokens, 8192)     # DeepSeek and Mistral cap lower
     try:
@@ -485,8 +556,17 @@ def _ask_openai(p: Provider, acc, model, system, messages, json_mode, max_tokens
 
 
 def models(store, provider: str) -> list[str]:
-    """The provider's own model list, for the Settings picker."""
+    """The provider's own model list, for Settings and the picker in the AI chats, which
+    remembers it."""
     p, acc = _account(store, provider)
+    found = _load_models(p, acc)
+    accounts = _accounts(store)
+    accounts.setdefault(p.id, {})["models"] = found[:MAX_MODELS]
+    store.set_setting(ACCOUNTS_KEY, accounts)
+    return found
+
+
+def _load_models(p: Provider, acc: dict) -> list[str]:
     if not p.sdk:
         from . import cli
         return cli.models(p.id, p.label)
@@ -508,7 +588,7 @@ def check(store, provider: str) -> dict:
     """A tiny request, to prove the key and the model work. Remembered for Settings."""
     try:
         r = ask(store, "You check that a connection works.", [{"role": "user", "content": "Reply with OK."}],
-                provider=provider, max_tokens=2000, timeout=60.0)
+                provider=provider, max_tokens=2000, timeout=60.0, effort="low")
         result = {"ok": True, "text": f"Works: {r['model']} answered in {r['seconds']} s"}
     except AIError as exc:
         result = {"ok": False, "text": str(exc)}

@@ -839,6 +839,162 @@ def test_restart_reopens_open_panes(tmp: Path) -> None:
     store.close()
 
 
+class StuckHub(FakeHub):
+    """A hub that hangs until it is reset over RTS ("rts") or its port is opened again
+    ("reopen": a USB stick, which has no reset line)."""
+
+    def __init__(self, banner: str, cure: str) -> None:
+        self.cure, self.real, self.opens, self.resets, self._rts = cure, banner, 0, 0, False
+        super().__init__(None)
+
+    @property
+    def rts(self) -> bool:
+        return self._rts
+
+    @rts.setter
+    def rts(self, value: bool) -> None:
+        if self._rts and not value:
+            self.resets += 1
+            if self.cure == "rts":
+                self.banner = self.real
+                self.say(self.real)
+        self._rts = value
+
+    def open(self) -> None:
+        super().open()
+        self.opens += 1
+        if self.cure == "reopen" and self.opens > 1:
+            self.banner = self.real
+
+
+def test_order_and_disable(tmp: Path) -> None:
+    print("hub order, and disabling one")
+    path = tmp / "disable.db"
+    store = Store(path)
+    app, a, _b = two_hubs(store)
+    app.add_hub("COM_C")
+    server = webapp.serve(app, "127.0.0.1", 0)
+    base = f"http://127.0.0.1:{server.server_address[1]}"
+    code, got = call(base, "POST", "/api/hubs/order", {"keys": ["c", "a", "b"]})
+    check("the order is taken", code == 200 and got["state"]["hub_order"] == ["c", "a", "b"], got)
+    check("... and the primary hub stays the same", got["state"]["hub"] == "a")
+    code, got = call(base, "POST", "/api/hubs/order", {"keys": ["b"]})
+    check("hubs left out follow in their old order",
+          got["state"]["hub_order"] == ["b", "c", "a"], got["state"]["hub_order"])
+    for bad in ({"keys": ["zz"]}, {"keys": "b"}, {}):
+        code, got = call(base, "POST", "/api/hubs/order", bad)
+        check(f"a bad order is refused: {bad}", code == 409 and got["error"])
+
+    app.rename_hub("a", "Living room")
+    a.armed.clear()
+    app.sending = True
+    code, got = call(base, "POST", "/api/pane/a/enable", {"enabled": False})
+    check("not while a transfer runs", code == 409 and app.panes["a"].worker.is_open, got.get("error"))
+    app.sending = False
+    code, got = call(base, "POST", "/api/pane/a/enable", {"enabled": False})
+    pane = next(p for p in got["state"]["panes"] if p["key"] == "a")
+    check("disabling closes the port and keeps the rest", code == 200 and pane["disabled"]
+          and not pane["open"] and pane["port"] == "COM_A" and pane["label"] == "Living room", pane)
+    check("it is still a hub, and another is the primary one now",
+          pane["is_hub"] and got["state"]["hub"] == "b", got["state"]["hub"])
+    call(base, "POST", "/api/pane/a/open", {"port": "COM_A"})
+    check("Open does not open a disabled hub", not app.panes["a"].worker.is_open)
+    code, got = call(base, "POST", "/api/pane/a/enable", {})
+    check("enabled must be given", code == 400, code)
+    code, got = call(base, "POST", "/api/pane/a/port", {"port": "COM_Z"})
+    check("its port can be changed while it stays closed",
+          code == 200 and app.panes["a"].spec.port == "COM_Z"
+          and not app.panes["a"].worker.is_open and app.is_hub("a"))
+    app.change_port("a", "COM_A")
+    app.supervised, app._restart_cb = True, lambda: None
+    server.shutdown()
+    close(app)
+    store.close()
+
+    store = Store(path)
+    app = App([PortSpec("A", "COM_A"), PortSpec("B", "COM_B")], auto_open=True, store=store)
+    check("disabled is kept over a restart, also with its port on the command line",
+          app.panes["a"].disabled and not app.panes["a"].worker.is_open
+          and app.panes["b"].worker.is_open)
+    check("so is the order", app.hub_list() == ["b", "c", "a"], app.hub_list())
+    result = app.set_hub_enabled("a", True)
+    check("enabling opens it again", result["ok"] and result["open"] and app.hub_key() == "a", result)
+    for key in ("a", "b", "c"):
+        app.set_hub_enabled(key, False)
+    check("with every hub disabled the primary is still a hub", app.hub_key() == "a")
+    check("... and there is nothing to connect", not app.connect_hubs()["ok"])
+    app.remove_pane("a")
+    result = app.add_hub("COM_A")
+    check("a removed hub does not come back disabled", result["ok"]
+          and app.panes[result["key"]].worker.is_open,
+          result)
+    close(app)
+    store.close()
+
+
+def test_debug_port_is_not_a_hub() -> None:
+    print("a debug port when the hub is disabled")
+    PORTS.clear()
+    PORTS.update({"COM_A": FakeHub(GALILEO), "COM_B": FakeHub(None)})
+    app = App([PortSpec("A", "COM_A"), PortSpec("B", "COM_B")], auto_open=True)
+    PORTS["COM_A"].say(GALILEO)
+    PORTS["COM_B"].say("tag: woke up")
+    wait_for(lambda: "a" in app.pane_caps and app.panes["b"].worker.rx_lines)
+    app.set_hub_enabled("a", False)
+    check("the tag's port does not become the hub", app.hub_key() == "a" and not app.is_hub("b"))
+    check("only a hub can be disabled", not app.set_hub_enabled("b", False)["ok"])
+    app.connect_hubs()
+    check("nothing is written to the tag's port", not PORTS["COM_B"].written, PORTS["COM_B"].written)
+    close(app)
+
+
+def test_connect_all(tmp: Path) -> None:
+    print("connect all")
+    store = Store(tmp / "connect.db")
+    app, a, _b = two_hubs(store)
+    for port in ("COM_C", "COM_D", "COM_E", "COM_F"):
+        PORTS[port] = FakeHub(VOYAGER)
+        app.add_hub(port)
+    wait_for(lambda: all(app.panes[k].heartbeat["state"] == "ok" for k in "abcdef"), 10.0)
+    for key in "bcdef":
+        app.close_pane(key)
+    # b closed, c hangs until a reset, d until its port is opened again, e is dead, f is disabled
+    PORTS["COM_C"] = StuckHub(VOYAGER, "rts")
+    PORTS["COM_D"] = StuckHub(JUNO, "reopen")
+    PORTS["COM_E"] = StuckHub(VOYAGER, "never")
+    app.set_hub_enabled("f", False)
+    server = webapp.serve(app, "127.0.0.1", 0)
+    base = f"http://127.0.0.1:{server.server_address[1]}"
+    with mock.patch.object(app_mod, "HEARTBEAT_TIMEOUT_S", 0.3), \
+            mock.patch.object(app_mod, "CONNECT_BOOT_S", 0.5):
+        code, got = call(base, "POST", "/api/hubs/connect", {})
+        check("it starts, for the enabled hubs", code == 200 and got["keys"] == list("abcde"), got.get("keys"))
+        code, _got = call(base, "POST", "/api/hubs/connect", {})
+        check("one at a time", code == 409)
+        check("it ends", wait_for(lambda: not app.hub_connect["active"], 40.0), app.hub_connect)
+    hubs = call(base, "GET", "/api/state")[1]["hub_connect"]["hubs"]
+    check("an open and a closed hub answer", hubs["a"] == hubs["b"] == {"state": "ok", "text": "Answers"}, hubs)
+    check("a hub that hangs is reset", hubs["c"]["text"] == "Answers after a reset", hubs["c"])
+    check("one without a reset line gets its port opened again",
+          hubs["d"]["text"] == "Answers after opening the port again", hubs["d"])
+    check("a dead one is reported", hubs["e"]["state"] == "failed"
+          and hubs["e"]["text"].startswith("No answer"), hubs["e"])
+    check("hubs that answer are not reset",
+          not any("reset pulsed" in row[-1] for row in app.panes["a"].log))
+    check("the disabled one stays closed", not app.panes["f"].worker.is_open and "f" not in hubs)
+
+    PORTS["COM_C"].banner = None                 # hangs again, during a transfer
+    before = PORTS["COM_C"].resets
+    app.sending = True
+    app.connect_hubs()
+    wait_for(lambda: not app.hub_connect["active"], 10.0)
+    app.sending = False
+    check("no hub is reset during a transfer", PORTS["COM_C"].resets == before, app.hub_connect)
+    server.shutdown()
+    close(app)
+    store.close()
+
+
 ORIGINAL_MAKE = serial_link._make_serial
 
 
@@ -857,7 +1013,9 @@ def main() -> int:
                      test_report_is_no_tap, test_single_hub,
                      lambda: test_add_hubs(tmp), lambda: test_rename(tmp),
                      lambda: test_promote(tmp), lambda: test_band(tmp),
-                     lambda: test_restart_reopens_open_panes(tmp)):
+                     lambda: test_restart_reopens_open_panes(tmp),
+                     lambda: test_order_and_disable(tmp), test_debug_port_is_not_a_hub,
+                     lambda: test_connect_all(tmp)):
             test()
     print("\n" + ("ALL PASS" if not FAILED else "FAILED: " + ", ".join(FAILED)))
     return 1 if FAILED else 0
