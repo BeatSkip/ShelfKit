@@ -476,6 +476,10 @@ identity assignment.
 bundles are filtered out on purpose: they carry the bootloader as well and cannot go over the
 air. So are the hub and bootloader images, which are not tag applications.
 
+**Several tags:** select them and press **Update firmware** in the bar that appears. Each tag gets the
+newest file in `Release/` for its own board; tags that already run it, or something newer, are skipped.
+For a specific version, open the tag.
+
 The transfer is the same reliable DATA path images use, with the firmware opcodes
 (`SM_OP_FW_BEGIN`/`CHUNK`/`END`):
 

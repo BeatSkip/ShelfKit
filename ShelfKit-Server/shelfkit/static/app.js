@@ -145,7 +145,6 @@ const ui = {
   fleetForgetStale: $("fleet-forget-stale"),
   bulkService: $("bulk-service"),
   bulkNfc: $("bulk-nfc"),
-  bulkFw: $("bulk-fw"),
   bulkFlash: $("bulk-flash"),
   bulkForget: $("bulk-forget"),
   bulkClear: $("bulk-clear"),
@@ -1543,7 +1542,7 @@ function renderFleet() {
   else renderTable(rows);
 
   ui.fleetBulk.hidden = picked.size === 0;
-  ui.bulkFlash.disabled = !fillFirmwareSelect(ui.bulkFw, "bulkFw").length;
+  ui.bulkFlash.disabled = !tagFirmwares().length;
   setText(ui.fleetSelected, `${plural(picked.size, "tag")} selected`);
 }
 
@@ -1732,9 +1731,43 @@ function setFigure(name, value, note, bad) {
   figure.classList.toggle("bad", !!bad);
 }
 
-/** The newest file in Release/ for this tag's own board (unknown = taken as Europa). */
+/** "1.2.0-90" compared by its numbers: below 0 = `a` is the older one. */
+function compareBuilds(a, b) {
+  const [x, y] = [a, b].map((build) => build.split(/[.-]/).map(Number));
+  for (let i = 0; i < Math.max(x.length, y.length); i += 1) {
+    const step = (x[i] || 0) - (y[i] || 0);
+    if (step) return step;
+  }
+  return 0;
+}
+
+/** The newest file in Release/ for this tag's own board (unknown = taken as Europa).
+ *  A file that starts on the tag's own radio band goes first: one for the other band could
+ *  take it away from its hub. A band other than the board's own is in the name (build-all.py). */
 function firmwareFor(row) {
-  return tagFirmwares().find((file) => file.build && file.board === (row.board ?? 0x11));
+  const board = row.board ?? 0x11;
+  const bandOf = (file) => /-(eu|us)-/i.exec(file.name)?.[1].toLowerCase()
+    || (file.board === 0x14 ? "us" : "eu");
+  const fits = (file) => Number(bandOf(file) === row.band);
+  return tagFirmwares().filter((file) => file.build && file.board === board)
+    .sort((a, b) => fits(b) - fits(a) || compareBuilds(b.build, a.build))[0];
+}
+
+/** What "Update firmware" does with several tags: each to the newest for its own board.
+ *  A tag that already runs that build, or a newer one, is left alone. */
+function firmwarePlan(rows) {
+  const plan = { todo: [], current: [], queued: [], missing: [] };
+  const waiting = new Set((state?.queue || [])
+    .filter((job) => job.kind === "firmware" && ["pending", "running"].includes(job.state))
+    .map((job) => job.addr));
+  for (const row of rows) {
+    const file = firmwareFor(row);
+    if (!file) plan.missing.push(row);
+    else if (waiting.has(row.hex)) plan.queued.push(row);
+    else if (row.fw && compareBuilds(`${row.fw.version}-${row.fw.build}`, file.build) >= 0) plan.current.push(row);
+    else plan.todo.push({ row, file });
+  }
+  return plan;
 }
 
 function renderInspectorSummary(row, newest, outdated) {
@@ -1836,7 +1869,8 @@ function renderInspector() {
   paintGlass(ui.inspectorGlass, row, 2);
 
   const newest = firmwareFor(row);
-  const outdated = !!row.fw && !!newest && newest.build !== `${row.fw.version}-${row.fw.build}`;
+  const outdated = !!row.fw && !!newest
+    && compareBuilds(`${row.fw.version}-${row.fw.build}`, newest.build) < 0;
   renderInspectorSummary(row, newest, outdated);
   renderInspectorFacts(row, newest, outdated);
   // The interval picker shows what is queued if a change is waiting, else what the
@@ -1984,7 +2018,7 @@ function tagFirmwares() {
   return (state?.firmware || []).filter((file) => file.ok && isTagFirmware(file));
 }
 
-// Fill a firmware <select> (inspector, bulk bar), keeping the choice across refreshes.
+// Fill the inspector's firmware <select>, keeping the choice across refreshes.
 function fillFirmwareSelect(select, key) {
   const firmwares = tagFirmwares();
   const wanted = firmwares.map((file) => file.path).join(",");
@@ -3993,38 +4027,36 @@ ui.bulkNfc.addEventListener("click", async () => {
   }
   if (queued) toast(`Queued NFC links for ${plural(queued, "tag")}`);
 });
-ui.bulkFw.addEventListener("change", disarm);
 ui.bulkFlash.addEventListener("click", () => {
-  const path = ui.bulkFw.value;
-  const file = tagFirmwares().find((one) => one.path === path);
-  if (!file) return;
-  // a tag that already reports this build would only be restarted into it again
-  const rows = tagRows().filter((row) => picked.has(row.hex));
-  const current = (row) => row.fw && file.build && `${row.fw.version}-${row.fw.build}` === file.build;
-  const todo = rows.filter((row) => !current(row)).map((row) => row.hex);
-  const skipped = rows.length - todo.length;
+  const { todo, current, queued: waiting, missing } = firmwarePlan(
+    tagRows().filter((row) => picked.has(row.hex)));
+  const left = [
+    current.length && `${plural(current.length, "tag")} already up to date`,
+    waiting.length && `${plural(waiting.length, "tag")} already in the queue`,
+    missing.length && `nothing in Release/ for ${missing.map((row) => row.hex).join(", ")}`,
+  ].filter(Boolean).join(", ");
   if (!todo.length) {
-    toast(`Every selected tag already runs ${file.build}`);
+    toast(`No updates queued: ${left}`, missing.length ? "bad" : undefined);
     return;
   }
-  arm(ui.bulkFlash, `Press again to update ${plural(todo.length, "tag")}`, async () => {
+  const builds = [...new Set(todo.map(({ file }) => `${file.board_name} ${file.build}`))].join(", ");
+  arm(ui.bulkFlash, `Press again to update ${plural(todo.length, "tag")} (${builds})`, async () => {
     ui.bulkFlash.disabled = true;
     let queued = 0;
-    for (const hex of todo) {
+    for (const { row, file } of todo) {
       try {
-        const payload = await postJSON(`/api/tags/${hex}/flash`, { path });
+        const payload = await postJSON(`/api/tags/${row.hex}/flash`, { path: file.path });
         if (payload.result?.ok) queued += 1;
-        else toast(`${hex}: ${payload.result?.error || "not queued"}`, "bad");
+        else toast(`${row.hex}: ${payload.result?.error || "not queued"}`, "bad");
         render(payload.state);
       } catch (err) {
-        toast(`${hex}: ${err.message}`, "bad");
+        toast(`${row.hex}: ${err.message}`, "bad");
       }
     }
     ui.bulkFlash.disabled = false;
     if (queued) {
-      toast(`Firmware ${file.build || file.name} queued for ${plural(queued, "tag")}`
-        + (skipped ? `, ${plural(skipped, "tag")} already on it` : "")
-        + ". Each starts at its next check-in.");
+      toast(`Update queued for ${plural(queued, "tag")} (${builds})${left ? `; ${left}` : ""}. `
+        + "Each starts at its next check-in.");
     }
   });
 });

@@ -706,8 +706,6 @@ body.inspecting main { padding-right: calc(var(--inspector-w) + var(--gutter)); 
 .bulkbar select option { color: var(--ink); background: var(--surface); }
 .bulkbar button.danger { color: var(--on-ink); }
 .bulkbar > span:first-child { font-weight: 600; margin-right: 6px; }
-.bulk-fw { display: inline-flex; gap: 6px; align-items: center; min-width: 0; }
-.bulk-fw select { max-width: 320px; min-width: 0; }
 
 /* tables ------------------------------------------------------------------- */
 .table-wrap { overflow-x: auto; }
