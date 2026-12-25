@@ -2,12 +2,11 @@
 
     GET  /api/ai/choices                the picker in the AI chats: {current: {provider, label, model,
                                         effort} or {error}, services: [{id, label, loaded,
-                                        models: [{id, efforts}]}]}
+                                        models: [{id, efforts}]}], favourites: [{provider, model}]}
     POST /api/ai/choose   {provider?, model?, effort?}     use these from now on, in both chats
+    POST /api/ai/favourite {provider, model, on}            star a model in the picker, or not
     GET  /api/ai                        the providers: key set?, last 4, model, enabled, default
-    POST /api/ai/account  {provider, api_key?, model?, base_url?, enabled?, default?, web_search?,
-                           allow_api_key?}
-    POST /api/ai/default  {provider}
+    POST /api/ai/account  {provider, api_key?, model?, base_url?, enabled?, web_search?}
     POST /api/ai/check    {provider}    a tiny request, to prove the key works
     POST /api/ai/models   {provider}    the provider's model list
     POST /api/ai/status   {provider}    Claude Code, Mistral Vibe: installed, signed in?
@@ -22,8 +21,8 @@ from __future__ import annotations
 
 from http import HTTPStatus
 
-from . import (AIError, check, choices, choose, describe, models, public, save, save_token, set_default,
-               sign_in, sign_in_status)
+from . import (AIError, check, choices, choose, describe, models, public, save, save_token,
+               set_favourite, sign_in, sign_in_status)
 
 
 def _store(handler):
@@ -57,11 +56,11 @@ def handle_post(handler, path: str, body: dict) -> bool:
     provider = str(body.get("provider") or "")
     try:
         if path == "/api/ai/account":
-            changes = {k: body[k] for k in ("api_key", "model", "base_url", "enabled", "default", "web_search",
-                                            "allow_api_key") if k in body}
+            changes = {k: body[k] for k in ("api_key", "model", "base_url", "enabled", "web_search")
+                       if k in body}
             handler._json(_view(store, save(store, provider, changes)))
-        elif path == "/api/ai/default":
-            handler._json(_view(store, set_default(store, provider)))
+        elif path == "/api/ai/favourite":
+            handler._json(set_favourite(store, provider, str(body.get("model") or ""), bool(body.get("on"))))
         elif path == "/api/ai/choose":
             handler._json(choose(store, provider or None, body.get("model") or None, body.get("effort")))
         elif path == "/api/ai/check":

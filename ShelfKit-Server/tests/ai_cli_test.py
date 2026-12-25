@@ -112,8 +112,8 @@ def main() -> None:
 
     s = store_mod.Store(tmp / "t.db")
     check("an installed program is not used until it is chosen", ai.public(s)["default"] is None)
-    r = ai.set_default(s, "claude-code")
-    check("choosing it switches it on", r["default"] == "claude-code" and r["providers"][0]["enabled"]
+    r = ai.save(s, "claude-code", {"enabled": True})
+    check("switched on, it is the one in use", r["default"] == "claude-code" and r["providers"][0]["enabled"]
           and r["providers"][0]["kind"] == "program", r["providers"][0])
     try:
         ai.save(s, "claude-code", {"api_key": "sk-x"})
@@ -163,25 +163,25 @@ def main() -> None:
     check("the answer, and the model Vibe itself is set to", r["text"] == '{"a": 1}' and r["model"] == "small", r)
     check("system prompt first, then picture and text", [p["type"] for p in prompt] == ["text", "image", "text"]
           and prompt[0]["text"] == "sys" and prompt[1]["mimeType"] == "image/png", prompt)
-    check("its tools are off and no key or setting is passed on", "no_tools" in rows[0]["env"]["VIBE_ENABLED_TOOLS"]
-          and not rows[0]["env"]["VIBE_MODEL"] and not rows[0]["env"]["MISTRAL_API_KEY"], rows[0]["env"])
+    check("its tools are off and no setting or other key is passed on", "no_tools" in rows[0]["env"]["VIBE_ENABLED_TOOLS"]
+          and not rows[0]["env"]["VIBE_MODEL"] and not rows[0]["env"]["ANTHROPIC_API_KEY"], rows[0]["env"])
+    check("only Mistral's own key is", rows[0]["env"]["MISTRAL_API_KEY"] == "no", rows[0]["env"])
     ai.save(s, "vibe", {"model": "large"})
     check("a chosen model is used", ai.ask(s, "s", [{"role": "user", "content": "x"}], provider="vibe")["model"] == "large")
     calls()
-    for mode, words in (("key", "stored key"), ("unknown", "which sign-in"), ("signed out", "not signed in"),
-                        ("tools", "tool of its own"), ("crash", "something broke")):
+    for mode, words in (("signed out", "not signed in"), ("tools", "tool of its own"), ("crash", "something broke")):
         said = error(mode, "vibe")
         check(f"stopped: {mode}", words in said, said)
     os.environ["FAKE_MODE"] = "key"
     st = ai.sign_in_status(s, "vibe")
-    check("Settings says why a stored key is not used", not st["signed_in"] and "stored key" in st["text"], st)
-    check("and nothing was asked with it", all(c["method"] != "session/prompt" for c in calls()))
-    ai.save(s, "vibe", {"allow_api_key": True})
+    vibe = lambda: ai.public(s)["providers"][1]  # noqa: E731
+    check("a key stored in Vibe is fine, and said", st["signed_in"] and st["stored_key"] and "stored key" in st["text"]
+          and vibe()["stored_key"], st)
+    said = error("", "vibe")
+    check("a real sign-in takes the note away", said == "" and not vibe()["stored_key"], said)
     said = error("key", "vibe")
-    check("unless the owner allows it", said == "", said)
-    os.environ["FAKE_MODE"] = "key"
-    check("an allowed key counts as signed in", ai.sign_in_status(s, "vibe")["signed_in"])
-    os.environ["FAKE_MODE"] = ""
+    check("a request on a stored key works, and brings it back", said == "" and vibe()["stored_key"], said)
+    check("not saying which sign-in it uses is no reason to stop", error("unknown", "vibe") == "")
     ai.save(s, "vibe", {"model": "huge"})
     said = error("", "vibe")
     check("a model it does not offer is refused", "small, large" in said, said)
@@ -238,6 +238,23 @@ def test_choice(s, calls) -> None:
             check(f"refused: {bad}", False)
         except ai.AIError:
             check(f"refused: {bad}", True)
+    star = lambda p, m, on=True: [(f["provider"], f["model"]) for f in ai.set_favourite(s, p, m, on)["favourites"]]  # noqa: E731
+    star("vibe", "small")
+    check("favourites, in the order they were starred", star("claude-code", "claude-opus-5-6")
+          == [("vibe", "small"), ("claude-code", "claude-opus-5-6")])
+    ai.save(s, "vibe", {"enabled": False})
+    check("one of a service that is off is hidden", len(ai.choices(s)["favourites"]) == 1)
+    ai.save(s, "vibe", {"enabled": True, "model": "large"})
+    got = ai.choices(s)
+    check("and back when it is on, also when the list no longer has it", len(got["favourites"]) == 2
+          and "small" in [m["id"] for m in got["services"][1]["models"]], got)
+    check("the star comes off", star("vibe", "small", False) == [("claude-code", "claude-opus-5-6")])
+    try:
+        star("vibe", "nonsense")
+        check("a model that is not offered cannot be starred", False)
+    except ai.AIError:
+        check("a model that is not offered cannot be starred", True)
+    ai.save(s, "vibe", {"model": "small"})
     check("a refused pick changes nothing", ai.describe(s)["model"] == "small" and ai.effort(s) == "max")
 
 

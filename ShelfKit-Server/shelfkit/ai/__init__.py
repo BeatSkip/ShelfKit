@@ -32,6 +32,7 @@ from importlib.util import find_spec
 ACCOUNTS_KEY = "ai_accounts"          # {provider: {api_key, model, base_url, enabled}}
 DEFAULT_KEY = "ai_default"            # the provider the Develop screen uses
 EFFORT_KEY = "ai_effort"              # how hard a model thinks; the picker in the AI chats sets it
+FAVOURITES_KEY = "ai_favourites"      # [[provider, model]]: starred in the picker, oldest first
 TOKENS_KEY = "api_tokens"             # {name: {value, note, at}}: tokens apps read with tag.token()
 
 
@@ -121,7 +122,7 @@ def public(store) -> dict:
         out.append({
             "id": p.id, "label": p.label, "sdk": p.sdk, "sdk_ok": not p.sdk or sdk_available(p.sdk),
             "kind": "key" if p.sdk else "program", "ready": _ready(p, acc),
-            "allow_api_key": bool(acc.get("allow_api_key")),
+            "stored_key": bool(acc.get("stored_key")),
             "keys_url": p.keys_url, "default_model": p.default_model,
             "default_base_url": p.base_url, "models": list(p.models),
             "has_key": bool(acc.get("api_key")), "key_hint": _mask(acc.get("api_key", "")),
@@ -146,8 +147,6 @@ def save(store, provider: str, changes: dict) -> dict:
     had_key = bool(acc.get("api_key"))
     if not PROVIDERS[provider].sdk and (changes.get("api_key") or changes.get("base_url")):
         raise AIError(f"{PROVIDERS[provider].label} uses its own sign-in, not a key")
-    if "allow_api_key" in changes:
-        acc["allow_api_key"] = bool(changes["allow_api_key"])
     if "api_key" in changes:
         key = str(changes.get("api_key") or "").strip()
         if len(key) > 400 or any(c.isspace() for c in key):
@@ -180,20 +179,11 @@ def save(store, provider: str, changes: dict) -> dict:
     return public(store)
 
 
-def set_default(store, provider: str) -> dict:
-    if provider not in PROVIDERS:
-        raise AIError(f"unknown AI service {provider!r}")
-    if not PROVIDERS[provider].sdk:
-        save(store, provider, {"enabled": True})     # there is no key to switch it on with
-    store.set_setting(DEFAULT_KEY, provider)
-    return public(store)
-
-
 def _account(store, provider: str | None) -> tuple[Provider, dict]:
     if not provider:
         provider = public(store)["default"]
         if not provider:
-            raise AIError("no AI service is set up: choose one under Settings › AI services")
+            raise AIError("no AI service is set up: switch one on under Settings › AI services")
     if provider not in PROVIDERS:
         raise AIError(f"unknown AI service {provider!r}")
     p = PROVIDERS[provider]
@@ -251,6 +241,7 @@ def describe(store, provider: str | None = None) -> dict:
 def choices(store) -> dict:
     """What the picker in the AI chats offers: every service that is ready, with its models."""
     accounts = _accounts(store)
+    starred = _favourites(store)
     services = []
     for p in PROVIDERS.values():
         acc = accounts.get(p.id, {})
@@ -259,9 +250,31 @@ def choices(store) -> dict:
         # the chosen one is always there, also when it was typed in by hand
         names = dict.fromkeys([*(acc.get("models") or p.models or (p.default_model,))])
         names.setdefault(acc.get("model") or p.default_model)
+        for provider, model in starred:
+            if provider == p.id:
+                names.setdefault(model)
         services.append({"id": p.id, "label": p.label, "loaded": bool(acc.get("models")),
                          "models": [{"id": m, "efforts": efforts_of(p.id, m)} for m in names]})
-    return {"current": describe(store), "services": services}
+    on = [s["id"] for s in services]
+    return {"current": describe(store), "services": services,
+            "favourites": [{"provider": p, "model": m} for p, m in starred if p in on]}
+
+
+def _favourites(store) -> list[list[str]]:
+    raw = store.setting(FAVOURITES_KEY, []) or []
+    return [f for f in raw if isinstance(f, list) and len(f) == 2 and f[0] in PROVIDERS]
+
+
+def set_favourite(store, provider: str, model: str, on: bool) -> dict:
+    """Star a model in the picker, or take the star off. A favourite of a service that is off
+    is kept, and back when the service is."""
+    starred = [f for f in _favourites(store) if f != [provider, model]]
+    if on:
+        if model not in [m["id"] for s in choices(store)["services"] if s["id"] == provider for m in s["models"]]:
+            raise AIError(f"no model {model!r} to make a favourite")
+        starred.append([provider, model])
+    store.set_setting(FAVOURITES_KEY, starred)
+    return choices(store)
 
 
 def choose(store, provider: str | None = None, model: str | None = None,
@@ -335,8 +348,9 @@ def ask(store, system: str, messages: list[dict], *, provider: str | None = None
     try:
         if not p.sdk:
             from . import cli
-            text, usage, model = cli.ask(p.id, p.label, acc, model, system, messages, json_mode, timeout,
+            text, usage, model = cli.ask(p.id, p.label, model, system, messages, json_mode, timeout,
                                          search, effort, searches)
+            _note_stored_key(store, p.id)
         elif p.id == "anthropic":
             text, usage = _ask_anthropic(acc, model, system, _blocks(messages, "anthropic"), json_mode,
                                          max_tokens, timeout, search, effort, searches)
@@ -563,6 +577,7 @@ def models(store, provider: str) -> list[str]:
     accounts = _accounts(store)
     accounts.setdefault(p.id, {})["models"] = found[:MAX_MODELS]
     store.set_setting(ACCOUNTS_KEY, accounts)
+    _note_stored_key(store, p.id)
     return found
 
 
@@ -605,7 +620,19 @@ def sign_in_status(store, provider: str) -> dict:
     from . import cli
     if provider not in PROVIDERS or PROVIDERS[provider].sdk:
         raise AIError(f"{provider!r} has no sign-in of its own")
-    return cli.status(provider, _accounts(store).get(provider, {}))
+    told = cli.status(provider)
+    _note_stored_key(store, provider)
+    return {**told, "stored_key": bool(_accounts(store).get(provider, {}).get("stored_key"))}
+
+
+def _note_stored_key(store, provider: str) -> None:
+    """Remember whether Vibe runs on a key instead of a sign-in: Settings says so."""
+    from . import cli
+    accounts = _accounts(store)
+    acc = accounts.setdefault(provider, {})
+    if provider == "vibe" and cli.vibe_on_key is not None and cli.vibe_on_key != acc.get("stored_key"):
+        acc["stored_key"] = cli.vibe_on_key
+        store.set_setting(ACCOUNTS_KEY, accounts)
 
 
 def sign_in(store, provider: str) -> dict:

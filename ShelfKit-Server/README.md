@@ -344,31 +344,33 @@ send a form to this server's address, and this server drives serial ports and ru
 Settings › **AI services** has two kinds. **Claude Code** and **Mistral Vibe** run the program that is
 installed on this computer (`claude`, `vibe-acp`) with the account it is signed in to, so your own plan is
 used and there is no key. Press **Sign in** (on Windows it opens a window; elsewhere it says what to run),
-**Check sign-in**, pick a model and choose **Use this one**.
+**Check sign-in** and switch it on with **Enabled**. Which one is used, is picked in the chats (below).
 
 - The program only answers. Its tools are switched off (Claude may keep its web search), its settings, MCP
   servers and plugins are not read, and it runs in an empty temporary folder. A run that reports other tools,
   another model or another sign-in is stopped.
-- API keys in the server's environment are not passed on. A key stored in Vibe is refused until you tick
-  **Allow Vibe's stored key**, because it may bill API credits.
+- Claude Code runs on its sign-in only; API keys in the server's environment are not passed on. Vibe is used
+  the way it is set up here: on a key (stored in Vibe, or `MISTRAL_API_KEY`) instead of a sign-in, its card
+  says so, because that may bill API credits.
 - It counts against your plan's limits, like using the program yourself. Personal plans are for your own use.
 - Vibe takes about 10 seconds to start for each request.
 
 The code is `shelfkit/ai/cli.py`.
 
 The others need an API key: **Claude (Anthropic)**, **OpenAI**, **DeepSeek** and
-**Mistral**. Each has its key, the model, an optional base URL, Enabled, **Test the key** (a tiny request),
-**Load models** (the service's own list) and which one the Develop screen uses. Claude goes through the
+**Mistral**. Each has its key, the model, an optional base URL, an **Enabled** switch, **Test the key** (a tiny request),
+and **Load models** (the service's own list). Claude goes through the
 official `anthropic` SDK; the other three through the `openai` SDK (DeepSeek and Mistral at their
 OpenAI-compatible endpoints). Both are optional: `pip install anthropic openai`, and the page says which
 one is missing. Claude models that support it run with the server-side refusal fallback on, so a request
 that a safety check declines is retried on a fallback model in the same call.
 
-**Model and effort** can also be picked in the chat box of Templates and Develop, next to Send. The menu
-lists the services that are ready with their models (**Load all its models** asks the service for its list,
-which is then remembered), and the effort levels when the model has them: low to max for Claude 5 models,
-low to high for OpenAI's reasoning models. It is one choice for both chats, the same one as "Use this one"
-and Model here and Effort under Settings › Develop. A request that is running keeps what it started with.
+**Model and reasoning** are picked in the chat box of Templates and Develop, next to Send. The menu has a tab
+for each service that is on, a search through all of them, and a tab with your favourites: click the star
+next to a model. Ctrl+1 to Ctrl+9 pick from the list, the arrow keys walk through it. **Load all models**
+asks a service for its list, which is then remembered. On the right are the reasoning levels when the model
+has them: low to max for Claude 5 models, low to high for OpenAI's reasoning models. It is one choice for both
+chats, the same one as Model here and Effort under Settings › Develop. A request that is running keeps what it started with.
 
 Keys are stored in the state database's settings table, **in plain text** (like the rest of ShelfKit's
 data, the file is only as safe as this computer), are sent only to their own service, and never come back
@@ -377,11 +379,11 @@ keys for the web services your apps call, shared by every app; an app reads one 
 
 ```
 GET  /api/ai                     the services (key set?, last 4, model, enabled), the default, the tokens
-POST /api/ai/account             {provider, api_key?, model?, base_url?, enabled?, default?, allow_api_key?}
+POST /api/ai/account             {provider, api_key?, model?, base_url?, enabled?, web_search?}
 POST /api/ai/status|signin       {provider}   Claude Code, Mistral Vibe: signed in? / open its sign-in
-POST /api/ai/default             {provider}
 GET  /api/ai/choices             what the picker in the chats offers, and the current choice
 POST /api/ai/choose              {provider?, model?, effort?}   use these from now on
+POST /api/ai/favourite           {provider, model, on}   star a model in the picker, or not
 POST /api/ai/check               {provider}
 POST /api/ai/models              {provider}
 POST /api/ai/token               {name, value?, note?, remove?}

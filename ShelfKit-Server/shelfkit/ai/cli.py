@@ -9,8 +9,9 @@ off (Claude may keep its web search), their settings, MCP servers and plugins ar
 they run in an empty temporary folder. That is checked, not assumed. A run is stopped when
 
 * the program reports other tools than it was given, or Vibe tries to use one,
-* it does not use the account sign-in: an API key would be billed per request. Keys in the
-  server's environment are never passed on; a key stored in Vibe needs the owner's "allow",
+* Claude Code does not use the account sign-in: an API key would be billed per request. Keys in
+  the server's environment are not passed on to it. Vibe is used the way it is set up, also on a
+  Mistral key of its own; Settings then says so (vibe_on_key),
 * it runs another model than the one that was asked for.
 
 The same approach as MechaNote's delegated runtime (its ADR 0003), without the tool bridge.
@@ -66,11 +67,16 @@ def _find(name: str) -> str | None:
 
 def _env(provider: str) -> dict:
     env = {k: v for k, v in os.environ.items()
-           if not k.upper().endswith(_SECRET) and k.upper() not in _ROUTING}
+           if (not k.upper().endswith(_SECRET) and k.upper() not in _ROUTING)
+           or (provider == "vibe" and k.upper() == "MISTRAL_API_KEY")}
     if provider == "vibe":
         env = {k: v for k, v in env.items() if not k.upper().startswith("VIBE_") or k.upper() == "VIBE_HOME"}
         env["VIBE_ENABLED_TOOLS"] = '["shelfkit_no_tools"]'     # a name nothing has: all tools off
     return env
+
+
+# whether Vibe last ran on a key instead of a signed-in account; None = not seen yet
+vibe_on_key: bool | None = None
 
 
 class _Run:
@@ -193,7 +199,7 @@ def _one_message(messages: list[dict]) -> list[dict]:
     return parts
 
 
-def ask(provider: str, label: str, acc: dict, model: str, system: str, messages: list[dict],
+def ask(provider: str, label: str, model: str, system: str, messages: list[dict],
         json_mode: bool, timeout: float, search: dict | None, effort: str | None,
         searches: list[str]) -> tuple[str, dict, str]:
     """(text, usage, the model that answered)."""
@@ -203,7 +209,7 @@ def ask(provider: str, label: str, acc: dict, model: str, system: str, messages:
     system += JSON_ONLY if json_mode else ""
     parts = _one_message(messages)
     if provider == "vibe":
-        return _ask_vibe(exe, label, acc, model, system, parts, timeout)
+        return _ask_vibe(exe, label, model, system, parts, timeout)
     return _ask_claude(exe, label, model, system, parts, timeout, search, effort, searches)
 
 
@@ -315,40 +321,28 @@ class _Acp:
             self.text += str((update.get("content") or {}).get("text") or "")
 
 
-def _vibe_session(run: _Run) -> tuple[_Acp, str | None, dict]:
-    """(connection, its sign-in, the new session)."""
+def _vibe_session(run: _Run) -> tuple[_Acp, dict]:
+    """(connection, the new session)."""
+    global vibe_on_key
     acp = _Acp(run)
     acp.request("initialize", {"protocolVersion": 1, "clientInfo": {"name": "shelfkit", "version": "1"},
                                "capabilities": {}})
     state = acp.request("_auth/status", {}).get("authState")
-    return acp, state, acp.request("session/new", {"cwd": run.folder, "mcpServers": []})
+    session = acp.request("session/new", {"cwd": run.folder, "mcpServers": []})    # fails when signed out
+    vibe_on_key = state in _VIBE_KEY_STATES
+    return acp, session
 
 
 def _vibe_option(session: dict) -> dict:
     return next((o for o in session.get("configOptions") or [] if o.get("id") == "model"), {})
 
 
-def _vibe_auth(state: str | None, acc: dict) -> str | None:
-    """Why this sign-in may not be used, or None."""
-    if acc.get("allow_api_key"):
-        return None
-    if state in _VIBE_KEY_STATES:
-        return ("Mistral Vibe runs on a stored key, which may bill API credits and not your plan. Sign in with "
-                "your Mistral account, or tick \"Allow Vibe's stored key\"")
-    if not state:
-        return "Mistral Vibe does not say which sign-in it uses, so it was not used"
-    return None
-
-
-def _ask_vibe(exe, label, acc, model, system, parts, timeout):
+def _ask_vibe(exe, label, model, system, parts, timeout):
     blocks = [{"type": "text", "text": system}] + [
         p if p["type"] == "text" else {"type": "image", "mimeType": p["media_type"], "data": p["data"]}
         for p in parts]                      # ACP has no system prompt: it goes first
     with _Run("vibe", label, [exe], timeout) as run:
-        acp, state, session = _vibe_session(run)
-        why = _vibe_auth(state, acc)
-        if why:
-            raise AIError(why)
+        acp, session = _vibe_session(run)
         option, sid = _vibe_option(session), session.get("sessionId")
         if model == "default":
             model = option.get("currentValue") or model
@@ -379,7 +373,7 @@ def models(provider: str, label: str) -> list[str]:
         raise AIError(f"{label} is not installed on this computer")
     if provider == "vibe":
         with _Run("vibe", label, [exe], START_S) as run:
-            session = _vibe_session(run)[2]
+            session = _vibe_session(run)[1]
             return [str(o["value"]) for o in _vibe_option(session).get("options") or [] if o.get("value")]
     with _Run("claude-code", label, _claude_args(exe), START_S) as run:
         run.send({"type": "control_request", "request_id": "1", "request": {"subtype": "initialize"}})
@@ -391,7 +385,7 @@ def models(provider: str, label: str) -> list[str]:
         raise run.died()
 
 
-def status(provider: str, acc: dict) -> dict:
+def status(provider: str) -> dict:
     """{installed, signed_in, text}: a look at the program and its sign-in, no model asked."""
     exe = program(provider)
     if not exe:
@@ -399,8 +393,9 @@ def status(provider: str, acc: dict) -> dict:
     try:
         if provider == "vibe":
             with _Run("vibe", "Mistral Vibe", [exe], START_S) as run:
-                why = _vibe_auth(_vibe_session(run)[1], acc)
-            return {"installed": True, "signed_in": not why, "text": why or "Signed in"}
+                _vibe_session(run)
+            return {"installed": True, "signed_in": True,
+                    "text": "Ready, with a stored key" if vibe_on_key else "Signed in"}
         found = re.search(r"\d+(?:\.\d+)+", _output([exe, "--version"], provider))
         version = f"Claude Code {found.group()}" if found else "Claude Code"
         told = json.loads(_output([exe, "auth", "status"], provider) or "{}")
@@ -430,6 +425,6 @@ def sign_in(provider: str) -> dict:
     subprocess.Popen([exe, *argv[1:]], env=_env(provider), cwd=Path.home(),
                      creationflags=subprocess.CREATE_NEW_CONSOLE)
     return {"opened": True, "text": "A window opened on this computer. "
-            + ("Sign in there with your Mistral account, not with a key, and type /exit when it is ready. "
+            + ("Sign in there with your Mistral account and type /exit when it is ready. "
                if provider == "vibe" else "Follow it and your browser to sign in. ")
             + "Then press Check sign-in."}
