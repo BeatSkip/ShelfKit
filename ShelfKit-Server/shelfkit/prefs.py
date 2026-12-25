@@ -29,7 +29,6 @@ DEFAULTS = {
     "hub_radio": 0,           # the hub's radio profile (hubhost.RADIO_PROFILES, sent as F<hh>)
     "hub_band": "auto",       # eu (868 MHz) | us (915 MHz) | auto: what the hub was built with
     "public_url": "",         # where phones reach the tag pages (a reverse proxy); "" = here
-    "inspector_order": [],    # the tag inspector's sections, top to bottom; [] = page order
     "shelf_names": {},        # {"<shelf number>": "name"}: the groups on the shelf wall
 }
 # The hub's and the tag's serial ports are also set from the Settings screen, but they
@@ -53,9 +52,6 @@ CHOICES = {
     "wall_size": tuple(WALL_SIZES),
     "hub_band": ("auto", "eu", "us"),
 }
-# The inspector sections the page can reorder (data-section in static/index.html). A key
-# the page does not know is dropped, and one missing from a saved order goes at the end.
-INSPECTOR_SECTIONS = ("battery", "details", "wireless", "firmware", "readback", "remove")
 SHELF_NAME_MAX = 40
 SHELF_NAMES_MAX = 200
 
@@ -74,13 +70,6 @@ def clean(options: dict, current: dict | None = None) -> tuple[dict, list[str]]:
                 problems.append(problem)
             else:
                 prefs[name] = url
-            continue
-        if name == "inspector_order":
-            order, problem = _inspector_order(value)
-            if problem:
-                problems.append(problem)
-            else:
-                prefs[name] = order
             continue
         if name == "shelf_names":
             names, problem = _shelf_names(value)
@@ -123,17 +112,6 @@ def clean(options: dict, current: dict | None = None) -> tuple[dict, list[str]]:
         prefs = {**prefs, **{k: (current or DEFAULTS).get(k, DEFAULTS[k])
                              for k in ("late_after_s", "silent_after_s", "forget_after_s")}}
     return prefs, problems
-
-
-def _inspector_order(value) -> tuple[list[str], str]:
-    """A list of known section keys, each once; unknown keys are dropped quietly."""
-    if not isinstance(value, list):
-        return [], "inspector_order must be a list of section names"
-    order: list[str] = []
-    for key in value:
-        if key in INSPECTOR_SECTIONS and key not in order:
-            order.append(key)
-    return order, ""
 
 
 def _shelf_names(value) -> tuple[dict[str, str], str]:

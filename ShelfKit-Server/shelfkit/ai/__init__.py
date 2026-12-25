@@ -20,8 +20,10 @@ from __future__ import annotations
 
 import json
 import re
+import sys
 import time
 from dataclasses import dataclass
+from importlib.util import find_spec
 
 ACCOUNTS_KEY = "ai_accounts"          # {provider: {api_key, model, base_url, enabled}}
 DEFAULT_KEY = "ai_default"            # the provider the Develop screen uses
@@ -69,11 +71,11 @@ class AIError(Exception):
 
 
 def sdk_available(name: str) -> bool:
-    try:
-        __import__(name)
-    except ImportError:
-        return False
-    return True
+    """Whether the package is installed. Only looked up, not imported: that can take many
+    seconds, and is for the first real request to do."""
+    if name in sys.modules:
+        return sys.modules[name] is not None
+    return find_spec(name) is not None
 
 
 # ── accounts ──────────────────────────────────────────────────────────────────
@@ -223,24 +225,47 @@ def ask(store, system: str, messages: list[dict], *, provider: str | None = None
         json_mode: bool = False, max_tokens: int = 32000, timeout: float = 600.0,
         web_search: dict | None = None, effort: str | None = None) -> dict:
     """{text, provider, model, usage, seconds, searches}. messages: [{role: user|assistant,
-    content: str}]. web_search ({max, domains}): the limits for a search, used only when the
+    content: str, or refs.content()'s blocks with pictures}]. web_search ({max, domains}): the limits for a search, used only when the
     service's "web search" box is ticked (Settings › AI services). effort: Claude 5 models."""
     p, acc = _account(store, provider)
     model = acc.get("model") or p.default_model
     started = time.monotonic()
     searches: list[str] = []
+    pictures = any(isinstance(m["content"], list) for m in messages)
     search = (web_search or {"max": 5, "domains": []}) if (p.search and acc.get("web_search")) else None
-    if p.id == "anthropic":
-        text, usage = _ask_anthropic(acc, model, system, messages, json_mode, max_tokens, timeout,
-                                     search, effort, searches)
-    elif search and p.search == "openai":
-        text, usage = _ask_openai_responses(p, acc, model, system, messages, json_mode, max_tokens,
-                                            timeout, search, searches)
-    else:
-        text, usage = _ask_openai(p, acc, model, system, messages, json_mode, max_tokens, timeout,
-                                  search if p.search == "deepseek" else None, searches)
+    try:
+        if p.id == "anthropic":
+            text, usage = _ask_anthropic(acc, model, system, _blocks(messages, "anthropic"), json_mode,
+                                         max_tokens, timeout, search, effort, searches)
+        elif search and p.search == "openai":
+            text, usage = _ask_openai_responses(p, acc, model, system, _blocks(messages, "responses"),
+                                                json_mode, max_tokens, timeout, search, searches)
+        else:
+            text, usage = _ask_openai(p, acc, model, system, _blocks(messages, "chat"), json_mode,
+                                      max_tokens, timeout,
+                                      search if p.search == "deepseek" else None, searches)
+    except AIError as exc:
+        if pictures and re.search(r": (400|415|422) ", str(exc)):
+            raise AIError(f"{exc} (this request had pictures: {model} may not be able to read "
+                          "them; pick another model or leave them out)") from exc
+        raise
     return {"text": text, "provider": p.id, "label": p.label, "model": model, "usage": usage,
             "seconds": round(time.monotonic() - started, 1), "searches": searches}
+
+
+def _blocks(messages: list[dict], api: str) -> list[dict]:
+    """The messages with their picture blocks (refs.py) in the form this API takes."""
+    def block(b: dict) -> dict:
+        if b["type"] == "text":
+            return {"type": "input_text", "text": b["text"]} if api == "responses" else b
+        if api == "anthropic":
+            return {"type": "image", "source": {"type": "base64", "media_type": b["media_type"],
+                                                "data": b["data"]}}
+        url = f"data:{b['media_type']};base64,{b['data']}"
+        return ({"type": "input_image", "image_url": url} if api == "responses"
+                else {"type": "image_url", "image_url": {"url": url}})
+    return [m if isinstance(m["content"], str) else {**m, "content": [block(b) for b in m["content"]]}
+            for m in messages]
 
 
 def search_on(store, provider: str | None = None) -> bool:

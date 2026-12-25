@@ -20,7 +20,7 @@ import threading
 import time
 from pathlib import Path
 
-SCHEMA_VERSION = 13
+SCHEMA_VERSION = 14
 MAX_EVENTS = 5000      # keep the newest N; the Logs screen never shows more
 MAX_BITMAPS = 64       # content store ceiling (each row ~15 KB of blobs)
 
@@ -127,6 +127,24 @@ CREATE TABLE IF NOT EXISTS app_bindings ( -- InkServices: the app that owns a ta
     app_id       TEXT NOT NULL,        -- live in its own database (inkservices/appstore.py)
     last_hash    TEXT,                 -- sha1 of the last queued planes: skip identical pushes
     last_push_at REAL
+);
+
+CREATE TABLE IF NOT EXISTS templates (  -- label layouts with variables (templates/service.py)
+    id         TEXT PRIMARY KEY,
+    name       TEXT NOT NULL,
+    display    TEXT NOT NULL,          -- the one display preset it is drawn for
+    layout     TEXT NOT NULL,          -- InkLayout; variables are read as data.<name>
+    variables  TEXT NOT NULL,          -- JSON [{name, label, type, default, options}]
+    rev        INTEGER NOT NULL,       -- goes up when the layout or the variables change
+    created_at REAL NOT NULL,
+    updated_at REAL NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS tag_templates ( -- the template that owns a tag's screen. A tag is
+    hex_id      TEXT PRIMARY KEY,      -- in here or in app_bindings, never in both
+    template_id TEXT NOT NULL,
+    vals        TEXT NOT NULL,         -- JSON {name: {value, source, at}}
+    rev         INTEGER NOT NULL       -- the template's rev its last queued picture was drawn from
 );
 
 CREATE TABLE IF NOT EXISTS jobs (       -- every queued command, for push timing in Diagnostics
@@ -399,6 +417,18 @@ class Store:
                 "UPDATE OR IGNORE app_bindings SET hex_id=? WHERE hex_id=?", (new_hex, old_hex)
             )
             self._db.execute("DELETE FROM app_bindings WHERE hex_id=?", (old_hex,))
+            # the same for its template, unless the new id's screen already has an owner
+            self._db.execute(
+                "UPDATE OR IGNORE tag_templates SET hex_id=? WHERE hex_id=? "
+                "AND NOT EXISTS (SELECT 1 FROM app_bindings WHERE hex_id=?)",
+                (new_hex, old_hex, new_hex)
+            )
+            self._db.execute("DELETE FROM tag_templates WHERE hex_id=?", (old_hex,))
+            # an app that moved onto an id with a template would give it two owners
+            self._db.execute(
+                "DELETE FROM app_bindings WHERE hex_id=? AND EXISTS "
+                "(SELECT 1 FROM tag_templates WHERE hex_id=?)", (new_hex, new_hex)
+            )
             self._db.commit()
             return not taken
 
@@ -418,8 +448,68 @@ class Store:
                 self._db.execute("DELETE FROM power_runs WHERE hex_id=?", (hex_id,))
                 self._db.execute("DELETE FROM fw_reports WHERE hex_id=?", (hex_id,))
                 self._db.execute("DELETE FROM app_bindings WHERE hex_id=?", (hex_id,))
+                self._db.execute("DELETE FROM tag_templates WHERE hex_id=?", (hex_id,))
             self._db.commit()
         return removed
+
+    # ── templates: label layouts, and which tag shows which ───────────────
+    def templates(self) -> list[dict]:
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT * FROM templates ORDER BY name COLLATE NOCASE, id").fetchall()
+        return [{**dict(row), "variables": json.loads(row["variables"])} for row in rows]
+
+    def template(self, template_id: str) -> dict | None:
+        with self._lock:
+            row = self._db.execute("SELECT * FROM templates WHERE id=?", (template_id,)).fetchone()
+        return {**dict(row), "variables": json.loads(row["variables"])} if row else None
+
+    def put_template(self, t: dict) -> None:
+        with self._lock:
+            self._db.execute(
+                "INSERT INTO templates(id, name, display, layout, variables, rev, created_at, "
+                "updated_at) VALUES(:id, :name, :display, :layout, :variables, :rev, :created_at, "
+                ":updated_at) ON CONFLICT(id) DO UPDATE SET name=excluded.name, "
+                "display=excluded.display, layout=excluded.layout, variables=excluded.variables, "
+                "rev=excluded.rev, updated_at=excluded.updated_at",
+                {**t, "variables": json.dumps(t["variables"])})
+            self._db.commit()
+
+    def delete_template(self, template_id: str) -> None:
+        with self._lock:
+            self._db.execute("DELETE FROM tag_templates WHERE template_id=?", (template_id,))
+            self._db.execute("DELETE FROM templates WHERE id=?", (template_id,))
+            self._db.commit()
+
+    @staticmethod
+    def _tag_template_row(row) -> dict:
+        return {"hex_id": row["hex_id"], "template_id": row["template_id"],
+                "values": json.loads(row["vals"]), "rev": row["rev"]}
+
+    def tag_template(self, hex_id: str) -> dict | None:
+        with self._lock:
+            row = self._db.execute(
+                "SELECT * FROM tag_templates WHERE hex_id=?", (hex_id,)).fetchone()
+        return self._tag_template_row(row) if row else None
+
+    def tag_templates(self) -> list[dict]:
+        with self._lock:
+            rows = self._db.execute("SELECT * FROM tag_templates ORDER BY hex_id").fetchall()
+        return [self._tag_template_row(row) for row in rows]
+
+    def set_tag_template(self, hex_id: str, template_id: str, values: dict, rev: int) -> None:
+        """Give a tag's screen to a template, replacing the app or template it had."""
+        with self._lock:
+            self._db.execute("DELETE FROM app_bindings WHERE hex_id=?", (hex_id,))
+            self._db.execute(
+                "INSERT OR REPLACE INTO tag_templates(hex_id, template_id, vals, rev) "
+                "VALUES(?,?,?,?)", (hex_id, template_id, json.dumps(values), rev))
+            self._db.commit()
+
+    def clear_tag_template(self, hex_id: str) -> None:
+        with self._lock:
+            self._db.execute("DELETE FROM tag_templates WHERE hex_id=?", (hex_id,))
+            self._db.commit()
 
     # ── InkServices: which app owns which tag's screen ────────────────────
     @staticmethod
@@ -428,12 +518,13 @@ class Store:
                 "last_hash": row["last_hash"], "last_push_at": row["last_push_at"]}
 
     def bind_app(self, hex_id: str, app_id: str) -> None:
-        """Give a tag's screen to an app (replacing any app it had).
+        """Give a tag's screen to an app (replacing any app or template it had).
 
         last_hash is cleared: the new app's first screen must be pushed even if it
         happens to look like the old one's last.
         """
         with self._lock:
+            self._db.execute("DELETE FROM tag_templates WHERE hex_id=?", (hex_id,))
             self._db.execute(
                 "INSERT INTO app_bindings(hex_id, app_id, last_hash, last_push_at) "
                 "VALUES(?,?,NULL,NULL) ON CONFLICT(hex_id) DO UPDATE SET "

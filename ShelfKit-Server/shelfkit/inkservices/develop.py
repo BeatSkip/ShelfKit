@@ -12,7 +12,7 @@ an AI agent that proposes changes.
                            do: draw | open | action | timers | config | reset
                            -> {png (base64), ms, diagnostics, data, config, error,
                                phone (the phone page's HTML, if the app has one)}
-    POST /api/dev/agent    {app, prompt, provider?, context?}  -> {job}
+    POST /api/dev/agent    {app, prompt, provider?, context?, images?}  -> {job}
     GET  /api/dev/agent?job=              the job: steps so far, the proposal, a question
     POST /api/dev/agent/apply   {job, secrets?}  checkpoint, write the files, apply the settings
                                 (secrets: values the owner typed for the ones the AI asked for)
@@ -49,6 +49,7 @@ from http import HTTPStatus
 from pathlib import Path
 
 from .. import ai, inklayout
+from ..ai import refs as airefs
 from ..inklayout import sprites
 from . import appsettings, devconfig, phone
 from . import sdk as sdk_module
@@ -308,12 +309,18 @@ def _virtual_view(host, app_id: str, var_preview: dict | None = None):
 # ── the agent ─────────────────────────────────────────────────────────────────
 _JOBS: dict[str, dict] = {}
 _HISTORY: dict[str, list[dict]] = {}
+_IMAGES: dict[str, list[dict]] = {}     # the conversation's newest reference pictures (ai/refs.py)
 _LOCK = threading.Lock()
 
 RULES = """You build and change apps for ShelfKit: small Python programs that own the screen of
 an e-paper shelf tag and answer the tag's NFC link with a phone page. You work on ONE app, in
 its folder inkapps/<id>/. The owner sees your proposal drawn on a virtual tag and accepts or
 rejects it; nothing you write runs before they accept.
+
+REFERENCES
+- The owner can give pictures and links. Take from them what the request is about: how a screen
+  should look, an API's documentation, facts. Rebuild a look with InkLayout or a .sprite; you
+  cannot save a reference picture as a file.
 
 THE HARDWARE
 - 2.6" e-paper, 152 x 296 pixels, portrait by default (InkApp(..., orientation="landscape")
@@ -519,7 +526,7 @@ def _step(job, title, detail="", state="done", **extra):
 
 
 def start_agent(host, store, app_id: str, prompt: str, provider: str | None = None,
-                ctx: dict | None = None) -> dict:
+                ctx: dict | None = None, images: list | None = None) -> dict:
     prompt = str(prompt or "").strip()
     if not prompt:
         raise AppError("say what to build or change")
@@ -527,9 +534,18 @@ def start_agent(host, store, app_id: str, prompt: str, provider: str | None = No
     who = ai.describe(store, provider)
     if who.get("error"):
         raise AppError(who["error"])
+    try:
+        pictures = airefs.check_images(images)
+    except airefs.RefError as exc:
+        raise AppError(str(exc)) from None
+    with _LOCK:                              # a follow-up still sees the pictures it is about
+        if pictures:
+            _IMAGES[app_id] = pictures
+        pictures = _IMAGES.get(app_id, [])
     job = {"id": uuid.uuid4().hex[:12], "app": app_id, "prompt": prompt[:4000], "status": "running",
            "steps": [], "started": time.time(), "who": who, "proposal": None, "question": None,
-           "answers": [], "suggestions": [], "summary": "", "error": None, "preview": None}
+           "answers": [], "suggestions": [], "summary": "", "error": None, "preview": None,
+           "_images": pictures}
     with _LOCK:
         _JOBS[job["id"]] = job
         for old in [k for k, v in _JOBS.items() if time.time() - v["started"] > 6 * 3600]:
@@ -568,7 +584,17 @@ def _run_agent(host, store, job: dict, provider: str | None, ctx: dict) -> None:
                   "effort": cfg["effort"]}
         history = list(_HISTORY.get(app_id, []))
         user = f"{_context_text(host, store, app_id, ctx)}\n\n=== the owner asks ===\n{job['prompt']}"
-        messages = history + [{"role": "user", "content": user}]
+        urls = airefs.links_of(job["prompt"], [m["content"] for m in history if m["role"] == "user"])
+        if urls:
+            _step(job, f"Reading {len(urls)} link" + ("s" if len(urls) > 1 else ""), state="running")
+        material, pictures, pages = airefs.read(urls, job.pop("_images"))
+        if urls:
+            bad = [f"{p['url']}: {p['error']}" for p in pages if p["error"]]
+            job["steps"][-1].update(state="error" if bad else "done",
+                                    detail="; ".join(bad or [p["title"] or p["url"] for p in pages])[:400])
+        if material:
+            user = f"{material}\n\n{user}"
+        messages = history + [{"role": "user", "content": airefs.content(user, pictures)}]
         _step(job, f"Asking {job['who']['label']}", job["who"]["model"], state="running")
         reply = ai.ask(store, system, messages, provider=provider, json_mode=True, **ask_kw)
         _asked(job, reply)
@@ -910,6 +936,7 @@ def history(app_id: str) -> list[dict]:
 def forget(app_id: str) -> None:
     with _LOCK:
         _HISTORY.pop(app_id, None)
+        _IMAGES.pop(app_id, None)
 
 
 def _config_view(host, store, cfg: dict) -> dict:
@@ -984,7 +1011,8 @@ def handle_post(handler, path: str, body: dict) -> bool:
                                   body.get("value"), body.get("now"), body.get("config")))
         elif path == "/api/dev/agent":
             job = start_agent(host, handler.app.store, app_id, body.get("prompt"),
-                              body.get("provider") or None, body.get("context") or {})
+                              body.get("provider") or None, body.get("context") or {},
+                              body.get("images"))
             handler._json({"job": job["id"]})
         elif path == "/api/dev/agent/apply":
             handler._json(apply(host, str(body.get("job") or ""), body.get("secrets") or {}))

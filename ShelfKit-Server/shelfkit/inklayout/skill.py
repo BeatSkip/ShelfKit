@@ -249,7 +249,7 @@ Fonts: {' and '.join(FONTS)}. How many characters fit across the screen (with 6 
 - `{{{{ data.x }}}}` the app's data, `{{{{ tag.alias }}}}` / `{{{{ tag.id }}}}` the tag,
   `{{{{ now }}}}` the time. Paths: `data.items[0].name`.
 - Filters: `| upper`, `| lower`, `| title`, `| time:"%H:%M"`, `| date:"%a %d %b"`,
-  `| round:1`, `| int`, `| count`, `| default:"-"`.
+  `| round:1`, `| fixed:2` (always 2 decimals: 2.50), `| int`, `| count`, `| default:"-"`.
 - Conditions: `a ? 'x' : 'y'`, `==`, `!=`, `<`, `>`, `<=`, `>=`, `and`, `or`, `not`.
 - No arithmetic; ask for the value you need in the data instead.
 

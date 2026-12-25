@@ -9,7 +9,7 @@ The AX5043 covers both 868 and 915 MHz, so the band is a setting next to the pro
 - **Pick the band your country allows.** Nothing in the hardware or firmware checks it. The US channels are single-frequency FSK at 15 dBm; whether that meets FCC part 15 for your boards has not been measured here.
 - **What is fixed is the antenna matching**: Europa and Galileo boards 868 MHz, Callisto 915 MHz. The other band works with less range. A board can't measure which one it was matched to; its firmware goes by the model.
 - **Default band.** Europa and Galileo start on EU, Callisto on US. `build-all.py --band us` (or `eu`) builds images that start on that band for your region. An image that differs from the board's own default has the band in its name (`shelfkit-europa-us-latest.hex`).
-- **Changing it.** One hub: **Hubs > the hub > Radio band and channel**, where a hub can also have its own profile. All hubs without a band of their own: **Settings > Hub > Radio band** ("Built into the hub" leaves them on their firmware's default). So one server can run an EU hub and a US hub side by side. A tag: **Tag inspector > Radio profile**, which lists both bands. A band that was set on a tag is stored and wins over the default of any image flashed later; a factory reset forgets it.
+- **Changing it.** One hub: **Hubs > the hub > Radio band and channel**, where a hub can also have its own profile. All hubs without a band of their own: **Settings > Hub > Radio band** ("Built into the hub" leaves them on their firmware's default). So one server can run an EU hub and a US hub side by side. A tag: **Tag inspector > Settings > Radio profile**, which lists both bands (hidden for 2.4 GHz tags). A band that was set on a tag is stored and wins over the default of any image flashed later; a factory reset forgets it.
 - **On the wire** both are one byte, the *radio code*: `0x10` for US plus the profile. `F10` puts the hub on US profile 0; `SM_OP_SET_RADIO` and the poll carry the same byte. Older firmware refuses codes from `0x10` up.
 - **Fallback stays in the band.** A tag that loses its hub tries profile 0 of its own band, never the other band. After a band change it is only heard once a hub is on that band; if a tag seems lost, switch the hub to the other band for a while.
 
@@ -33,7 +33,7 @@ The server tracks hub transmit air time against the active profile's hourly budg
 2. **Update the tags** to `1.1.0-63` or later (`Release/shelfkit-europa-latest.hex`), either one by one or in batches.
    - Wait until each tag reports `1.1.0-63` (automatically on its post-OTA boot poll).
 3. **Queue the new profile for the tags** *before* moving the hub:
-   - Either per tag in **Tag inspector → Radio profile**, or for every 1.1.0-63 tag at once via **Settings → Hub → Queue this profile for every tag** (`POST /api/radio/move`).
+   - Either per tag in **Tag inspector → Settings → Radio profile**, or for every 1.1.0-63 tag at once via **Settings → Hub → Queue this profile for every tag** (`POST /api/radio/move`).
    - Each tag receives `SM_OP_SET_RADIO` at its next check-in, stores the profile in its SPI flash config record, and restarts into the new profile.
    - Note: once a tag switches, it goes quiet on profile 0 until the hub moves too.
 4. **Move the hub** to the new profile in **Settings → Hub → Hub radio profile** and save, or only one hub in **Hubs → the hub → Radio band and channel**.
@@ -56,7 +56,7 @@ If a tag stores a non-zero profile and misses **6 consecutive check-ins** (`SM_R
 These work on **every** profile (including profile 0) as soon as both hub and tag run `1.1.0-63`:
 
 - **128-byte chunks & windowed sends (`N` lines / `SL_T_WDATA`)**: Images and unicast firmware updates to 1.1.0-63+ tags automatically re-chunk from 28 B to 128 B and send up to 8 frames per ACK window (capped at 1,100 B per serial line). Older tags keep using 28 B `B` batches transparently.
-- **Multicast OTA (`Update all tags at once`)**: In the Tag inspector's Firmware Update section, **Update all tags at once** (`POST /api/firmware/multicast`) schedules all 1.1.0-63+ tags onto a shared group address:
+- **Multicast OTA (`Update all tags at once`)**: On the Tag inspector's Service tab, **Update all tags at once** (`POST /api/firmware/multicast`) schedules all 1.1.0-63+ tags onto a shared group address:
   1. As each tag checks in, it receives `SM_OP_MC_JOIN` (with a countdown to broadcast start and listening window), erases its SPI flash OTA area, and goes back to sleep until the rendezvous time.
   2. At the rendezvous time, the hub broadcasts the 128 B chunks once (`M` lines, unacknowledged) followed by `SM_OP_MC_DONE`.
   3. At each tag's next normal check-in, the hub sends `SM_OP_MC_STATUS`, the tag replies with a bitmap of any missing chunks (`SM_OP_MC_MISS`), and the server unicasts only the missing chunks plus `SM_OP_FW_END`.

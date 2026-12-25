@@ -1,7 +1,7 @@
 # ShelfKit-Server — browser UI and image push for the ShelfKit hub and tags
 
 A local web app over the hub's serial port, with these screens: **Fleet** (home), **Queue**,
-**Logs**, **Diagnostics**, **Hub**, **Flash**, **Apps** and **Settings**. Clicking a tag anywhere opens its inspector. Every control on the page does
+**Logs**, **Diagnostics**, **Hub**, **Flash**, **Apps** and **Settings**. Clicking a tag anywhere opens its inspector: a summary that stays in view, and the tabs Overview, Battery, Settings and Service. Every control on the page does
 something real; screens that were only placeholders are gone.
 
 ![Fleet](../Documentation/screenshots/fleet.png)
@@ -237,7 +237,7 @@ command that failed, or a picture that arrived but was not shown.
 
 **Picture not shown:** a tag reports what became of its last picture at its next full report, right
 after the refresh or within the hour. When that is not "shown", the Fleet screen says so and the
-inspector's *On the screen* gives the reason: the panel did not react, it did not finish in time, the
+inspector's Overview tab gives the reason under *Shown*: the panel did not react, it did not finish in time, the
 picture was made for another screen size, or it did not arrive in one piece. Ganymede gives the last two
 from firmware 1.1.1-72; older firmware only says that the picture was dropped.
 
@@ -349,7 +349,7 @@ GET  /api/dev/files?app=         the Develop screen: the app's files
 POST /api/dev/save               {app, files: {name: text}}   checkpoint, write, reload
 GET  /api/dev/checkpoints?app=   POST /api/dev/revert {app, id}
 POST /api/dev/virtual            {app, do: draw|open|action|timers|config|reset, action?, value?, now?, config?}
-POST /api/dev/agent              {app, prompt}  -> {job};  GET /api/dev/agent?job=  its steps and proposal
+POST /api/dev/agent              {app, prompt, images?}  -> {job};  GET /api/dev/agent?job=  its steps and proposal
 POST /api/dev/agent/apply|reject {job};  POST /api/dev/agent/forget {app}
 ```
 
@@ -456,7 +456,7 @@ that is still polling simply reappears as a fresh row (with no alias) on its nex
 | Fleet → **Forget tags silent for 15 minutes** | deletes every tag not heard for 15 minutes, which is longer than the slowest poll interval (10 minutes). Only offered when such a tag exists |
 | Fleet battery reading | the tag's supply voltage and a cell gauge from each poll, with the **CR2450 percentage** in its tooltip and the inspector, red below 2.5 V (older firmware shows "No battery reading") |
 | Battery history | every voltage a tag reports is stored (the `voltage` table in the state database). The tag inspector plots it over 24 h, 7, 30 or 90 days, everything, or a custom from/to, with the average drain: a trend line in mV per day, the net change, and a rough current in uA derived from the CR2450 curve (needs 1 h of readings; the cell is flat for most of its life, so treat it as an estimate). The inspector's plot always scales automatically; on the Diagnostics screen, press **Y range** (left of Zoom to selection) to set the voltage axis minimum and maximum (remembered in this browser; Auto scale restores the default, and readings outside a custom range are clipped). `GET /api/voltage?tag=0100&since=<unix>&until=<unix>` returns the same data |
-| Power measurements | after a battery change or a firmware update, **Archive and start a new measurement** in the inspector (reason: new battery, new firmware or other, plus a note) keeps the measurement so far - its readings, the stats above and the firmware the tag last reported - in the `power_runs` table, and the chart's default period, **This measurement**, starts again from that moment. **This firmware** shows the readings since the tag's current firmware first reported, from 30 minutes after it: the cell sags after an update and takes 10-20 minutes to recover. Archived measurements are listed under the chart; click one to show it, **Back to live** to return. Deleting one leaves the raw readings alone. API: `GET /api/power-runs?tag=0100`, `GET /api/power-runs?id=7`, `POST /api/power-runs {"tag","reason","note"}`, `POST /api/power-runs/delete {"id"}` |
+| Power measurements | after a battery change or a firmware update, **Archive and start a new one** on the inspector's Battery tab (reason: new battery, new firmware or other, plus a note) keeps the measurement so far - its readings, the stats above and the firmware the tag last reported - in the `power_runs` table, and the chart's default period, **This measurement**, starts again from that moment. **This firmware** shows the readings since the tag's current firmware first reported, from 30 minutes after it: the cell sags after an update and takes 10-20 minutes to recover. Archived measurements are listed under the chart; click one to show it, **Back to live** to return. Deleting one leaves the raw readings alone. API: `GET /api/power-runs?tag=0100`, `GET /api/power-runs?id=7`, `POST /api/power-runs {"tag","reason","note"}`, `POST /api/power-runs/delete {"id"}` |
 | Firmware history | every firmware report a tag sends (the first poll after each reset, and each NFC tap) is kept in the `fw_reports` table with the tag's own current estimate and its uptime, and each voltage reading is stored with the firmware the tag ran then. A change of version is logged as an `installed` event and drawn on the Diagnostics plot; the figures under it name the firmware of the readings. Readings from before schema 7 were matched up from the event log once. API: `GET /api/fw-history?tag=0100` (`installs` and `reports`), and `firmware` spans in `/api/voltage` |
 | Inspector → **Read flash** | reads the tag's metadata pages back over the radio and offers the `.bin`/`.txt` |
 | Inspector → **Factory reset** | sends the tag a wipe command: it erases its SPI flash, resets and comes back with a **new random id**; the old row is dropped |

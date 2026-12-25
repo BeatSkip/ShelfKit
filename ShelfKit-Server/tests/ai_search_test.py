@@ -10,6 +10,7 @@ from types import SimpleNamespace as NS
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from shelfkit.ai import refs  # noqa: E402
 from shelfkit import ai, store as store_mod  # noqa: E402
 
 FAILED: list[str] = []
@@ -24,6 +25,11 @@ def check(name: str, ok: bool, detail=None) -> None:
 
 
 CALLS: list[dict] = []
+
+# asking whether an SDK is there must not load it (that takes seconds on a slow disk)
+if ai.sdk_available("anthropic"):
+    check("an SDK is found without importing it", "anthropic" not in sys.modules)
+check("a missing SDK is reported", not ai.sdk_available("no_such_sdk"))
 
 
 # ── a fake anthropic SDK: the first answer pauses mid-search, the second finishes ──
@@ -161,6 +167,24 @@ def main() -> int:
               CALLS[0]["tools"] == [{"type": "deepseek_web_search"}] and "response_format" not in CALLS[0]
               and "JSON" in CALLS[0]["messages"][0]["content"], CALLS[0])
         check("DeepSeek's search queries are reported", r["searches"] == ["knmi data"], r)
+
+        # pictures: one form inside, each API's own outside
+        seen = [{"role": "user", "content": refs.content("like this", [
+            {"type": "image", "media_type": "image/png", "data": "QUJD"}])}]
+        ai.save(s, "openai", {"web_search": True})
+        CALLS.clear()
+        for provider in ("anthropic", "openai", "deepseek"):
+            ai.ask(s, "sys", seen, provider=provider)
+        ai.save(s, "openai", {"web_search": False})
+        ai.ask(s, "sys", seen, provider="openai")
+        sent = [(c.get("messages") or c.get("input"))[-1]["content"] for c in CALLS
+                if (c.get("messages") or c.get("input"))[-1]["role"] == "user"]
+        check("Claude gets the picture as a base64 source", sent[0][0] == {
+            "type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "QUJD"}}, sent[0])
+        check("the Responses API as input_image, with input_text", [b["type"] for b in sent[1]]
+              == ["input_image", "input_text"], sent[1])
+        check("chat completions as an image_url", sent[-1][0]["image_url"]["url"] == "data:image/png;base64,QUJD"
+              and sent[-1][1] == {"type": "text", "text": "like this"}, sent[-1])
     finally:
         for k, v in real.items():
             if v is None:

@@ -113,7 +113,7 @@ programming language: there are dotted paths and a few filters, and nothing else
 ```
 
 - **Paths:** `tag.*` (id, alias, battery), `data.*` (the app's data), `now`.
-- **Filters:** `upper`, `lower`, `time:"fmt"`, `date:"fmt"`, `round:n`, `default:"x"`, `count`.
+- **Filters:** `upper`, `lower`, `time:"fmt"`, `date:"fmt"`, `round:n`, `fixed:n` (always n decimals), `default:"x"`, `count`.
 - **The one conditional form:** `a ? 'x' : 'y'`.
 - **A missing path renders empty** and is reported in the diagnostics. It never stops the render.
 

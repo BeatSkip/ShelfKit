@@ -1,5 +1,9 @@
 # The apps UI as it is today
 
+> **Added 2026-12-25:** a **Templates** screen above Apps (`static/templates.js`): label layouts with variables, drafted by AI. It follows the tag inspector's pattern: preview and figures stay in view, tabs beside them (Design, Variables, Layout code, Connect). In Fleet, a double click on a tag on the shelf, the inspector's **Template** button or the selection bar's **Apply template** opens a popout with the template, its variables and a preview.
+>
+> The chat boxes of Templates and Develop take **reference pictures** (paste, drop or *Add picture*; `static/airefs.js`) and **links** in the message, which the server opens and reads (`ai/refs.py`). Both go to the chosen AI service with the question.
+
 > **Changed 2026-12-17:** settings forms show the right input per field type (time, date, number, choice, switch). **Install from link** in the Apps header adds an app from a git repository, disabled; an installed app shows a "Came from" card with its update check, and **Remove app…** is in its ··· menu.
 
 > **Changed 2026-11-15:** the Apps tab is now a home-screen grid (pixel-icon tiles; running = filled with a green tag-count badge, idle = dashed, failed = red), with drag-to-reorder, groups (drop an app on another), a context menu (start, stop, remove from group, disable), a sortable Disabled section, a New app wizard, and an app page with tag cards. The screenshots and the Apps tab section below show the old list layout.

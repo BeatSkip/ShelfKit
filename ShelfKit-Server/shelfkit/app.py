@@ -464,6 +464,7 @@ class App:
         self._reset_at: tuple[str, float] | None = None   # (pane key, deadline)
         self.store = store                      # shelfkit.store.Store, or None
         self.inkhost = None                     # InkServices AppHost, see start_inkservices()
+        self.templates = None                   # TemplateService, made with it
         self.server_base: str | None = None     # http://<bound address>:<port>, set by make_server
         self.started_at: float = time.time()
         self.supervised: bool = False           # True when launched under shelfkit.supervisor
@@ -1645,6 +1646,8 @@ class App:
                          if j["addr"] == addr and j["kind"] == "radio"
                          and j["state"] in ("pending", "running")), None),
                     "band_supported": (self._fw_tuple(addr) or ()) >= BAND_MIN_FW,
+                    # False = a 2.4 GHz board: the 868/915 MHz profiles are not for it
+                    "radio_bands": self._board_of(addr) in (None, *HUB_BAND_TAG_BOARD.values()),
                     "radio_supported": (self._fw_tuple(addr) or ()) >= BIG_MIN_FW,
                     "poll_pending_s": next(
                         (j["params"].get("seconds") for j in reversed(self.queue)
@@ -3674,6 +3677,7 @@ class App:
         Needs the store (bindings live there); without one there are no apps.
         """
         from .inkservices import host as ink_host
+        from .templates.service import TemplateService
 
         if self.store is None:
             return None
@@ -3682,8 +3686,26 @@ class App:
             kwargs["root"] = root
         if image_dir is not None:
             kwargs["image_dir"] = image_dir
+        # tests give their own folder; the templates' pictures go next to the apps'
+        kwargs_templates = {"image_dir": Path(image_dir) / "templates"} if image_dir else {}
         self.inkhost = ink_host.AppHost(self.store, self.enqueue, self.ink_tag_info, **kwargs)
+        self.templates = TemplateService(self.store, self.enqueue, self.ink_tag_info,
+                                         self.picture_on, **kwargs_templates)
         return self.inkhost
+
+    def picture_on(self, hex_id: str) -> str | None:
+        """The file name of the picture a tag will end up with: the last one queued for it,
+        else the one on its glass. None when it has none, or said it did not show it."""
+        addr = int(hex_id, 16)
+        with self.lock:
+            for job in reversed(self.queue):
+                if (job["addr"] == addr and job["kind"] in ("image", "service")
+                        and job["state"] in ("pending", "running")):
+                    return Path(job["params"].get("path") or "").name
+            push, told = self.tag_push.get(addr), self.tag_shown.get(addr)
+            if push is None or (told is not None and told[1] > push[1] and told[0]):
+                return None
+            return push[0]
 
     def tag_page_base(self) -> tuple[str | None, bool]:
         """(address the tag pages are reached at, whether only this computer can open it).

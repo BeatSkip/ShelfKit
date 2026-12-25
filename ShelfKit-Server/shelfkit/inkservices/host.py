@@ -548,6 +548,7 @@ class AppHost:
 
             if (self._orientation(app) or "").endswith("-flipped"):
                 image = image.rotate(180)        # the tag hangs the other way up
+            image = preview.turn_for_panel(image, tag.display)
             self.image_dir.mkdir(parents=True, exist_ok=True)
             path = self.image_dir / f"{hex_id}.png"
             image.save(path, format="PNG")

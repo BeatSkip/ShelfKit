@@ -220,7 +220,9 @@ def _view(handler, host, tag: str, message: str, kind: str) -> None:
 
     if binding is None or item is None or item.app is None:
         why = ("No app runs on this tag yet. Pick one for it on the ShelfKit server, "
-               "under Apps." if binding is None else
+               "under Apps." if binding is None and host.store.tag_template(tag) is None else
+               "This tag shows a template. Its values are set on the ShelfKit server, "
+               "under Fleet." if binding is None else
                f"The app {esc(binding['app_id'])} is not available on the server right now.")
         body = (f"<h1>{esc(name)}</h1><p class='sub'>Tag {tag}</p>"
                 f"<p class='msg'>{why}</p>")

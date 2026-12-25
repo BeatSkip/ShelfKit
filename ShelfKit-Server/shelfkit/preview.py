@@ -218,6 +218,14 @@ def _png(img: Image.Image) -> bytes:
     return out.getvalue()
 
 
+def turn_for_panel(image: Image.Image, preset: displays.DisplayPreset) -> Image.Image:
+    """A screen drawn upright for a panel that is wider than high (the 7.4"), turned to lie
+    along it. render() only turns the other case, and would stretch this one sideways."""
+    if preset.width > preset.height and image.height > image.width:
+        return image.rotate(-90, expand=True)
+    return image
+
+
 def render(path: str | Path, fit: str = DEFAULT_FIT, dither: str = DEFAULT_DITHER,
            display: str | displays.DisplayPreset | None = None) -> Render:
     """Render one image for the panel, cached on (file, mtime, fit, dither, display).

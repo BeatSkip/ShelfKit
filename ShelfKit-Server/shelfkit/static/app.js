@@ -18,7 +18,7 @@ const MAX_DOM_LINES = 2000;
 let prefs = {
   late_after_s: 330, silent_after_s: 630, forget_after_s: 900, low_battery_v: 2.5,
   fleet_view: "wall", wall_size: "full", axsdb_path: "", public_url: "",
-  show_tag_port: true, hub_port: "", tag_port: "", inspector_order: [], shelf_names: {},
+  show_tag_port: true, hub_port: "", tag_port: "", shelf_names: {},
 };
 // Tag sizes on the shelf wall as a fraction of one panel pixel per screen pixel. The same
 // names are validated by the server (WALL_SIZES in shelfkit/prefs.py).
@@ -216,16 +216,28 @@ const ui = {
   inspectorPick: $("inspector-pick"),
   inspectorPrev: $("inspector-prev"),
   inspectorNext: $("inspector-next"),
-  inspectorSections: $("inspector-sections"),
+  inspectorTabs: $("inspector-tabs"),
+  inspectorBody: $("inspector-body"),
+  inspectorZoom: $("inspector-zoom"),
+  inspectorShot: $("inspector-shot"),
+  inspectorShotGlass: $("inspector-shot-glass"),
+  inspectorMark: $("inspector-mark"),
+  inspectorStatus: $("inspector-status"),
+  inspectorHeard: $("inspector-heard"),
+  inspectorFigures: $("inspector-figures"),
   inspectorClose: $("inspector-close"),
   inspectorGlass: $("inspector-glass"),
-  inspectorFacts: $("inspector-facts"),
+  inspectorFactsScreen: $("inspector-facts-screen"),
+  inspectorFactsRadio: $("inspector-facts-radio"),
+  inspectorFactsHardware: $("inspector-facts-hardware"),
+  inspectorFactsPower: $("inspector-facts-power"),
   inspectorAlert: $("inspector-alert"),
   inspectorInterval: $("inspector-interval"),
   inspectorIntervalNote: $("inspector-interval-note"),
   inspectorRail: $("inspector-rail"),
   inspectorRailNote: $("inspector-rail-note"),
   inspectorRadio: $("inspector-radio"),
+  inspectorRadioField: $("inspector-radio-field"),
   inspectorRadioNote: $("inspector-radio-note"),
   inspectorMulticast: $("inspector-multicast"),
   inspectorMcStatus: $("inspector-mc-status"),
@@ -501,6 +513,7 @@ function show(name) {
   window.scrollTo(0, 0);
   draw();
   if (name === "flash") refreshFlash();
+  if (name === "templates" && window.templatesShown) window.templatesShown();   // templates.js
   if (name === "apps" && window.appsShown) window.appsShown();     // apps.js
   if (name === "develop" && window.developShown) window.developShown();   // develop.js
   if (name === "settings" && settingsTab === "ai" && window.aiSettingsShown) window.aiSettingsShown();
@@ -590,6 +603,7 @@ function tagRows() {
       bandPending: detail.band_pending || null,
       bandSupported: !!detail.band_supported,
       radioSupported: !!detail.radio_supported,
+      radioBands: detail.radio_bands !== false,     // has the 868/915 MHz radio
       nfcUrl: detail.nfc_url || null,               // what its NFC chip opens, as read back
       nfcPending: !!detail.nfc_pending,
       silentAfter,
@@ -1037,10 +1051,10 @@ for (const [zone, target] of [[zoneNew, "new"], [zoneOff, "none"]]) {
 // A drop that misses every target must not reach the browser, which would open the
 // dragged text or picture as a page.
 document.addEventListener("dragover", (event) => {
-  if (wallDrag || sectionDrag) event.preventDefault();
+  if (wallDrag) event.preventDefault();
 });
 document.addEventListener("drop", (event) => {
-  if (!wallDrag && !sectionDrag) return;
+  if (!wallDrag) return;
   event.preventDefault();
   endWallDrag();
 });
@@ -1648,107 +1662,155 @@ ui.inspectorPick.addEventListener("change", () => switchInspected(ui.inspectorPi
 ui.inspectorPrev.addEventListener("click", () => stepInspected(-1));
 ui.inspectorNext.addEventListener("click", () => stepInspected(1));
 
-// ── inspector: the order and folding of its sections ───────────────────────
-// The order is a server setting (inspector_order), so every browser shows the same
-// layout. Which sections are open is remembered per browser. The battery section keeps
-// its own key ("vhist.open"), which predates this.
-function inspectorSections() {
-  return [...ui.inspectorSections.querySelectorAll(":scope > details[data-section]")];
-}
+// ── inspector: its tabs ─────────────────────────────────────────────────────
+// The open tab is remembered per browser and kept when you step to another tag.
+const INSPECTOR_TABS = ["overview", "battery", "settings", "service"];
+let inspectorTab = stored("inspector.tab", "overview");
+if (!INSPECTOR_TABS.includes(inspectorTab)) inspectorTab = "overview";
 
-let inspectorOrderApplied = "";
-function applyInspectorOrder() {
-  const wanted = Array.isArray(prefs.inspector_order) ? prefs.inspector_order : [];
-  const signature = wanted.join(",");
-  if (signature === inspectorOrderApplied) return;
-  inspectorOrderApplied = signature;
-  const sections = inspectorSections();
-  const rank = (node) => {
-    const at = wanted.indexOf(node.dataset.section);
-    // sections the saved order does not name keep their place after the named ones
-    return at < 0 ? wanted.length + sections.indexOf(node) : at;
-  };
-  const sorted = [...sections].sort((a, b) => rank(a) - rank(b));
-  if (sorted.every((node, index) => node === sections[index])) return;
-  const focused = document.activeElement;
-  ui.inspectorSections.append(...sorted);
-  if (focused && ui.inspectorSections.contains(focused)) focused.focus();
-}
-
-async function saveInspectorOrder(sections) {
-  const order = sections.map((node) => node.dataset.section);
-  inspectorOrderApplied = order.join(",");
-  const focused = document.activeElement;
-  ui.inspectorSections.append(...sections);     // show it at once; the server confirms
-  if (focused && ui.inspectorSections.contains(focused)) focused.focus();
-  const result = await postPrefs({ inspector_order: order });
-  if (!result.ok) {
-    toast(`Couldn't save the section order. ${result.error}`, "bad");
-    inspectorOrderApplied = "";
-    applyInspectorOrder();
+function showInspectorTab(name) {
+  const changed = name !== inspectorTab;
+  inspectorTab = name;
+  store("inspector.tab", name);
+  for (const button of ui.inspectorTabs.querySelectorAll("[data-tab]")) {
+    const on = button.dataset.tab === name;
+    button.setAttribute("aria-selected", String(on));
+    button.tabIndex = on ? 0 : -1;
   }
+  for (const panel of ui.inspectorBody.querySelectorAll("[data-panel]")) {
+    panel.hidden = panel.dataset.panel !== name;
+  }
+  if (!changed) return;
+  ui.inspectorBody.scrollTop = 0;
+  disarm();
+  if (name === "battery") refreshVoltage();      // nothing is fetched while it is hidden
 }
 
-let sectionDrag = null;
-for (const section of inspectorSections()) {
-  const name = section.dataset.section;
-  const summary = section.querySelector(":scope > summary");
-  const grip = el("span", "grip");
-  grip.draggable = true;
-  grip.title = "Drag to move this section (or Alt + up/down on its heading)";
-  grip.setAttribute("aria-hidden", "true");
-  // a click on the grip must not fold the section
-  grip.addEventListener("click", (event) => event.preventDefault());
-  grip.addEventListener("dragstart", (event) => {
-    sectionDrag = section;
-    event.dataTransfer.effectAllowed = "move";
-    event.dataTransfer.setData("text/plain", name);
-    event.dataTransfer.setDragImage(summary, 12, 12);
-    requestAnimationFrame(() => section.classList.add("dragging"));
-  });
-  grip.addEventListener("dragend", () => {
-    sectionDrag = null;
-    for (const node of inspectorSections()) {
-      node.classList.remove("dragging", "drop-before", "drop-after");
-    }
-  });
-  summary.prepend(grip);
-  summary.addEventListener("keydown", (event) => {
-    if (!event.altKey || (event.key !== "ArrowUp" && event.key !== "ArrowDown")) return;
-    event.preventDefault();
-    const sections = inspectorSections();
-    const at = sections.indexOf(section);
-    const to = event.key === "ArrowUp" ? at - 1 : at + 1;
-    if (to < 0 || to >= sections.length) return;
-    [sections[at], sections[to]] = [sections[to], sections[at]];
-    saveInspectorOrder(sections);
-  });
-  section.addEventListener("dragover", (event) => {
-    if (!sectionDrag || sectionDrag === section) return;
-    event.preventDefault();
-    const box = section.getBoundingClientRect();
-    const after = event.clientY > box.top + box.height / 2;
-    section.classList.toggle("drop-after", after);
-    section.classList.toggle("drop-before", !after);
-  });
-  section.addEventListener("dragleave", (event) => {
-    if (section.contains(event.relatedTarget)) return;
-    section.classList.remove("drop-before", "drop-after");
-  });
-  section.addEventListener("drop", (event) => {
-    if (!sectionDrag || sectionDrag === section) return;
-    event.preventDefault();
-    const after = section.classList.contains("drop-after");
-    const moving = sectionDrag;
-    const sections = inspectorSections().filter((node) => node !== moving);
-    sections.splice(sections.indexOf(section) + (after ? 1 : 0), 0, moving);
-    saveInspectorOrder(sections);
-  });
-  if (name !== "battery") {
-    const key = `inspector.open.${name}`;
-    section.open = stored(key, section.open ? "1" : "0") === "1";
-    section.addEventListener("toggle", () => store(key, section.open ? "1" : "0"));
+ui.inspectorTabs.addEventListener("click", (event) => {
+  const tab = event.target.closest("[data-tab]");
+  if (tab) showInspectorTab(tab.dataset.tab);
+});
+ui.inspectorTabs.addEventListener("keydown", (event) => {
+  const last = INSPECTOR_TABS.length - 1;
+  const at = INSPECTOR_TABS.indexOf(inspectorTab);
+  const to = { ArrowRight: at === last ? 0 : at + 1, ArrowLeft: at === 0 ? last : at - 1,
+    Home: 0, End: last }[event.key];
+  if (to === undefined) return;
+  event.preventDefault();
+  showInspectorTab(INSPECTOR_TABS[to]);
+  $(`itab-${INSPECTOR_TABS[to]}`).focus();
+});
+ui.inspectorFigures.addEventListener("click", (event) => {
+  const figure = event.target.closest("[data-go]");
+  if (figure) showInspectorTab(figure.dataset.go);
+});
+ui.inspectorZoom.addEventListener("click", () => {
+  const row = tagRows().find((candidate) => candidate.hex === inspected);
+  if (!row) return;
+  sizeGlass(ui.inspectorShot, row);
+  paintGlass(ui.inspectorShotGlass, row, 4);
+  ui.inspectorShot.showModal();
+});
+
+function lifeText(days) {
+  return days >= 365 ? `${(days / 365).toFixed(1)} yr` : `${days} d`;
+}
+
+/** Fill a facts list with [name, value, bad?] rows, only when they changed. */
+function setFacts(list, facts) {
+  const signature = JSON.stringify(facts);
+  if (list.dataset.sig === signature) return;
+  list.dataset.sig = signature;
+  list.replaceChildren(...facts.flatMap(([key, value, bad]) =>
+    [el("dt", null, key), el("dd", bad ? "bad" : null, value)]));
+}
+
+function setFigure(name, value, note, bad) {
+  const figure = ui.inspectorFigures.querySelector(`[data-figure="${name}"]`);
+  setText(figure.children[1], value);
+  setText(figure.children[2], note);
+  figure.classList.toggle("bad", !!bad);
+}
+
+/** The newest file in Release/ for this tag's own board (unknown = taken as Europa). */
+function firmwareFor(row) {
+  return tagFirmwares().find((file) => file.build && file.board === (row.board ?? 0x11));
+}
+
+function renderInspectorSummary(row, newest, outdated) {
+  setClass(ui.inspectorMark, `mark s-${row.alert ? "alert" : row.status}`);
+  setText(ui.inspectorStatus, statusWord(row));
+  setText(ui.inspectorHeard, row.seen === null ? "never heard" : `heard ${heardText(row)}`);
+
+  if (row.battery == null) setFigure("battery", "\u2013", "no reading");
+  else {
+    setFigure("battery", `${row.battery.toFixed(2)} V`,
+      `${row.batteryPct ?? 0}%${row.batterySettling ? ", settling" : ""}`, row.low);
   }
+  const est = row.powerEst;
+  if (est) setFigure("life", lifeText(est.life_days), `at ~${est.avg_ua} \u00b5A`);
+  else if (row.fw) setFigure("life", lifeText(row.fw.life_days), "tag's own count");
+  else setFigure("life", "\u2013", "not reported");
+
+  if (row.fw) {
+    setFigure("firmware", `${row.fw.version}-${row.fw.build}`,
+      outdated ? `new: ${newest.build}` : newest ? "up to date" : "", outdated);
+  } else setFigure("firmware", "\u2013", "not reported");
+
+  const seconds = row.pollPending ?? row.pollS;
+  setFigure("interval", seconds === 60 ? "1 minute" : minutesText(seconds),
+    row.pollPending != null ? "queued" : row.pollSet ? "" : "firmware default");
+}
+
+function renderInspectorFacts(row, newest, outdated) {
+  setFacts(ui.inspectorFactsScreen, [
+    ["Image", row.push ? row.push.name : "None"],
+    ["Last push", row.push ? `${ageText(row.push.age)} ago` : "None"],
+    ["Shown", !row.push ? "Nothing sent" : row.push.error ? row.push.error
+      : row.push.shown ? "Yes, confirmed by the tag" : "Not confirmed yet (in the tag's next full report)",
+    !!row.push?.error],
+    ["NFC link", row.nfcPending ? "Queued for its next check-in"
+      : row.nfcUrl || "Not written from here"],
+  ]);
+  setFacts(ui.inspectorFactsRadio, [
+    ["Last heard by", hubText(row.hub)],
+    ["Check-ins", String(row.count)],
+    ["Full report", row.fw ? `${ageText(row.fw.age)} ago` : "Never"],
+  ]);
+  setFacts(ui.inspectorFactsHardware, [
+    ["Board", row.board != null
+      ? `${row.boardName} (0x${row.board.toString(16).padStart(2, "0")})`
+        + (row.boardAssumed ? ", from its hub's radio (the tag has not reported it)" : "")
+      : "Not known yet (taken as Europa)"],
+    ["Screen", `${row.panel[0]} \u00d7 ${row.panel[1]}`],
+    ["Firmware", row.fw
+      ? `${row.fw.version}-${row.fw.build}${outdated ? `, Release/ has ${newest.build}` : newest ? ", up to date" : ""}`
+      : "Not reported (tap the tag with a phone)", outdated],
+  ]);
+  const load = row.batteryLoad;
+  const est = row.powerEst;
+  setFacts(ui.inspectorFactsPower, [
+    ["Battery", row.battery != null
+      ? `${row.battery.toFixed(2)} V, ${row.batteryPct ?? 0}%`
+        + (row.batterySettling ? " (settling after a reset or a transfer)" : "")
+        + (row.batteryLast != null && Math.abs(row.batteryLast - row.battery) >= 0.01
+          ? `, last reading ${row.batteryLast.toFixed(2)} V` : "")
+      : "No reading", row.low],
+    ...(est ? [
+      ["Estimate", `~${est.avg_ua} \u00b5A: ${lifeText(est.life_days)} nominal, ${lifeText(est.usable_days)} usable`],
+      ["Daily image", `+${est.push_ua_per_day} \u00b5A`],
+    ] : []),
+    ["Tag's own count", row.fw
+      ? `avg ${row.fw.avg_ua} \u00b5A: about ${lifeText(row.fw.life_days)} on a CR2450` : "Not reported"],
+    ["Under load", load
+      ? [load.sag_v != null
+          ? `${Math.round(load.sag_v * 1000)} mV drop with the radio on (~${load.r_ohm} \u03a9)` : null,
+        load.epd_sag_v != null
+          ? `${Math.round(load.epd_sag_v * 1000)} mV during the last refresh` : null,
+        load.temp_c != null ? `${load.temp_c} \u00b0C` : null,
+        `${ageText(load.age)} ago`].filter(Boolean).join(", ")
+      : "Not reported (tag firmware 1.1.0-63, hourly)"],
+  ]);
 }
 
 function renderInspector() {
@@ -1765,73 +1827,18 @@ function renderInspector() {
   setText(ui.inspectorAlias, row.alias || "No alias");
   renderTagPicker({ pick: ui.inspectorPick, prev: ui.inspectorPrev, next: ui.inspectorNext },
     inspected);
-  applyInspectorOrder();
   // a drag on the wall (or another browser) moved or renamed the tag: show that,
   // unless there is typing here that has not been saved
   const saved = [row.alias, row.notes, row.row, row.col].join("|");
   if (ui.inspectorForm.dataset.saved !== saved && !formDirty) loadForm(row);
   ui.inspectorForm.dataset.saved = saved;
-  sizeGlass(ui.inspectorGlass.closest(".inspector-top"), row);
-  paintGlass(ui.inspectorGlass, row, 4);
+  sizeGlass(ui.inspectorZoom, row);
+  paintGlass(ui.inspectorGlass, row, 2);
 
-  const newest = (state?.firmware || []).find(
-    (file) => file.ok && file.build && isTagFirmware(file));
-  const reported = row.fw ? `${row.fw.version}-${row.fw.build}` : null;
-  const outdated = reported && newest && newest.build !== reported;
-  const facts = [
-    ["Status", statusWord(row)],
-    ["Heard", heardText(row)],
-    ["Check-ins", String(row.count)],
-    ["Battery", row.battery != null
-      ? `${row.battery.toFixed(2)} V, ${row.batteryPct ?? 0}%`
-        + (row.batterySettling ? " (settling after a reset or a transfer)" : "")
-        + (row.batteryLast != null && Math.abs(row.batteryLast - row.battery) >= 0.01
-          ? `, last reading ${row.batteryLast.toFixed(2)} V` : "")
-      : "No reading", row.low],
-    ["Under load", row.batteryLoad
-      ? [row.batteryLoad.sag_v != null
-          ? `${Math.round(row.batteryLoad.sag_v * 1000)} mV drop with the radio on (~${row.batteryLoad.r_ohm} Ω)`
-          : null,
-        row.batteryLoad.epd_sag_v != null
-          ? `${Math.round(row.batteryLoad.epd_sag_v * 1000)} mV during the last refresh` : null,
-        row.batteryLoad.temp_c != null ? `${row.batteryLoad.temp_c} °C` : null,
-        `${ageText(row.batteryLoad.age)} ago`].filter(Boolean).join(", ")
-      : "Not reported (tag firmware 1.1.0-63, hourly)"],
-    ["Board", row.board != null
-      ? `${row.boardName} (0x${row.board.toString(16).padStart(2, "0")})`
-        + (row.boardAssumed ? ", from its hub's radio (the tag has not reported it)" : "")
-      : "Not known yet (taken as Europa)"],
-    ["Screen", `${row.panel[0]} × ${row.panel[1]}`],
-    ["Last heard by", hubText(row.hub)],
-    ["Firmware", row.fw
-      ? `${row.fw.version}-${row.fw.build}${outdated ? `, Release/ has ${newest.build}` : newest ? ", up to date" : ""}`
-      : "Not reported (tap the tag with a phone)", outdated],
-    ["Power", row.fw
-      ? `avg ${row.fw.avg_ua} \u00b5A, about ${row.fw.life_days >= 365 ? `${(row.fw.life_days / 365).toFixed(1)} years` : `${row.fw.life_days} days`} on a CR2450`
-      : "Not reported"],
-    ...(row.powerEst ? [[
-      "Estimated life",
-      `~${row.powerEst.avg_ua} \u00b5A (${row.powerEst.life_days >= 365 ? `${(row.powerEst.life_days / 365).toFixed(1)} yr` : `${row.powerEst.life_days} d`} nominal, `
-        + `${row.powerEst.usable_days >= 365 ? `${(row.powerEst.usable_days / 365).toFixed(1)} yr` : `${row.powerEst.usable_days} d`} usable; `
-        + `+${row.powerEst.push_ua_per_day} \u00b5A per daily image)`
-    ]] : []),
-    ["Reported", row.fw ? `${ageText(row.fw.age)} ago` : "Never"],
-    ["Last push", row.push ? `${ageText(row.push.age)} ago` : "None"],
-    ["Image", row.push ? row.push.name : "None"],
-    ["On the screen", !row.push ? "Nothing sent" : row.push.error ? row.push.error
-      : row.push.shown ? "Yes, confirmed by the tag" : "Not confirmed yet (in the tag's next full report)",
-    !!row.push?.error],
-    ["NFC link", row.nfcPending ? "Queued for its next check-in"
-      : row.nfcUrl || "Not written from here"],
-  ];
-  const signature = JSON.stringify(facts);
-  if (signatures.facts !== signature) {
-    signatures.facts = signature;
-    ui.inspectorFacts.replaceChildren();
-    for (const [key, value, bad] of facts) {
-      ui.inspectorFacts.append(el("dt", null, key), el("dd", bad ? "bad" : null, value));
-    }
-  }
+  const newest = firmwareFor(row);
+  const outdated = !!row.fw && !!newest && newest.build !== `${row.fw.version}-${row.fw.build}`;
+  renderInspectorSummary(row, newest, outdated);
+  renderInspectorFacts(row, newest, outdated);
   // The interval picker shows what is queued if a change is waiting, else what the
   // tag acknowledged. Left alone while it is open, so a poll does not snap it back.
   if (document.activeElement !== ui.inspectorInterval) {
@@ -1850,19 +1857,20 @@ function renderInspector() {
   }
   ui.inspectorRail.disabled = !row.railSupported && row.railPending == null;
   const est = row.powerEst;
-  const estSpan = (d) => (d >= 365 ? `${(d / 365).toFixed(1)} yr` : `${d} d`);
   const railNote = row.railPending != null
     ? "Queued. The tag restarts into it at its next check-in."
     : !row.railSupported ? "Needs tag firmware 1.1.0-62 or later (reported after a reset or a tap)."
     : row.railOff == null
-      ? (est ? `Firmware default (NFC tap, ~${est.avg_ua} \u00b5A / ~${estSpan(est.life_days)}). Battery saver drops to ~${est.alt_avg_ua} \u00b5A (~${estSpan(est.alt_life_days)}).`
+      ? (est ? `Firmware default (NFC tap, ~${est.avg_ua} \u00b5A / ~${lifeText(est.life_days)}). Battery saver drops to ~${est.alt_avg_ua} \u00b5A (~${lifeText(est.alt_life_days)}).`
         : "Firmware default, not set from here yet.")
     : row.railOff
-      ? (est ? `No NFC tap wake (~${est.avg_ua} \u00b5A, ~${estSpan(est.life_days)}). NFC tap adds +${est.nfc_delta_ua} \u00b5A (~${estSpan(est.alt_life_days)}).`
+      ? (est ? `No NFC tap wake (~${est.avg_ua} \u00b5A, ~${lifeText(est.life_days)}). NFC tap adds +${est.nfc_delta_ua} \u00b5A (~${lifeText(est.alt_life_days)}).`
         : "No NFC tap wake: changes reach the tag only at its check-ins.")
-      : (est ? `NFC tap active (~${est.avg_ua} \u00b5A, ~${estSpan(est.life_days)}). Battery saver drops to ~${est.alt_avg_ua} \u00b5A (~${estSpan(est.alt_life_days)}).` : "");
+      : (est ? `NFC tap active (~${est.avg_ua} \u00b5A, ~${lifeText(est.life_days)}). Battery saver drops to ~${est.alt_avg_ua} \u00b5A (~${lifeText(est.alt_life_days)}).` : "");
   ui.inspectorRailNote.hidden = !railNote;
   setText(ui.inspectorRailNote, railNote);
+  // the profiles are 868/915 MHz ones: a 2.4 GHz tag has none to pick
+  ui.inspectorRadioField.hidden = !row.radioBands;
   if (document.activeElement !== ui.inspectorRadio) {
     fillTagProfiles(row);
     ui.inspectorRadio.value = `${row.bandPending || row.band}:${row.radioPending ?? row.radio ?? 0}`;
@@ -1877,7 +1885,7 @@ function renderInspector() {
     : row.radioFallback ? "Lost the hub on its own profile: on profile 0 for now."
     : row.band !== hubBand ? `The hub is on the ${hubBand.toUpperCase()} band: move it too.`
     : (row.radio ?? 0) !== hubRadio ? `The hub is on profile ${hubRadio}: move it too.` : "";
-  ui.inspectorRadioNote.hidden = !radioNote;
+  ui.inspectorRadioNote.hidden = !radioNote || !row.radioBands;
   setText(ui.inspectorRadioNote, radioNote);
   const mc = state?.multicast;
   setText(ui.inspectorMcStatus, mc
@@ -1907,6 +1915,10 @@ function renderInspector() {
   ui.inspectorNewId.placeholder = nextFreeId();
 
   const firmwares = fillFirmwareSelect(ui.inspectorFw, "inspectorFw");
+  if (ui.inspectorFw.dataset.tag !== inspected) {      // another tag: start on its own board's file
+    ui.inspectorFw.dataset.tag = inspected;
+    if (newest) ui.inspectorFw.value = newest.path;
+  }
   ui.inspectorFlash.disabled = !firmwares.length;
   setText(ui.inspectorFwStatus, state?.sending && state.progress && row.status === "sending"
     ? `Frame ${state.progress}`
@@ -4123,6 +4135,7 @@ ui.flashCancel.addEventListener("click", async () => {
   }
 });
 
+showInspectorTab(inspectorTab);
 ui.inspectorClose.addEventListener("click", closeInspector);
 ui.inspectorForm.addEventListener("submit", saveInspector);
 ui.inspectorForm.addEventListener("input", () => setFormDirty(true));
@@ -4236,7 +4249,7 @@ ui.inspectorWipe.addEventListener("click", () => {
 });
 
 document.addEventListener("keydown", (event) => {
-  if (event.key === "Escape" && inspected) closeInspector();
+  if (event.key === "Escape" && inspected && !ui.inspectorShot.open) closeInspector();
 });
 
 async function boot() {
@@ -4571,7 +4584,7 @@ async function archiveMeasurement() {
 }
 
 async function refreshVoltage() {
-  if (!inspected || !$("vhist-box").open) return;
+  if (!inspected || inspectorTab !== "battery") return;
   const mine = ++vhist.seq;           // only the newest request may draw
   try {
     const runsResponse = await fetch(`/api/power-runs?tag=${inspected}`);
@@ -4593,14 +4606,6 @@ async function refreshVoltage() {
   }
 }
 
-// The section folds like the tools below it; the choice is remembered in this browser, and
-// nothing is fetched for it while it is closed.
-const vhistBox = $("vhist-box");
-vhistBox.open = stored("vhist.open", "1") === "1";
-vhistBox.addEventListener("toggle", () => {
-  store("vhist.open", vhistBox.open ? "1" : "0");
-  if (vhistBox.open) refreshVoltage();
-});
 // The archived measurements are folded away unless this browser opened them last time.
 vui.runsBox.open = stored("vhist.runs.open", "0") === "1";
 vui.runsBox.addEventListener("toggle", () => {

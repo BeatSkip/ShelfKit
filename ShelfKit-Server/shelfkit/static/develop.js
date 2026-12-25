@@ -175,15 +175,21 @@
       .map((x) => `<span class="dev-pill">${esc(x)}</span>`).join("");
   }
 
+  const picturesHtml = (list) => (list && list.length
+    ? `<span class="ai-shown">${list.map((src) => `<img src="${esc(src)}" alt="Reference picture">`).join("")}</span>` : "");
+
   async function send(prompt) {
     prompt = (prompt ?? $("dev-ask").value).trim();
     if (!prompt || !D.app) return;
     if (dirtyNames().length && !confirm("You have unsaved edits. The AI works from the saved files, " +
         "and accepting its change would replace your edits. Send anyway?")) return;
+    const images = D.refs.images();
     try {
-      const r = await api("/api/dev/agent", { app: D.app, prompt,
+      const r = await api("/api/dev/agent", { app: D.app, prompt, images,
         context: { file: D.file, tab: D.tab, pretend: D.pretend || null } });
       $("dev-ask").value = "";
+      D.refs.clear();
+      D.shown = { job: r.job, images };
       if (D.job) D.jobs.push({ id: D.job.id, prompt: D.job.prompt, status: D.job.status, summary: D.job.summary });
       D.job = { id: r.job, prompt, status: "running", steps: [], app: D.app };
       D.showProposal = true;
@@ -270,7 +276,8 @@
       ${older.length ? `<details class="dev-older"><summary>${older.length} earlier request${older.length > 1 ? "s" : ""}</summary>
         <ul>${older.map((o) => `<li><span class="dev-older-status">${esc(o.status)}</span> ${esc(o.prompt)}
           ${o.summary ? `<span class="hint">— ${esc(o.summary)}</span>` : ""}</li>`).join("")}</ul></details>` : ""}
-      <div class="dev-ask-bubble">${esc(j.prompt)}</div>
+      <div class="dev-ask-bubble">${
+  D.shown && D.shown.job === j.id ? picturesHtml(D.shown.images) : ""}${esc(j.prompt)}</div>
       ${j.summary ? `<p class="dev-summary">${esc(j.summary)}</p>` : ""}
       <ol class="dev-steps">${steps}${waiting}</ol>
       ${answers}${next}`;
@@ -1339,6 +1346,7 @@
       D.draft = null;
       renderAll();
     });
+    D.refs = aiRefs($("dev-prompt"), $("dev-ask"), $("dev-prompt").querySelector(".dev-prompt-foot"));
     $("dev-prompt").addEventListener("submit", (e) => { e.preventDefault(); send(); });
     $("dev-ask").addEventListener("keydown", (e) => {
       if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); send(); }

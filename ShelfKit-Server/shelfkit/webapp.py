@@ -70,6 +70,7 @@ long-lived poll connection per browser tab. The API is small and boring:
     POST /api/tags/<hex>/read      {"start": 0, "length": 12288} SPI flash read-back
     POST /api/queue/cancel         cancel every queued command, or {"id": 7} for one
     GET  /api/dump.bin /api/dump.txt   the last read-back
+    /api/templates*                templates and their variables: see templates/web.py
     POST /api/tags/forget          {"addrs": [...]} or {"not_seen_for": 600}
 
 State that has to outlive the process lives in shelfkit/store.py (one SQLite
@@ -95,6 +96,7 @@ from .inkservices import phone as inkphone
 from .inkservices import web as inkweb
 from .inkservices import develop as inkdev
 from .ai import web as aiweb
+from .templates import web as tplweb
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 # Only these are served, so a request path can never escape STATIC_DIR.
@@ -103,6 +105,8 @@ ASSETS = {
     "/index.html": "index.html",
     "/app.js": "app.js",
     "/apps.js": "apps.js",               # the Apps screen
+    "/templates.js": "templates.js",     # the Templates screen and the Fleet popout
+    "/airefs.js": "airefs.js",           # pictures pasted in the AI chats (Templates, Develop)
     "/develop.js": "develop.js",         # the Develop screen, Settings > AI services
     "/codeedit.js": "codeedit.js",       # its highlighter and go-to-definition
     "/diag.js": "diag.js",               # the Diagnostics screen
@@ -184,6 +188,8 @@ class Handler(BaseHTTPRequestHandler):
             return None
         if inkdev.handle_get(self, path, query) or aiweb.handle_get(self, path, query):
             return None   # /api/dev/* (Develop screen), /api/ai (Settings › AI services)
+        if tplweb.handle_get(self, path, query):      # /api/templates*
+            return None
         if path == "/api/state":
             return self._json(self.app.state())
         if path == "/api/hub-display":
@@ -340,6 +346,8 @@ class Handler(BaseHTTPRequestHandler):
         if inkweb.handle_post(self, path, body):      # /api/inkapps*, /api/layout/*
             return None
         if inkdev.handle_post(self, path, body) or aiweb.handle_post(self, path, body):
+            return None
+        if tplweb.handle_post(self, path, body):      # /api/templates*
             return None
         parts = [part for part in path.split("/") if part]
         # every endpoint is /api/<something>

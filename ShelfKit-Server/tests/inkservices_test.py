@@ -397,6 +397,15 @@ def test_host(tmp: Path) -> None:
     sent = _Img.open(h.image_dir / "0101.png").convert("RGB")
     check("upside down: drawn upright, sent turned over",
           size() == (296, 152) and sent.tobytes() == upright.rotate(180).tobytes())
+    real_info = h.tag_info
+    h.tag_info = lambda hex_id: {**(real_info(hex_id) or {}), "display": "vusion-7.4-bwry"}
+    for way, turn in (("portrait", -90), ("portrait-flipped", 90), ("landscape", 0)):
+        h.set_orientation("ctr", way)
+        drawn = _Img.open(_io.BytesIO(h.preview_png("ctr", "0101"))).convert("RGB")
+        sent = _Img.open(h.image_dir / "0101.png").convert("RGB")
+        check(f'{way} on the 7.4": sent as drawn, not stretched', sent.size == (800, 480)
+              and sent.tobytes() == drawn.rotate(turn, expand=True).tobytes(), (drawn.size, sent.size))
+    h.tag_info = real_info
     check("an unknown orientation is refused", not h.set_orientation("ctr", "diagonal").get("ok"))
     r = h.set_orientation("ctr", "")
     check("back to what the app says", r.get("orientation") == "portrait" and size() == (152, 296)
@@ -1365,6 +1374,24 @@ def opened(tag):
               and "<txt>" in calls[1][-1]["content"] and view["status"] == "proposed"
               and not view["proposal"]["broken"] and 'size="30"' in view["proposal"]["files"]["layout.xml"],
               [st["title"] for st in view["steps"]])
+        # reference pictures: they reach the AI, a follow-up keeps them, a new conversation drops them
+        import base64, io
+        from PIL import Image as PILImage
+        raw = io.BytesIO()
+        PILImage.new("RGB", (8, 8), "red").save(raw, "PNG")
+        ai.ask = fake_ask
+        kinds = []
+        for images in ([base64.b64encode(raw.getvalue()).decode()], None, None):
+            if len(kinds) == 2:
+                post("/api/dev/agent/forget", {"app": "lay"})
+            wait(post("/api/dev/agent", {"app": "lay", "prompt": "like this", "images": images})["job"])
+            # (the repair rounds add messages after the one with the picture)
+            kinds.append(any(isinstance(m["content"], list) and m["content"][0]["type"] == "image"
+                             for m in seen[-1][1]))
+        check("a reference picture reaches the AI until the conversation starts again",
+              kinds == [True, True, False], kinds)
+        r = post("/api/dev/agent", {"app": "lay", "prompt": "x", "images": ["AAAA"]})
+        check("a file that is no picture is refused", "error" in r, r)
         check("the superseded proposal is not offered", sum(1 for st in view["steps"] if st.get("change")) == 1)
         sys_prompt, first = seen[0][0], seen[0][1][-1]["content"]
         check("the AI gets the runtime rules and the API token names", "HOW AN APP RUNS" in sys_prompt

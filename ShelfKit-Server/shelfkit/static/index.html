@@ -60,6 +60,7 @@
       <a href="#logs" data-screen="logs"><svg class="icon" aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M9 13h6M9 17h4"/></svg><span class="nav-label">Logs</span></a>
       <a href="#diagnostics" data-screen="diagnostics"><svg class="icon" aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg><span class="nav-label">Diagnostics</span></a>
       <hr class="nav-rule">
+      <a href="#templates" data-screen="templates"><svg class="icon" aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="3" width="14" height="18" rx="2"/><path d="M8.5 7.5h7M8.5 11h4"/><rect x="8.5" y="14.5" width="7" height="3" rx="0.5" stroke-dasharray="1.6 1.6"/></svg><span class="nav-label">Templates</span></a>
       <a href="#apps" data-screen="apps"><svg class="icon" aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><path d="M17.5 14v7M14 17.5h7"/></svg><span class="nav-label">Apps</span></a>
       <a href="#develop" data-screen="develop"><svg class="icon" aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="m8 8-4 4 4 4M16 8l4 4-4 4M13.5 5l-3 14"/></svg><span class="nav-label">Develop</span></a>
       <a href="#flash" data-screen="flash"><svg class="icon" aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2 3 14h9l-1 8 10-12h-9z"/></svg><span class="nav-label">Flash</span><span class="mark s-sending" id="nav-flash" hidden></span></a>
@@ -151,6 +152,7 @@
 
       <div class="bulkbar" id="fleet-bulk" hidden>
         <span id="fleet-selected"></span>
+        <button id="bulk-template" type="button">Apply template</button>
         <button id="bulk-service" type="button">Send service labels</button>
         <button id="bulk-nfc" type="button"
                 title="Make each tag's NFC chip open its own page: the address in Settings > Tag pages for phones, then /tag/ and the tag's ID">Write NFC links</button>
@@ -675,6 +677,11 @@
       </div>
     </section>
 
+    <!-- Templates (drawn by templates.js) -->
+    <section class="screen" data-screen="templates" aria-labelledby="templates-title" hidden>
+      <div id="templates-root"></div>
+    </section>
+
     <!-- Apps (drawn by apps.js) -->
     <section class="screen" data-screen="apps" id="apps" aria-labelledby="apps-title" hidden>
       <div class="screen-head apps-head">
@@ -1003,7 +1010,7 @@
   </main>
   </div>
 
-  <!-- Tag inspector -->
+  <!-- Tag inspector: a summary that stays in view, and the rest in four tabs -->
   <aside id="inspector" class="inspector" aria-labelledby="inspector-id" hidden>
     <div class="inspector-head">
       <div class="tag-pick">
@@ -1021,183 +1028,211 @@
       <button id="inspector-close" class="quiet" type="button" aria-label="Close tag details">Close</button>
     </div>
 
-    <div class="inspector-body">
+    <div class="inspector-summary">
       <div class="inspector-top">
-        <div class="tag-case small-case">
-          <div class="glass" id="inspector-glass"></div>
-        </div>
+        <button id="inspector-zoom" class="inspector-shot" type="button" title="Show the screen at full size"
+                aria-label="Show the screen at full size"><span class="glass" id="inspector-glass"></span></button>
         <div class="inspector-side">
-          <dl class="facts" id="inspector-facts"></dl>
-          <div class="inspector-send">
-            <label class="inspector-interval"
-                   title="How often this tag checks in when nothing is queued for it. Stored on the tag, so it survives resets and updates. A change reaches the tag at its next check-in.">
-              <span>Ping interval</span>
-              <select id="inspector-interval">
-                <option value="60">1 minute</option>
-                <option value="300">5 minutes</option>
-                <option value="1800">30 minutes</option>
-                <option value="7200">2 hours</option>
-              </select>
-            </label>
-            <p id="inspector-interval-note" class="interval-note" hidden></p>
-            <label class="inspector-interval"
-                   title="NFC tap: a phone held to the label wakes the tag. Battery saver turns that wake off (a phone still reads the NFC link). From firmware 1.1.1-82 the difference is about 3 µA; before that, NFC tap cost about 343 µA. Stored on the tag; the tag restarts into the new mode at its next check-in.">
-              <span>Power mode</span>
-              <select id="inspector-rail">
-                <option value="hold">NFC tap</option>
-                <option value="off">Battery saver</option>
-              </select>
-            </label>
-            <p id="inspector-rail-note" class="interval-note" hidden></p>
-            <label class="inspector-interval"
-                   title="The radio channel and coding the tag keeps. Move the hub too (Settings > Hub): a tag that misses 6 check-ins in a row tries profile 0 of its band again. After a band change it is only heard once the hub is on that band. Stored on the tag; it restarts into the new profile at its next check-in.">
-              <span>Radio profile</span>
-              <select id="inspector-radio"></select>
-            </label>
-            <p id="inspector-radio-note" class="interval-note" hidden></p>
-            <button id="inspector-service" type="button"
-                    title="Draw a label with this tag's ID, alias and notes, then send it">Send service label</button>
-            <button id="inspector-nfc" type="button"
-                    title="Make the tag's NFC chip open this tag's page: the address in Settings > Tag pages for phones, then /tag/ and its ID. Sent at its next check-in, then read back.">Write NFC link</button>
-            <button id="inspector-diag" type="button"
-                    title="The battery plot at full size and this tag's whole log">Diagnostics</button>
+          <p class="inspector-state"><span class="mark" id="inspector-mark"></span>
+            <strong id="inspector-status"></strong> <span id="inspector-heard" class="dim"></span></p>
+          <div class="inspector-figures" id="inspector-figures">
+            <button type="button" data-go="battery" data-figure="battery"><span>Battery</span><strong></strong><span></span></button>
+            <button type="button" data-go="battery" data-figure="life"><span>Estimated life</span><strong></strong><span></span></button>
+            <button type="button" data-go="service" data-figure="firmware"><span>Firmware</span><strong></strong><span></span></button>
+            <button type="button" data-go="settings" data-figure="interval"><span>Checks in every</span><strong></strong><span></span></button>
           </div>
         </div>
       </div>
-
       <p id="inspector-alert" class="warning" hidden></p>
+      <div class="inspector-actions">
+        <button id="inspector-template" type="button"
+                title="Show a template on this tag and fill in its variables. A double click on the tag on the shelf does the same">Template</button>
+        <button id="inspector-service" type="button"
+                title="Draw a label with this tag's ID, alias and notes, then send it">Send service label</button>
+        <button id="inspector-nfc" type="button"
+                title="Make the tag's NFC chip open this tag's page: the address in Settings > Tag pages for phones, then /tag/ and its ID. Sent at its next check-in, then read back.">Write NFC link</button>
+        <button id="inspector-diag" type="button"
+                title="The battery plot at full size and this tag's whole log">Diagnostics</button>
+      </div>
+    </div>
 
-      <div id="inspector-sections" class="inspector-sections">
-      <details class="tool" id="vhist-box" data-section="battery" open>
-        <summary>Battery voltage</summary>
-        <div class="vhist">
-        <div class="vhist-range">
-          <select id="vhist-range" aria-label="Period">
-            <option value="run" selected>This measurement</option>
-            <option value="fw" title="From 30 minutes after the tag's current firmware first reported: the cell recovers from the update meanwhile">This firmware</option>
-            <option value="1">Last 24 hours</option>
-            <option value="7">Last 7 days</option>
-            <option value="30">Last 30 days</option>
-            <option value="90">Last 90 days</option>
-            <option value="0">All readings</option>
-            <option value="custom">Custom period</option>
-          </select>
-        </div>
-        <div id="vhist-custom" class="vhist-range" hidden>
-          <label>From <input id="vhist-from" type="datetime-local"></label>
-          <label>To <input id="vhist-to" type="datetime-local"></label>
-        </div>
-        <svg id="vhist-chart" class="vhist-chart" viewBox="0 0 360 170" role="img"
-             aria-label="Voltage over time"></svg>
-        <p id="vhist-viewing" class="vhist-viewing" hidden>
-          <span id="vhist-viewing-text"></span>
-          <button id="vhist-back" type="button">Back to live</button>
-        </p>
-        <dl id="vhist-stats" class="facts"></dl>
+    <div class="tabs inspector-tabs" id="inspector-tabs" role="tablist" aria-label="Tag details">
+      <button type="button" role="tab" data-tab="overview" id="itab-overview" aria-controls="ipanel-overview">Overview</button>
+      <button type="button" role="tab" data-tab="battery" id="itab-battery" aria-controls="ipanel-battery">Battery</button>
+      <button type="button" role="tab" data-tab="settings" id="itab-settings" aria-controls="ipanel-settings">Settings</button>
+      <button type="button" role="tab" data-tab="service" id="itab-service" aria-controls="ipanel-service">Service</button>
+    </div>
 
-        <div class="vhist-archive" id="vhist-archive">
-          <p class="vhist-since" id="vhist-since"></p>
-          <div class="vhist-range">
-            <label>Why
-              <select id="vhist-reason">
-                <option value="battery">New battery</option>
-                <option value="firmware">New firmware</option>
-                <option value="other">Other</option>
-              </select>
-            </label>
-            <label class="vhist-note">Note
-              <input id="vhist-note" type="text" maxlength="200" placeholder="optional">
-            </label>
+    <div class="inspector-body" id="inspector-body">
+      <div role="tabpanel" data-panel="overview" id="ipanel-overview" aria-labelledby="itab-overview">
+        <section><h3>On the screen</h3><dl class="facts" id="inspector-facts-screen"></dl></section>
+        <section><h3>Radio</h3><dl class="facts" id="inspector-facts-radio"></dl></section>
+        <section><h3>Hardware</h3><dl class="facts" id="inspector-facts-hardware"></dl></section>
+      </div>
+
+      <div role="tabpanel" data-panel="battery" id="ipanel-battery" aria-labelledby="itab-battery" hidden>
+        <section class="vhist">
+          <div class="inspector-line">
+            <h3>Voltage</h3>
+            <select id="vhist-range" aria-label="Period">
+              <option value="run" selected>This measurement</option>
+              <option value="fw" title="From 30 minutes after the tag's current firmware first reported: the cell recovers from the update meanwhile">This firmware</option>
+              <option value="1">Last 24 hours</option>
+              <option value="7">Last 7 days</option>
+              <option value="30">Last 30 days</option>
+              <option value="90">Last 90 days</option>
+              <option value="0">All readings</option>
+              <option value="custom">Custom period</option>
+            </select>
           </div>
-          <button id="vhist-archive-btn" type="button">Archive and start a new measurement</button>
+          <div id="vhist-custom" class="vhist-range" hidden>
+            <label>From <input id="vhist-from" type="datetime-local"></label>
+            <label>To <input id="vhist-to" type="datetime-local"></label>
+          </div>
+          <svg id="vhist-chart" class="vhist-chart" viewBox="0 0 360 170" role="img"
+               aria-label="Voltage over time"></svg>
+          <p id="vhist-viewing" class="vhist-viewing" hidden>
+            <span id="vhist-viewing-text"></span>
+            <button id="vhist-back" type="button">Back to live</button>
+          </p>
+          <dl id="vhist-stats" class="facts"></dl>
+        </section>
+
+        <section><h3>Power</h3><dl class="facts" id="inspector-facts-power"></dl></section>
+
+        <section><h3>Measurements</h3>
+          <p class="vhist-since" id="vhist-since"></p>
+          <details class="vhist-runs-box" id="vhist-archive">
+            <summary class="vhist-runs-title">Archive and start a new one</summary>
+            <div class="vhist-archive">
+              <div class="vhist-range">
+                <label>Why
+                  <select id="vhist-reason">
+                    <option value="battery">New battery</option>
+                    <option value="firmware">New firmware</option>
+                    <option value="other">Other</option>
+                  </select>
+                </label>
+                <label class="vhist-note">Note
+                  <input id="vhist-note" type="text" maxlength="200" placeholder="optional">
+                </label>
+              </div>
+              <button id="vhist-archive-btn" type="button">Archive and start</button>
+            </div>
+          </details>
           <p id="vhist-archive-msg" class="vhist-msg" role="status"></p>
-        </div>
+          <details class="vhist-runs-box" id="vhist-runs-box">
+            <summary class="vhist-runs-title">Archived measurements
+              <span id="vhist-runs-count" class="vhist-runs-count"></span></summary>
+            <ul id="vhist-runs" class="vhist-runs"></ul>
+          </details>
+        </section>
+      </div>
 
-        <details class="vhist-runs-box" id="vhist-runs-box">
-          <summary class="vhist-runs-title">Archived measurements
-            <span id="vhist-runs-count" class="vhist-runs-count"></span></summary>
-          <ul id="vhist-runs" class="vhist-runs"></ul>
-        </details>
-        </div>
-      </details>
+      <div role="tabpanel" data-panel="settings" id="ipanel-settings" aria-labelledby="itab-settings" hidden>
+        <section><h3>Name and place</h3>
+          <form id="inspector-form" class="inspector-form">
+            <label class="inspector-field"><span>Alias</span>
+              <input id="inspector-alias-input" maxlength="24" placeholder="S03-P4" spellcheck="false">
+            </label>
+            <label class="inspector-field"><span>Notes</span>
+              <input id="inspector-notes" maxlength="120" spellcheck="false">
+            </label>
+            <div class="inspector-field"><span>Shelf and slot</span>
+              <div class="inspector-line">
+                <input id="inspector-row" type="number" min="1" step="1" aria-label="Shelf" placeholder="Shelf">
+                <input id="inspector-col" type="number" min="1" step="1" aria-label="Slot" placeholder="Slot">
+              </div>
+            </div>
+            <button id="inspector-save" type="submit" disabled>Save tag</button>
+          </form>
+        </section>
 
-      <details class="tool" data-section="details" open>
-        <summary>Name and place</summary>
-      <form id="inspector-form" class="inspector-form">
-        <label>Alias
-          <input id="inspector-alias-input" maxlength="24" placeholder="S03-P4" spellcheck="false">
-        </label>
-        <label>Notes
-          <input id="inspector-notes" maxlength="120" spellcheck="false">
-        </label>
-        <div class="row form-pair">
-          <label>Shelf
-            <input id="inspector-row" type="number" min="1" step="1">
+        <section><h3>Behaviour</h3>
+          <label class="inspector-field"
+                 title="How often this tag checks in when nothing is queued for it. Stored on the tag, so it survives resets and updates. A change reaches the tag at its next check-in.">
+            <span>Ping interval</span>
+            <select id="inspector-interval">
+              <option value="60">1 minute</option>
+              <option value="300">5 minutes</option>
+              <option value="1800">30 minutes</option>
+              <option value="7200">2 hours</option>
+            </select>
           </label>
-          <label>Slot
-            <input id="inspector-col" type="number" min="1" step="1">
+          <p id="inspector-interval-note" class="interval-note" hidden></p>
+          <label class="inspector-field"
+                 title="NFC tap: a phone held to the label wakes the tag. Battery saver turns that wake off (a phone still reads the NFC link). From firmware 1.1.1-82 the difference is about 3 µA; before that, NFC tap cost about 343 µA. Stored on the tag; the tag restarts into the new mode at its next check-in.">
+            <span>Power mode</span>
+            <select id="inspector-rail">
+              <option value="hold">NFC tap</option>
+              <option value="off">Battery saver</option>
+            </select>
           </label>
-        </div>
-        <button id="inspector-save" type="submit" disabled>Save tag</button>
-      </form>
-      </details>
+          <p id="inspector-rail-note" class="interval-note" hidden></p>
+          <label class="inspector-field" id="inspector-radio-field"
+                 title="The radio channel and coding the tag keeps. Move the hub too (Hubs > the hub, or Settings > Hub): a tag that misses 6 check-ins in a row tries profile 0 of its band again. After a band change it is only heard once the hub is on that band. Stored on the tag; it restarts into the new profile at its next check-in.">
+            <span>Radio profile</span>
+            <select id="inspector-radio"></select>
+          </label>
+          <p id="inspector-radio-note" class="interval-note" hidden></p>
+          <p class="hint">A change here is queued at once and reaches the tag at its next check-in.</p>
+        </section>
+      </div>
 
-      <details class="tool" data-section="wireless">
-        <summary>Wireless ID</summary>
-        <div class="row">
-          <input id="inspector-newid" class="id-input" maxlength="6" spellcheck="false"
-                 aria-label="New ID in hex. Leave empty for the next free one">
-          <button id="inspector-assign" type="button">Assign ID</button>
-        </div>
-        <p class="hint">The tag stores its ID in flash and keeps it across firmware updates. Leave
-          the field empty to use the next free ID.</p>
-      </details>
-
-      <details class="tool" data-section="firmware">
-        <summary>Firmware update</summary>
-        <div class="row">
-          <select id="inspector-fw" aria-label="Firmware file"></select>
-          <button id="inspector-flash" type="button">Update firmware</button>
-        </div>
-        <p class="hint">The tag stores the file, checks it and restarts with the same ID. It may
-          take up to the next check-in to begin.</p>
-        <p id="inspector-fw-status" class="hint"></p>
-        <div class="row">
+      <div role="tabpanel" data-panel="service" id="ipanel-service" aria-labelledby="itab-service" hidden>
+        <section><h3>Firmware update</h3>
+          <div class="inspector-line">
+            <select id="inspector-fw" aria-label="Firmware file"></select>
+            <button id="inspector-flash" type="button">Update firmware</button>
+          </div>
+          <p class="hint">The tag stores the file, checks it and restarts with the same ID. It may
+            take up to the next check-in to begin.</p>
+          <p id="inspector-fw-status" class="hint"></p>
           <button id="inspector-multicast" type="button"
                   title="Send this file to every tag on 1.1.0-63 or later at once: each is told at its next check-in when to listen, the hub broadcasts the image once, then each tag gets only the chunks it missed.">Update all tags at once</button>
-        </div>
-        <p id="inspector-mc-status" class="hint"></p>
-      </details>
+          <p id="inspector-mc-status" class="hint"></p>
+        </section>
 
-      <details class="tool" data-section="readback">
-        <summary>Flash read-back</summary>
-        <div class="row">
-          <button id="inspector-read" type="button">Read flash</button>
-          <span id="inspector-read-status" class="hint"></span>
-        </div>
-        <div id="inspector-read-info" class="dump-lines"></div>
-        <div class="row" id="inspector-read-files" hidden>
-          <a id="inspector-read-bin" class="button quiet" download>Download .bin</a>
-          <a id="inspector-read-txt" class="button quiet" download>Download .txt</a>
-        </div>
-        <p class="hint">Reads 0x0000 to 0x2FFF over the radio: the update header, the identity
-          record and the reserved sector.</p>
-      </details>
+        <section><h3>Wireless ID</h3>
+          <div class="inspector-line">
+            <input id="inspector-newid" maxlength="6" spellcheck="false"
+                   aria-label="New ID in hex. Leave empty for the next free one">
+            <button id="inspector-assign" type="button">Assign ID</button>
+          </div>
+          <p class="hint">Leave the field empty for the next free ID. The tag keeps its ID across
+            firmware updates.</p>
+        </section>
 
-      <details class="tool danger-zone" data-section="remove">
-        <summary>Remove this tag</summary>
-        <div class="row">
-          <button id="inspector-forget" class="danger" type="button">Forget tag</button>
-          <button id="inspector-wipe" class="danger" type="button">Factory reset</button>
-        </div>
-        <p class="hint">Forget deletes the server's record only, and the tag returns when it next
-          checks in. Factory reset also erases the tag's flash, and it returns with a new random ID.</p>
-      </details>
+        <section><h3>Flash read-back</h3>
+          <div class="inspector-line">
+            <button id="inspector-read" type="button">Read flash</button>
+            <span id="inspector-read-status" class="hint"></span>
+          </div>
+          <div id="inspector-read-info" class="dump-lines"></div>
+          <div class="row" id="inspector-read-files" hidden>
+            <a id="inspector-read-bin" class="button quiet" download>Download .bin</a>
+            <a id="inspector-read-txt" class="button quiet" download>Download .txt</a>
+          </div>
+          <p class="hint">Reads 0x0000 to 0x2FFF over the radio: the update header, the identity
+            record and the reserved sector.</p>
+        </section>
+
+        <section class="danger-zone"><h3>Remove this tag</h3>
+          <div class="inspector-line">
+            <button id="inspector-forget" class="danger" type="button">Forget tag</button>
+            <button id="inspector-wipe" class="danger" type="button">Factory reset</button>
+          </div>
+          <p class="hint">Forget deletes the server's record only, and the tag returns when it next
+            checks in. Factory reset also erases the tag's flash, and it returns with a new random ID.</p>
+        </section>
       </div>
-      <p class="hint inspector-hint">Drag a section by its handle to reorder, or press Alt+&uarr;/&darr;
-        on its heading.</p>
     </div>
   </aside>
+
+  <dialog id="inspector-shot" class="shot-dialog" aria-label="The tag's screen at full size">
+    <span class="glass" id="inspector-shot-glass"></span>
+    <form method="dialog"><button type="submit">Close</button></form>
+  </dialog>
 
   <datalist id="port-options"></datalist>
 
@@ -1242,8 +1277,10 @@
   <script src="/app.js"></script>
   <script src="/diag.js"></script>
   <script src="/diagfleet.js"></script>
+  <script src="/airefs.js"></script>
   <script src="/apps.js"></script>
   <script src="/codeedit.js"></script>
   <script src="/develop.js"></script>
+  <script src="/templates.js"></script>
 </body>
 </html>

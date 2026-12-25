@@ -314,6 +314,9 @@ def test_two_hubs(tmp: Path) -> None:
     a.poll(EUROPA, 0x11)
     b.poll(GANYMEDE, 0x13)
     wait_for(lambda: len(app.tag_hub) == 2 and (app.tag_meta.get(GANYMEDE) or {}).get("board"))
+    info = app.state()["tag_info"]
+    check("only a tag with the 868/915 MHz radio is offered its profiles",
+          info[str(EUROPA)]["radio_bands"] and not info[str(GANYMEDE)]["radio_bands"])
     check("each tag is on its own hub", app.tag_hub == {EUROPA: "a", GANYMEDE: "b"}, app.tag_hub)
     info = app.state()["tag_info"]
     check("the state says so", info[str(EUROPA)]["hub"] == "a" and info[str(GANYMEDE)]["hub"] == "b")

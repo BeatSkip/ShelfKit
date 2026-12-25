@@ -164,7 +164,7 @@ address).
 | Tag firmware | **Europa (2.6" BWR)** and **Ganymede (7.4" BWRY)** working on hardware: adaptive polling with back-off, raw & multi-colour ECO images, persistent identity in SPI flash, wireless OTA, deep sleep (AX8052 sleep / EFR32FG22 EM2) |
 | Hub firmware | **Galileo** (AX8052, 868 MHz) and **Juno** (CC2531 USB stick, 2.4 GHz IEEE 802.15.4 ch 25) working on hardware: relays polls, images, batches and flash read-backs over the same serial command channel |
 | OTA updates | **Working on hardware for both Europa and Ganymede.** SPI-flash staging with CRC & `SKBD` board-ID verification, real chip reset, flashed by each board's bootloader ([design](Documentation/ota-update.md), [Ganymede bring-up](Documentation/ganymede-bringup.md)) |
-| Server | Fleet, Queue, Logs, Diagnostics, Apps, Develop, Flash, Hubs and Settings screens; a tag inspector reachable from anywhere |
+| Server | Fleet, Queue, Logs, Diagnostics, Templates (label layouts with variables, drafted by AI and filled in per tag), Apps, Develop, Flash, Hubs and Settings screens; a tag inspector reachable from anywhere |
 | InkServices | App SDK, per-app SQLite stores, timers, NFC-tap hooks, phone pages at `/tag/<ID>`, duplicate-push suppression; pill, weather and hello apps |
 | InkLayout | Layout language, renderer with overflow warnings, playground, model skill file, CLI (`python -m shelfkit.inklayout render`) |
 | Develop | In-browser editor, virtual tag and phone page, checkpoints, app variables and secrets, and an AI agent (Claude, OpenAI, DeepSeek, Mistral) that proposes changes you review |

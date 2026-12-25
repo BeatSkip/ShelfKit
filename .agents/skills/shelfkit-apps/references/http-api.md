@@ -52,6 +52,23 @@ The other fields:
 - `phone_base`: the address the NFC links use (Settings → "Address phones use", or the server's own address).
 - `phone_base_local`: true when only this computer can open that address.
 
+## Templates (JSON)
+
+Label layouts with variables, filled in per tag (`shelfkit/templates/`). They are not apps, but share the layout language, the push queue and the rule that a tag's screen has one owner.
+
+| Route | Body | Does |
+|---|---|---|
+| `GET /api/templates` | | `{templates: [{id, name, display, layout, variables, rev, tags, stale}], tags: {hex: {template, values, stale}}, displays, apps, ai}` |
+| `POST /api/templates/render` | `{display, layout, variables, id?, values?, tag?}` | A PNG (base64) and diagnostics of a saved or unsaved template |
+| `POST /api/templates/save` | `{id?, rev?, name, display, layout, variables}` | Creates or changes one. Sends nothing to tags: they become `stale` |
+| `POST /api/templates/apply` | `{tags, id, values?, source?}` | Shows it on these tags, and stops the app they ran |
+| `POST /api/templates/values` | `{tags, values, source?}` | **The way in for integrations**: sets variables on tags that show a template (`null` = back to the default) |
+| `POST /api/templates/update` | `{id}` | Redraws the stale tags |
+| `POST /api/templates/release`, `/delete` | `{tag}`, `{id}` | The tags keep their picture |
+| `POST /api/templates/ai`, `GET /api/templates/ai?job=` | `{prompt, display, orientation?, name?, layout?, variables?, history?, images?}` | An AI draft; nothing is saved. Links in the prompt are read; `notes` in the job lists the ones that could not be |
+
+`apply`, `values` and `update` answer `{ok, results: {hex: {ok, pushed} or {ok: false, error}}}`.
+
 Results of actions use `{ok, pushed, skipped: null | "identical" | "no on_open", error?}`.
 
 Related server APIs a UI may want:
@@ -73,6 +90,8 @@ Related server APIs a UI may want:
 The pages enforce a same-site check (Host / X-Forwarded-Host) and cap form bodies at 16 KB. An unbound tag shows "No app runs on this tag yet".
 
 The Develop screen's routes (`/api/dev/*`: files, save, checkpoints, virtual tag, agent) are listed in `ShelfKit-Server/README.md` under "AI services".
+
+`images` (here and on `POST /api/dev/agent`) is a list of at most 5 reference pictures, as data URLs or base64.
 
 ## Not there yet (no route exists)
 

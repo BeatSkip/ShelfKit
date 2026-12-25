@@ -93,6 +93,14 @@ def _f_round(value, n=0):
         return MISSING
 
 
+def _f_fixed(value, n=2):
+    """Always n decimals, for prices: 2.5 -> "2.50"."""
+    try:
+        return f"{float(value):.{max(0, min(6, int(n)))}f}"
+    except (TypeError, ValueError):
+        return MISSING
+
+
 def _f_count(value):
     try:
         return len(value)
@@ -114,6 +122,7 @@ FILTERS = {
     "time": _f_time,                       # time:"%H:%M"
     "date": _f_date,                       # date:"%a %d %b"
     "round": _f_round,                     # round:1
+    "fixed": _f_fixed,                     # fixed:2
     "default": lambda v, d="": v if v not in (MISSING, None, "") else d,
     "count": _f_count,
     "int": _f_int,
