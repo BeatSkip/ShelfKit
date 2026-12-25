@@ -13,6 +13,7 @@ set(COMMON ${CMAKE_CURRENT_LIST_DIR}/../../common/shelflink)
 add_executable(shelfkit-axsdb
     src/main.c
     src/transport.c
+    src/bulk.c
     src/usb_descriptors.c
     src/fwinfo.c
 )

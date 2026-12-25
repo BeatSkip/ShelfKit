@@ -1,5 +1,9 @@
 # AXSDB Batch Programmer Implementation Plan
 
+> **Replaced on 2026-12-23 by bulk mode**, which finds boards by itself instead of waiting for the BOOT
+> button. See [Bulk flashing](../../ShelfKit-Firmware/telescopes/axsdb/README.md#bulk-flashing).
+> This plan was not carried out.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Load an AX8052 image into the RP2350's RAM once, then flash board after board with the BOOT button and read the result from the LED.

@@ -73,6 +73,20 @@
 #define AXSDB_BIN_OP_WRITE_SFR        0x16u
 #define AXSDB_BIN_OP_FLASH_ERASE_PAGE 0x20u
 #define AXSDB_BIN_OP_FLASH_PROGRAM    0x21u
+#define AXSDB_BIN_OP_BULK_DATA        0x30u
+#define AXSDB_BIN_OP_BULK_COMMIT      0x31u
+
+/* Bulk mode: everything below the calibration page, and its pauses. */
+#define AXSDB_BULK_IMAGE_SIZE   0xFC00u
+#ifndef AXSDB_BULK_FOUND_MS
+#define AXSDB_BULK_FOUND_MS     1000u   /* steady contact needed before the flash starts */
+#endif
+#ifndef AXSDB_BULK_WAIT_MS
+#define AXSDB_BULK_WAIT_MS      5000u   /* time to change boards */
+#endif
+#ifndef AXSDB_BULK_FAIL_WAIT_MS
+#define AXSDB_BULK_FAIL_WAIT_MS 2000u   /* the same after a failure */
+#endif
 
 /* BIN_OP_BATCH sub-op control flags (bits 3:0 hold expected reply count). */
 #define AXSDB_BATCH_COUNT_MASK  0x0Fu

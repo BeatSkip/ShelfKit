@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import sys
 import unittest
+import zlib
 from pathlib import Path
 
 TOOLING = Path(__file__).resolve().parents[1] / "tooling"
@@ -155,6 +156,43 @@ class SerialTransportTests(unittest.TestCase):
             transport.flash_erase_page(0x0400)
         with self.assertRaisesRegex(DebugError, "timeout"):
             transport.flash_erase_page(0x0400)
+
+    def test_bulk_load_sends_every_page_then_the_crc(self) -> None:
+        serial = FakeSerial([bin_reply(0)] * 64)
+        transport = SerialTransport("FAKE", serial_factory=lambda **kwargs: serial)
+        image = bytes(index * 7 & 0xFF for index in range(0xFC00))
+        self.assertEqual(transport.bulk_load(image), zlib.crc32(image))
+        pages, commit = serial.written[:-1], serial.written[-1]
+        self.assertEqual([int.from_bytes(page[4:6], "little") for page in pages],
+                         list(range(0, 0xFC00, 0x400)))
+        self.assertEqual(b"".join(page[6:] for page in pages), image)
+        self.assertEqual(commit, b"\x02\x31\x04\x00" + zlib.crc32(image).to_bytes(4, "little"))
+
+    def test_bulk_load_on_an_old_adapter_asks_for_an_update(self) -> None:
+        serial = FakeSerial([bin_reply(1, b"unknown binary command")])
+        transport = SerialTransport("FAKE", serial_factory=lambda **kwargs: serial)
+        with self.assertRaisesRegex(DebugError, "update the adapter"):
+            transport.bulk_load(b"\0" * 0xFC00)
+        self.assertEqual(len(serial.written), 1)
+
+    def test_bulk_start_accepts_a_status_line_before_the_ok(self) -> None:
+        serial = FakeSerial([b"BULK looking for a board\n", b"OK\n",
+                             b"ERR no bulk image loaded\n"])
+        transport = SerialTransport("FAKE", serial_factory=lambda **kwargs: serial)
+        lines: list[str] = []
+        transport.bulk_start(lines.append)
+        self.assertEqual(lines, ["BULK looking for a board"])
+        with self.assertRaisesRegex(DebugError, "^no bulk image loaded$"):
+            transport.bulk_start()
+
+    def test_bulk_stop_passes_on_the_last_status_lines(self) -> None:
+        serial = FakeSerial([b"BULK #1 PASS\n", b"BULK stopped\n", b"OK\n"])
+        transport = SerialTransport("FAKE", serial_factory=lambda **kwargs: serial)
+        lines: list[str] = []
+        transport.bulk_stop(lines.append)
+        self.assertEqual(lines, ["BULK #1 PASS", "BULK stopped"])
+        with self.assertRaisesRegex(DebugError, "did not confirm"):
+            transport.bulk_stop()
 
 
 if __name__ == "__main__":

@@ -16,6 +16,7 @@ from axsdb_tool.image import (  # noqa: E402
     ImageError,
     dirty_pages,
     flash_image,
+    full_image,
     merge_page,
     parse_intel_hex,
     verify_image,
@@ -154,6 +155,18 @@ class FlashPlanTests(unittest.TestCase):
         self.assertEqual((pages, words), (0, 0))
         self.assertEqual(client.erased, [])
         self.assertEqual(client.programmed, [])
+
+    def test_full_image_fills_gaps_and_refuses_anything_partial(self) -> None:
+        good = {0: 0x02, 0xD7FE: 0xE4, 0xD7FF: 0x01, 0xD800: 0x12}
+        data = full_image(good)
+        self.assertEqual(len(data), 0xFC00)
+        self.assertEqual((data[0], data[1], data[0xD7FE:0xD800]), (0x02, 0xFF, b"\xE4\x01"))
+        for bad in ({k: v for k, v in good.items() if k != 0},          # no application
+                    {k: v for k, v in good.items() if k != 0xD800},     # no bootloader
+                    {0: 0x02, 0xD800: 0x12},                            # no jump between them
+                    {**good, 0xFC00: 0x00}):                            # calibration page
+            with self.assertRaises(ImageError):
+                full_image(bad)
 
 
 if __name__ == "__main__":

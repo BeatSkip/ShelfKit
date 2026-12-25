@@ -8,6 +8,7 @@ from . import protocol as p
 from .client import FlashError
 
 FLASH_WRITE_CHUNK = 128
+BOOT_VECTOR = 0xD7FE        # jump to the application, right below the bootloader
 
 
 class ImageError(ValueError):
@@ -82,6 +83,23 @@ def parse_intel_hex(text: str) -> dict[int, int]:
     if not saw_eof:
         raise ImageError("missing EOF record")
     return image
+
+
+def full_image(sparse: Mapping[int, int]) -> bytes:
+    """Fill the gaps of a bootloader + application image, for a flash that replaces everything.
+
+    An application-only image is refused: writing it over the whole chip would remove the
+    bootloader and leave a board that does not start.
+    """
+    _check_image(sparse)
+    if any(address >= p.CALIBRATION_PAGE for address in sparse):
+        raise ImageError("the image touches the protected calibration page")
+    data = bytes(sparse.get(address, 0xFF) for address in range(p.CALIBRATION_PAGE))
+    if (data[0] == 0xFF or data[BOOT_VECTOR:BOOT_VECTOR + 2] == b"\xFF\xFF"
+            or not any(address >= BOOT_VECTOR + 2 for address in sparse)):
+        raise ImageError("not a full image: the bootloader or the application is missing "
+                         "(use a *-full-*.hex)")
+    return data
 
 
 def _check_image(image: Mapping[int, int]) -> None:

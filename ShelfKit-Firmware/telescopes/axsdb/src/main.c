@@ -6,6 +6,7 @@
 #include <string.h>
 
 #include "board_config.h"
+#include "bulk.h"
 #include "pico/bootrom.h"
 #include "pico/stdlib.h"
 #include "pico/time.h"
@@ -18,6 +19,7 @@ static const char *init_error;
 static char line[LINE_CAPACITY];
 static size_t line_length;
 static bool line_overflow;
+static volatile bool host_left;       /* the PC closed the port */
 static uint8_t send_bytes[AXSDB_MAX_SEND_BYTES];
 static uint8_t read_bytes[AXSDB_MAX_READ_BYTES];
 static uint8_t version_bytes[7];
@@ -46,6 +48,12 @@ static void usb_write(const void *data, size_t length)
         deadline = make_timeout_time_ms(500);
     }
     tud_cdc_n_write_flush(0);
+}
+
+void usb_print(const char *text)
+{
+    if (!host_left)
+        usb_write(text, strlen(text));
 }
 
 static bool usb_read_exact(uint8_t *dst, size_t length, uint32_t timeout_ms)
@@ -195,6 +203,11 @@ static void handle_binary(void)
         return;
     }
 
+    if (bulk_running()) {
+        respond_bin_error("bulk mode is running; send B 0 first");
+        return;
+    }
+
     switch (op) {
     case AXSDB_BIN_OP_EXCHANGE:
         if (length < 4u) {
@@ -292,6 +305,19 @@ static void handle_binary(void)
             }
         }
         break;
+    case AXSDB_BIN_OP_BULK_DATA:
+        if (length < 3u)
+            error = "bulk_data expects a 2-byte offset and data";
+        else
+            error = bulk_data((uint16_t)(bin_rx[0] | (bin_rx[1] << 8)), &bin_rx[2], length - 2u);
+        break;
+    case AXSDB_BIN_OP_BULK_COMMIT:
+        if (length != 4u)
+            error = "bulk_commit expects a 4-byte CRC";
+        else
+            error = bulk_commit((uint32_t)bin_rx[0] | ((uint32_t)bin_rx[1] << 8) |
+                                ((uint32_t)bin_rx[2] << 16) | ((uint32_t)bin_rx[3] << 24));
+        break;
     default:
         error = "unknown binary command";
         break;
@@ -328,7 +354,22 @@ static void handle_line(char *text)
         return;
     }
 
+    if (bulk_running() && command != 'B') {
+        respond_error("bulk mode is running; send B 0 first");
+        return;
+    }
+
     switch (command) {
+    case 'B':
+        if (!strcmp(text, "1")) {
+            error = bulk_start();
+        } else if (!strcmp(text, "0")) {
+            bulk_stop();
+        } else {
+            respond_error("B expects 1 (start) or 0 (stop)");
+            return;
+        }
+        break;
     case 'S':
         if (!parse_hex_bytes(text, send_bytes, &length)) {
             respond_error("S expects an even-length hex byte string");
@@ -360,6 +401,13 @@ static void handle_line(char *text)
             return;
         }
         error = transport_set_pins((uint8_t)number);
+        break;
+    case 'F':
+        if (!parse_u32(text, 10, 64u, &number) || !number) {
+            respond_error("F expects a clock divider of 1..64");
+            return;
+        }
+        transport_set_fast_divider((uint8_t)number);
         break;
     case 'D':
         if (*text) {
@@ -394,6 +442,15 @@ void tud_cdc_line_coding_cb(uint8_t itf, cdc_line_coding_t const *coding)
         rom_reset_usb_boot(0, 0);
 }
 
+/* Bulk mode belongs to the PC program that started it: it ends when the port closes. */
+void tud_cdc_line_state_cb(uint8_t itf, bool dtr, bool rts)
+{
+    (void)itf;
+    (void)rts;
+    if (!dtr)
+        host_left = true;
+}
+
 int main(void)
 {
     init_error = transport_init();
@@ -402,6 +459,11 @@ int main(void)
     for (;;) {
         uint8_t c;
         tud_task();
+        if (host_left) {
+            bulk_stop();
+            host_left = false;
+        }
+        bulk_task();
         while (tud_cdc_n_available(0)) {
             if (tud_cdc_n_read(0, &c, 1) != 1)
                 break;

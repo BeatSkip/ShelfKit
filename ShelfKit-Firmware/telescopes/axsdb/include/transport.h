@@ -12,6 +12,13 @@ const char *transport_read(uint32_t clocks, uint8_t *output, size_t *output_leng
 const char *transport_idle(uint32_t clocks, bool drive_high);
 const char *transport_set_pins(uint8_t mask);
 const char *transport_disconnect(void);
+/* While claimed, the LED bits of the pin mask are ignored. */
+void transport_claim_leds(bool claimed);
+/* One command and its one-byte reply over the slower v1 primitives, which also work where the
+ * fast transceiver misreads (long or springy wires). A length of 0 only waits for a reply. */
+const char *transport_command(const uint8_t *tx, size_t length, uint32_t clocks, uint8_t *reply);
+/* Fast transceiver clock = 15 MHz / divider. Stays until the adapter restarts. */
+void transport_set_fast_divider(uint8_t divider);
 void transport_version(uint8_t *output, size_t *output_length);
 
 /* High-speed v2 operations executed on the unified PIO transceiver. */

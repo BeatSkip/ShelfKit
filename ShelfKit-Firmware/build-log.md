@@ -90,3 +90,7 @@ Appended by `Tooling/build-all.py`. `dirty` = the build had uncommitted changes,
 | 2026-12-21 17:47 | 1.1.1 | 84 | 61bb60e dirty | jupiter/callisto 01ebc8204df658a9 (75306 B) |
 | 2026-12-23 00:27 | 1.2.0 | 85 | 726c15c dirty | jupiter/europa 276c3f1384595a93 (77700 B); jupiter/callisto c26b7749ad652e24 (77788 B); probes/galileo 5bf7812eadb10563 (66149 B); platform/ax8052/bootloader 24c6ad63d0074332 (23842 B) |
 | 2026-12-23 00:36 | 1.2.0 | 86 | ea30a5c dirty | probes/galileo 1ada8535bd445ec1 (67708 B) |
+| 2026-12-23 22:53 | 1.2.0 | 87 | 5cf5925 dirty | telescopes/axsdb e32960ad1b373747 (110592 B) |
+| 2026-12-23 22:56 | 1.2.0 | 88 | 5cf5925 dirty | telescopes/axsdb fd24956159db828f (111616 B) |
+| 2026-12-23 22:59 | 1.2.0 | 89 | 5cf5925 dirty | telescopes/axsdb 65839769ff6556c1 (112128 B) |
+| 2026-12-23 23:13 | 1.2.0 | 90 | 5cf5925 dirty | telescopes/axsdb 7403f45b633a2971 (115712 B) |

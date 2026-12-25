@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+import zlib
+from collections.abc import Callable, Iterable
 
 from . import protocol as p
 from .client import DebugError
@@ -245,6 +246,50 @@ class SerialTransport:
                 written += reply[0] | (reply[1] << 8)
             offset += len(chunk)
         return written
+
+    # ── Bulk mode: the adapter flashes board after board by itself ────────
+
+    def bulk_load(self, image: bytes) -> int:
+        """Put a complete image in the adapter's RAM and return its CRC-32."""
+        crc = zlib.crc32(image)
+        try:
+            for offset in range(0, len(image), p.FLASH_PAGE_SIZE):
+                self._bin_command(p.BIN_OP_BULK_DATA, offset.to_bytes(2, "little")
+                                  + image[offset:offset + p.FLASH_PAGE_SIZE])
+            self._bin_command(p.BIN_OP_BULK_COMMIT, crc.to_bytes(4, "little"))
+        except DebugError as exc:
+            if "unknown binary command" in str(exc):
+                raise DebugError("this adapter has no bulk mode yet: update the adapter "
+                                 "firmware (telescopes/axsdb)") from exc
+            raise
+        return crc
+
+    def bulk_start(self, on_line: Callable[[str], None] = lambda line: None) -> None:
+        self._bulk_command(b"B 1\n", on_line)
+
+    def bulk_line(self) -> str:
+        """The next status line, or '' when the adapter was quiet for the read timeout."""
+        if self._serial is None:
+            raise DebugError("serial port is closed")
+        return self._serial.readline().decode("ascii", "replace").strip()
+
+    def bulk_stop(self, on_line: Callable[[str], None] = lambda line: None) -> None:
+        """Stop after the board in progress."""
+        self._bulk_command(b"B 0\n", on_line)
+
+    def _bulk_command(self, command: bytes, on_line: Callable[[str], None]) -> None:
+        """Status lines can arrive before the OK; they go to *on_line*."""
+        if self._serial is None:
+            raise DebugError("serial port is closed")
+        self._serial.write(command)
+        while True:
+            line = self.bulk_line()
+            if line == "OK":
+                return
+            if not line.startswith("BULK "):
+                raise DebugError(line.removeprefix("ERR ")
+                                 or f"the adapter did not confirm {command.decode().strip()!r}")
+            on_line(line)
 
     def close(self) -> None:
         serial, self._serial = self._serial, None

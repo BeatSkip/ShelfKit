@@ -48,6 +48,8 @@ static uint sm_send, sm_read, sm_idle, sm_fast;
 static uint offset_send, offset_read, offset_idle, offset_fast;
 static pio_sm_config config_send, config_read, config_idle, config_fast;
 static bool ready;
+static float fast_divider_base;
+static bool leds_claimed;
 
 static void init_input(uint pin)
 {
@@ -87,6 +89,8 @@ static void apply_mask(uint8_t mask)
         gpio_set_dir(PIN_PB3, GPIO_OUT);
     }
 
+    if (leds_claimed)
+        return;
     gpio_put(PIN_LED_GREEN, (mask & AXSDB_MASK_LED_GREEN) != 0);
     gpio_set_dir(PIN_LED_GREEN, GPIO_OUT);
     gpio_put(PIN_LED_RED, (mask & AXSDB_MASK_LED_RED) != 0);
@@ -512,6 +516,8 @@ const char *transport_init(void)
     if (divider < 1.0f || fast_divider < 1.0f)
         return "system clock is too slow for the debug wire";
 
+    fast_divider_base = fast_divider;
+
     config_send = axsdb_send_program_get_default_config(offset_send);
     sm_config_set_out_pins(&config_send, PIN_DATA_TX, 1);
     sm_config_set_set_pins(&config_send, PIN_DATA_TX, 1);
@@ -622,6 +628,36 @@ const char *transport_idle(uint32_t clocks, bool drive_high)
     return NULL;
 }
 
+const char *transport_command(const uint8_t *tx, size_t length, uint32_t clocks, uint8_t *reply)
+{
+    static uint8_t bits[AXSDB_MAX_READ_BYTES];
+    size_t got, total, start = 0u;
+    const char *err;
+
+    if (length && (err = transport_send(tx, length)))
+        return err;
+    if ((err = transport_read(clocks, bits, &got)))
+        return err;
+    total = got * 8u;
+    while (start < total && (bits[start / 8u] >> (start & 7u)) & 1u)
+        start++;
+    if (start + 10u > total)
+        return "target reply timeout";
+    *reply = 0u;
+    for (unsigned i = 0; i < 8u; i++) {
+        size_t at = start + 1u + i;
+        *reply |= (uint8_t)(((bits[at / 8u] >> (at & 7u)) & 1u) << i);
+    }
+    start += 9u;
+    return (bits[start / 8u] >> (start & 7u)) & 1u ? NULL : "target reply has a zero stop bit";
+}
+
+void transport_set_fast_divider(uint8_t divider)
+{
+    if (ready && divider)
+        pio_sm_set_clkdiv(pio_fast, sm_fast, fast_divider_base * (float)divider);
+}
+
 const char *transport_set_pins(uint8_t mask)
 {
     if (!ready)
@@ -639,6 +675,11 @@ const char *transport_disconnect(void)
     /* RST_N inactive, DBG_EN low, open-drain controls released, LEDs off. */
     apply_mask(AXSDB_MASK_RST_N | AXSDB_MASK_PB3);
     return NULL;
+}
+
+void transport_claim_leds(bool claimed)
+{
+    leds_claimed = claimed;
 }
 
 void transport_version(uint8_t *output, size_t *output_length)

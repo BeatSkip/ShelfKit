@@ -67,6 +67,8 @@ Send ASCII lines terminated by `\n` (`\r` is ignored). Replies are `OK`, `OK <he
 | `P <mask>` | Set the output mask: DBG_EN `01`, RST_N `02`, pull-up `04`, PB3 `08`, LEDs `10`/`20` |
 | `D` | Disconnect and release the target pins |
 | `V` | Return protocol/firmware/board version bytes (`02 ...` for protocol v2) |
+| `F <n>` | Clock of the fast transceiver = 15 MHz / n (1..64), until the adapter restarts |
+| `B 1` / `B 0` | Start / stop [bulk mode](#bulk-flashing); while it runs every other command gets `ERR` |
 
 Host frames contain six idle-one bits, a zero start bit, eight data bits LSB-first, and a one stop
 bit. Target replies use the same start/data/stop framing without the six idle bits. Reply frames
@@ -92,8 +94,81 @@ frames:
 | `0x20` | `FLASH_ERASE_PAGE` | Normal `NVKEY 41 → 78` unlock + 1 KiB page erase with local `NVBUSY` polling |
 | `0x21` | `FLASH_PROGRAM` | Normal unlock + `CODECONFIG = 0xD0` word programming (skips `0xFFFF`, caches `NVADDR1`/`NVDATA0`/`NVDATA1`, local `NVBUSY` polling) |
 
+| `0x30` | `BULK_DATA` | Put image bytes in RAM: offset (2 bytes, LE) + data |
+| `0x31` | `BULK_COMMIT` | CRC-32 (4 bytes, LE) of the whole 64,512-byte image; bulk mode only starts after a match |
+
 `SerialTransport.probe_fast()` checks `V` once and uses protocol v2 automatically when
 `version[0] >= 2`, falling back to v1 on older adapters or fake transports.
+
+## Bulk flashing
+
+Flash board after board without the server: double-click `bulk-flash.cmd` in the repository root, or
+
+```bash
+bulk-flash.cmd europa                 # or callisto, or a full .hex file; --port if needed
+python ShelfKit-Firmware/tooling/bulk-flash.py europa
+```
+
+The script puts the full image (bootloader + application) in the adapter's RAM and starts bulk mode.
+The adapter then does everything itself:
+
+1. It looks for a chip about eight times a second.
+2. Found: the LED flashes orange for 1 s. The contact must stay steady all that time, and a last check
+   connects again from scratch. If either fails, nothing is written and it looks again.
+3. A locked chip (a tag with its original firmware) is **erased completely** first, see below.
+4. It finds the fastest clock that reads back without errors, from 15 MHz down.
+5. It erases, writes and reads back all 63 pages, checks that the calibration page did not change, and
+   starts the board.
+6. The result flashes for 5 s (2 s after a failure), the time to change boards. Then it looks again.
+
+| State | GP6 green + GP7 red | Onboard LED |
+|---|---|---|
+| Looking | off | short blink |
+| Found | orange (both), flashing | flashing |
+| Unlocking or flashing: do not lift | orange, steady | steady |
+| Unlocked: lift the board and press again | green and red in turn | steady |
+| Passed | green, flashing for 5 s, then steady until the board is lifted | same |
+| Failed | red, flashing for 2 s, then steady until the board is lifted | same |
+
+- **Locked tags.** A tag with its original firmware has the manufacturer's debug key. The chip's secure
+  erase needs no key: command `0x54` right after connecting, then keep the clock running until the chip
+  answers `01` (about 0.4 s). It removes the original firmware, the key **and the factory calibration
+  page** for good. The chip reads its new key only after a power-up or a real reset, so without
+  `RESET_N` on the programmer the board has to be lifted and pressed on again (with a battery in it:
+  take that out for a moment).
+- **A board is flashed once per contact.** One that passed is recognised as long as it keeps its power. To
+  flash it again, take its power off first.
+- **Made for pogo pins:** a short loss of contact while flashing is retried from the same page, and a board
+  counts as lifted only after about 0.8 s without contact. `RESET_N` (GP2) may be missing; without it
+  only the second press for locked tags is needed.
+- **A tag that already ran ShelfKit keeps its id and radio settings:** they are in the external flash, which
+  is not touched.
+- A pass means the flash contents are right and the CPU was started. It does not prove that the application
+  works.
+- The adapter does not power the board.
+- Bulk mode stops with Ctrl+C or when the port closes; a board in progress is finished first. The image
+  stays in RAM until the adapter loses power, so a serial terminal can start it again with `B 1`.
+- The tag's green and blue LEDs flicker while the adapter talks: they are on the data and clock pins.
+
+Status lines on the serial port start with `BULK `:
+
+```
+BULK looking for a board
+BULK #1 found a board (locked)
+BULK #1 is locked: erasing it completely
+BULK #1 unlocked: lift it off and press it on again
+BULK looking for a board
+BULK #1 found a board
+BULK #1 connected, clock 7500 kHz
+BULK #1 flashing
+BULK #1 verifying
+BULK #1 PASS in 2.6 s (1 passed, 0 failed)
+BULK waiting 5 s for the next board
+BULK #1 is still connected: take it off
+BULK #2 FAIL write 0x7400: target reply timeout (1 passed, 1 failed)
+```
+
+The times are `AXSDB_BULK_FOUND_MS`, `_WAIT_MS` and `_FAIL_WAIT_MS` in `include/board_config.h`.
 
 ## AX8052 host operations
 
@@ -113,7 +188,8 @@ use the documented `NVKEY=0x41`, then `NVKEY=0x78` sequence and poll `NVBUSY`/`N
 Programming uses 128-byte chunks and verifies every programmed page. Erase leaves CODECONFIG
 unchanged; programming temporarily selects the vendor's `0xD0` value and restores it afterward.
 
-No bulk/secure erase or key-bypass operation is implemented. The RP2350 firmware intentionally clocks
+The host tools have no bulk/secure erase or key-bypass operation; only [bulk mode](#bulk-flashing) erases
+locked chips. The RP2350 firmware intentionally clocks
 any bytes supplied through `S`; these safety restrictions are enforced by the Python host, not by a
 firmware firewall. The calibration page `0xFC00..0xFFFF` is refused for erase/program unless
 `--allow-calibration` is explicit. `--full` fills every application

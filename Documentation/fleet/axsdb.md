@@ -31,7 +31,8 @@ Default RP2350 wiring; every assignment can be overridden at build time in
 | GP3 | `DBG_EN` | Target debug enable |
 | GP4 | External 2k2 data pull-up control | Driven high when mask bit `0x04` is set, high-impedance when clear; the RP2350 internal pull-up is not used |
 | GP5 | `PB3` boot-pin pulse | Open-drain: driven low when mask bit `0x08` is clear, released when set |
-| GP6 / GP7 | Green / red LED | Optional |
+| GP6 / GP7 | Green / red LED | Optional; both on = orange in bulk mode |
+| Onboard LED | Bulk mode status | Follows GP6/GP7 |
 | GND | Target GND | Common ground required |
 
 The adapter does not power the target or measure its supply. Use the target's normal supply and
@@ -72,10 +73,19 @@ explicit confirmation. The in-process runner preflights every page, erases/progr
 and then resets and runs the target. It always rejects calibration-page input. A pane using the
 adapter port is closed during the transfer and reopened afterwards.
 
+Many boards in a row: `bulk-flash.cmd` in the repository root, no server needed. The adapter finds,
+flashes and checks each board by itself; see
+[Bulk flashing](../../ShelfKit-Firmware/telescopes/axsdb/README.md#bulk-flashing).
+
 ## Status
 
-- RP2350 firmware `1.1.1-80` (protocol v2 binary framing + unified 15 MHz `pio1` transceiver) is
-  flashed on COM16; backwards-compatible with v1 ASCII commands.
+- **Bulk mode: build `1.2.0-90` is on the adapter (COM16) since 2026-12-23.** Two stock Europa tags passed
+  (Europa 1.2.0-85, 4.0 s each, clock 7.5 MHz on the pogo programmer). The second went through bulk mode
+  completely: locked, erased, lifted, pressed on again, flashed. New tags on this build start up and join a hub.
+- **A locked tag needs two presses without `RESET_N`.** After the secure erase the chip kept its old key
+  through debug reset (`59`/`5A`), new links and 2 s with debug off; only a power-up loaded the new one.
+- RP2350 firmware `1.1.1-80` (protocol v2 binary framing + unified 15 MHz `pio1` transceiver) was
+  used for the measurements below; backwards-compatible with v1 ASCII commands.
 - Full `Release/shelfkit-europa-full-latest.hex` hardware benchmark on COM16:
   - Connect/unlock/halt **7.3 ms**, `status()` **0.15 ms/call**, XRAM 8 KiB **127 ms** (64.3 KB/s),
     IRAM 256 B **2.9 ms**, SFR 16 B **0.5 ms**.
