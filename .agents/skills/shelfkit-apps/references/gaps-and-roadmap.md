@@ -13,6 +13,7 @@
 | 7 | **Install from git and isolation**: "Install from GitHub URL" (`git clone --depth 1` into `inkapps/`), manifest check, installed **disabled**. One subprocess per app (JSON lines over stdin/stdout). Update and remove | install, update and remove done 2026-12-17; **isolation not started** |
 | 8 | **AI safety review** before enabling an installed app: send the source to Claude and show the report. Advisory only. API key in settings | not started |
 | 9 | **AI layout chat**, then a backend agent, in the Dev tab: describe, render, accept or revert through chunk 6's versions | done: the Develop screen's agent writes layouts and Python |
+| 10 | **Screen sets**: several tags as one view of an app, the next tag taking what doesn't fit on the first (`Documentation/plans/2026-12-25-screen-sets.md`) | not started, put off by the owner |
 
 InkLayout leftover: the `pixel` font and checked sizes per font.
 

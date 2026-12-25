@@ -586,6 +586,10 @@ FORECAST = {   # the shape Open-Meteo answers with (trimmed)
 }
 
 
+# tags of _reference_host with another panel than the usual 2.6"
+PANELS = {"0A22": "vusion-2.2-bwr", "0A74": "vusion-7.4-bwry"}
+
+
 def _reference_host(tmp: Path, name: str, clock, fetch=None):
     """The real apps from inkapps/, copied so a test run never writes into their data/."""
     import shutil
@@ -593,13 +597,13 @@ def _reference_host(tmp: Path, name: str, clock, fetch=None):
     from shelfkit.inkservices.host import AppHost
     from shelfkit.inkservices.loader import INKAPPS_DIR
     root = tmp / name
-    for app_id in ("pill", "weather"):
+    for app_id in ("pill", "weather", "meds", "slogan"):
         shutil.copytree(INKAPPS_DIR / app_id, root / app_id,
                         ignore=shutil.ignore_patterns("data", "__pycache__"))
     s = store_mod.Store(tmp / f"{name}.db")
     calls = []
     h = AppHost(s, enqueue=lambda *a, **k: calls.append(a) or {"ok": True},
-                tag_info=lambda hx: {"alias": "Bathroom"}, root=root,
+                tag_info=lambda hx: {"alias": "Bathroom", "display": PANELS.get(hx)}, root=root,
                 image_dir=tmp / f"{name}-img", clock=lambda: clock[0],
                 fetch=fetch or (lambda *a: (_ for _ in ()).throw(OSError("offline"))))
     return h, s, calls
@@ -687,6 +691,140 @@ def test_pill_app(tmp: Path) -> None:
     h.store_of("pill").set_config("0101", {"remind_at": "25:99", "pack_start": "soon", "break_days": "x"})
     r = h.update_now("0101")
     check("nonsense settings do not break the app", r.get("ok"), r)
+    h.close()
+    s.close()
+
+
+def test_meds_app(tmp: Path) -> None:
+    print("reference app: medicine reminders")
+    from datetime import datetime, timedelta
+
+    from shelfkit import inklayout
+    clock = [datetime(2026, 12, 25, 7, 5)]          # a friday
+    h, s, calls = _reference_host(tmp, "meds-apps", clock)
+    check("meds app loads", h.loaded["meds"].error is None, h.loaded["meds"].error)
+    app = h.loaded["meds"].app
+    st = h.store_of("meds")
+    few = {"person": "Oma", "med1": "Metformin | am 500 mg, pm 1000 mg",
+           "med2": "Vitamin D | am 1000 IU | Mon Wed Fri", "med3": "Omeprazole | am, bed 20 mg",
+           "med4": "Methotrexate | am 2.5 mg | Sun"}
+    many = {f"med{n}": f"Medicine number {n} | am 500 mg, noon 1 tab, pm 1000 mg" for n in range(1, 9)}
+
+    drawn, real = [], inklayout.render
+
+    def spy(source, data, **kw):
+        drawn.append((data, real(source, data, **kw)))
+        return drawn[-1][1]
+
+    # what the last picture shows, and whether anything in it was cut
+    def shown():
+        d, result = drawn[-1]
+        return d, [x["msg"] for x in result.diagnostics if x["level"] == "warn"]
+
+    inklayout.render = spy
+    try:
+        for hx in ("0101", "0A22", "0A74"):
+            for screen in ("portrait", "landscape"):
+                for hour in (7, 8, 19, 23):
+                    clock[0] = datetime(2026, 12, 25, hour, 5)
+                    for name, meds in (("few", few), ("many", many)):
+                        r = h.bind(hx, "meds", {**{f"med{n}": "" for n in range(1, 9)}, **meds,
+                                                "screen": screen})
+                        d, cuts = shown()
+                        what = f"{hx} {screen} {hour}h {name}"
+                        check(f"{what}: drawn with nothing cut",
+                              r.get("ok") and not cuts and not _layout_noise(h, "meds"),
+                              (r, cuts, _layout_noise(h, "meds")))
+                        full = app.data_fn(h._context(app, hx))["focus"]
+                        if screen == "portrait":
+                            told = [s["short"] for s in d["focus"]]
+                            check(f"{what}: every due time is on the screen",
+                                  all(s["short"] in told or s["short"] in d["also"] for s in full), d)
+                        slot = (d["focus"] if screen == "portrait" else d["big"])[0]
+                        left = len(full[0]["meds"]) - len(slot["meds"]) + 1
+                        check(f"{what}: medicines left out are counted", slot["meds"] == full[0]["meds"]
+                              or slot["meds"][-1]["text"] == f"+{left} more", slot)
+        h.bind("0A74", "meds", {**few, "screen": "portrait"})
+        big = shown()[0]["z"]["text"]
+        h.bind("0101", "meds", {**few, "screen": "portrait"})
+        check("larger print on a larger panel", big > shown()[0]["z"]["text"], big)
+    finally:
+        inklayout.render = real
+
+    d = app.data_fn(h._context(app, "0101"))
+    check("a medicine shows only on its days", "Methotrexate" not in str(d["focus"]), d["focus"])
+
+    # one tap reaches the app twice: the tag's radio report and the phone's page
+    def taken():
+        return st.state("0101").get("taken", {}).get("2026-12-25", [])
+
+    clock[0] = datetime(2026, 12, 25, 8, 10)
+    r = h.tapped("0101")
+    check("a radio tap marks the due doses, without the phone page",
+          r.get("ok") and r.get("pushed") and taken() == ["am"], (r, taken()))
+    clock[0] += timedelta(seconds=5)
+    h.opened("0101")
+    page = str(h.phone_blocks(app, "0101"))
+    check("the page of the same tap says what was marked", "Your tap marked Morning 8am" in page, page)
+    h.run_action("0101", "undo")
+    check("undo", taken() == [], taken())
+    clock[0] += timedelta(seconds=20)
+    h.tapped("0101")
+    check("a late report of the same tap does not undo the undo", taken() == [], taken())
+    clock[0] += timedelta(minutes=5)
+    h.opened("0101")
+    check("a later tap marks again, through the page too", taken() == ["am"], taken())
+    clock[0] = datetime(2026, 12, 25, 17, 40)
+    h.run_action("0101", "took")
+    check("a dose due within half an hour can be marked", taken() == ["am", "pm"], taken())
+    clock[0] = datetime(2026, 12, 25, 21, 5)
+    h.set_config("0101", {**few, "tap": False})
+    h.tapped("0101")
+    check("with the setting off a tap marks nothing", taken() == ["am", "pm"], taken())
+    h.run_action("0101", "took")
+    check("all done", app.data_fn(h._context(app, "0101"))["footer"] == "All done today")
+    clock[0] = datetime(2026, 12, 26, 8, 5)
+    r = h.update_now("0101")
+    d = app.data_fn(h._context(app, "0101"))
+    check("a new day starts over", r.get("pushed") and d["any_due"], (r, d))
+    r = h.set_config("0101", {**few, "med1": "Metformin | someday 1"})
+    h.update_now("0101")
+    check("an unreadable line shows on the tag and in the log",
+          app.data_fn(h._context(app, "0101"))["footer"] == "Check settings"
+          and any("unknown time" in line for _, line in h.log("meds")), r)
+    h.close()
+    s.close()
+
+
+def test_slogan_app(tmp: Path) -> None:
+    print("reference app: slogans")
+    from datetime import datetime, timedelta
+    clock = [datetime(2026, 12, 25, 12, 0)]
+    h, s, calls = _reference_host(tmp, "slogan-apps", clock)
+    check("slogan app loads", h.loaded["slogan"].error is None, h.loaded["slogan"].error)
+    app = h.loaded["slogan"].app
+    st = h.store_of("slogan")
+    slogans = app.data_fn.__globals__["SLOGANS"]
+    for hx in ("0101", "0A22", "0A74"):
+        r = h.bind(hx, "slogan", {})
+        for slogan in slogans:
+            ctx = h._context(app, hx)
+            ctx.data = {"text": slogan}
+            h._draw(app, ctx)
+        check(f"{hx}: every slogan fits", r.get("ok") and not _layout_noise(h, "slogan"),
+              (r, _layout_noise(h, "slogan")))
+    h.update_now("0101")
+    first = st.state("0101")["text"]
+    clock[0] += timedelta(minutes=30)
+    r = h.update_now("0101")
+    check("no new slogan within the hour", st.state("0101")["text"] == first and not r.get("pushed"), r)
+    clock[0] += timedelta(minutes=30)
+    r = h.update_now("0101")
+    second = st.state("0101")["text"]
+    check("a new one after an hour", second != first and r.get("pushed"), (first, second, r))
+    clock[0] = datetime(2026, 12, 25, 23, 0)
+    r = h.update_now("0101")
+    check("quiet at night", st.state("0101")["text"] == second and not r.get("pushed"), r)
     h.close()
     s.close()
 
@@ -1545,7 +1683,8 @@ def main() -> int:
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
         tmp = Path(d)
         for test in (test_store, test_appstore, test_displays, test_sdk, test_loader,
-                     test_host, test_timers, test_pill_app, test_weather_app, test_layout_apps,
+                     test_host, test_timers, test_pill_app, test_weather_app, test_meds_app,
+                     test_slogan_app, test_layout_apps,
                      test_wiring, test_web, test_develop, test_manage,
                      test_phone):
             try:

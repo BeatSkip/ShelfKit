@@ -1,0 +1,34 @@
+<!-- Portrait (the 2.2" panel is 104 wide x 212 high), in large print: the doses that are due
+     (red), or else the next ones (black). Taken and later times are one short line each.
+     The sizes (data.z) come from app.py: the largest print in which everything fits. -->
+<screen orientation="portrait" padding="{{ data.z.pad }}" gap="2">
+  <row bg="black" padding="2 3" justify="center">
+    <text color="white" bold="true" size="{{ data.z.head }}" align="center" fit="shrink" w="fill">{{ data.person }}</text>
+  </row>
+  <text size="{{ data.z.text }}" bold="true" align="center" fit="shrink">{{ data.date }}</text>
+  <line color="black"/>
+  <repeat each="data.focus" as="s">
+    <col if="s.due" gap="0">
+      <row bg="red" padding="1 2">
+        <text size="{{ data.z.text }}" bold="true" color="white" align="center" fit="shrink" w="fill">{{ s.label }}</text>
+      </row>
+      <repeat each="s.meds" as="m">
+        <text size="{{ data.z.text }}" color="red" fit="wrap" lines="4">{{ m.text }}</text>
+      </repeat>
+    </col>
+    <col if="s.later" gap="0">
+      <text size="{{ data.z.text }}" bold="true" fit="shrink">{{ s.label }}</text>
+      <repeat each="s.meds" as="m">
+        <text size="{{ data.z.text }}" fit="wrap" lines="4">{{ m.text }}</text>
+      </repeat>
+    </col>
+  </repeat>
+  <spacer h="fill"/>
+  <text if="data.also" size="{{ data.z.small }}" bold="true" color="red" fit="wrap" lines="2">{{ data.also }}</text>
+  <text if="data.later" size="{{ data.z.small }}" fit="shrink">{{ data.later }}</text>
+  <row if="data.done" gap="2">
+    <icon name="check" size="{{ data.z.small }}"/>
+    <text size="{{ data.z.small }}" fit="shrink" w="fill">{{ data.done }}</text>
+  </row>
+  <text if="data.footer" size="{{ data.z.text }}" bold="true" align="center" color="{{ data.errors ? 'red' : 'black' }}" fit="wrap" lines="2">{{ data.footer }}</text>
+</screen>
