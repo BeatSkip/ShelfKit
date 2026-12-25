@@ -2,7 +2,9 @@
 
     GET  /api/templates                   {templates, tags: {hex: {template, values, stale}}, displays,
                                            apps: {hex: app id}, ai}
-    GET  /api/templates/ai?job=           an AI request: {status, step, draft, summary, error}
+    GET  /api/templates/ai?job=           an AI request: {status, step, steps, draft, summary, raw,
+                                           model, effort, usage, repairs, problems, seconds, error}
+    POST /api/templates/ai/stop {job}     stop a running AI request
     POST /api/templates/render  {display, layout, variables, id?, values?, tag?}
                                           -> {ok, png (base64), size, diagnostics}; saves nothing
     POST /api/templates/save    {id?, rev?, name, display, layout, variables}   sends nothing
@@ -129,6 +131,8 @@ def handle_post(handler, path: str, body: dict) -> bool:
             out = {"ok": True}
         elif path == "/api/templates/ai":
             out = {"job": draft.start(service, handler.app.store, body)["id"]}
+        elif path == "/api/templates/ai/stop":
+            out = draft.stop(body.get("job"))
         else:
             handler._error(f"no such path {path}", HTTPStatus.NOT_FOUND)
             return True

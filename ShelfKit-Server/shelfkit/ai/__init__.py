@@ -1,8 +1,8 @@
 """AI services: the accounts the Settings screen keeps, and one way to ask any of them.
 
-Two run a program on this computer that is signed in to the owner's own plan, without a key (cli.py):
+Three run a program on this computer that is signed in to the owner's own plan, without a key (cli.py):
 
-* Claude Code, Mistral Vibe
+* Claude Code, Mistral Vibe, Google Antigravity
 
 Four have an API key the owner pastes into Settings › AI services:
 
@@ -58,6 +58,9 @@ PROVIDERS = {
                  "not enforced."),
         Provider("vibe", "Mistral Vibe (your Mistral plan)", "", "default", "",
                  "https://github.com/mistralai/mistral-vibe", ("default",)),
+        Provider("antigravity", "Google Antigravity (your Google plan)", "", "default", "",
+                 "https://antigravity.google/docs/getting-started",
+                 ("default", "gemini-4-neon", "gemini-4-carbon", "gemini-4-hydrogen")),
         Provider("anthropic", "Claude (Anthropic)", "anthropic", "claude-opus-5-5", "",
                  "https://platform.claude.com/settings/keys",
                  ("claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-2"),
@@ -86,6 +89,10 @@ MAX_MODELS = 300                      # of a provider's list, kept for the picke
 
 class AIError(Exception):
     """Something to show the owner: no key, a bad key, the provider said no, ..."""
+
+
+class AICancelled(AIError):
+    """The owner stopped a running request."""
 
 
 def _ready(p: Provider, acc: dict) -> bool:
@@ -203,6 +210,12 @@ def efforts_of(provider: str, model: str) -> list[str]:
     """The effort levels this model takes; [] = it has no such setting."""
     if provider in ("anthropic", "claude-code") and model.startswith(EFFORT_MODELS):
         return list(EFFORTS)
+    if provider == "antigravity":
+        if model.startswith(("gemini-4-neon", "gemini-4-hydrogen", "gemini-4-helium")):
+            return ["low", "medium", "high", "xhigh"]
+        if model.startswith("gemini-4-carbon"):
+            return ["low", "medium", "high"]
+        return []
     if provider == "openai" and re.match(r"(gpt-5|o3|o4)", model) and not re.search(r"-(chat|pro)", model):
         return ["low", "medium", "high"]
     return []
@@ -333,11 +346,15 @@ def token_value(store, name: str) -> str | None:
 # ── asking ────────────────────────────────────────────────────────────────────
 def ask(store, system: str, messages: list[dict], *, provider: str | None = None,
         model: str | None = None, json_mode: bool = False, max_tokens: int = 32000, timeout: float = 600.0,
-        web_search: dict | None = None, effort: str | None = None) -> dict:
+        web_search: dict | None = None, effort: str | None = None,
+        cancel=None, on_progress=None) -> dict:
     """{text, provider, model, usage, seconds, searches}. messages: [{role: user|assistant,
     content: str, or refs.content()'s blocks with pictures}]. web_search ({max, domains}): the limits for a search, used only when the
     service's "web search" box is ticked (Settings › AI services). model and effort: the owner's
-    choice when left out."""
+    choice when left out. cancel (threading.Event): stops a running request; on_progress(text):
+    optional live status while waiting."""
+    if cancel is not None and cancel.is_set():
+        raise AICancelled("Stopped")
     p, acc = _account(store, provider)
     model = model or acc.get("model") or p.default_model
     effort = _effort_for(p.id, model, effort or globals()["effort"](store))
@@ -349,23 +366,32 @@ def ask(store, system: str, messages: list[dict], *, provider: str | None = None
         if not p.sdk:
             from . import cli
             text, usage, model = cli.ask(p.id, p.label, model, system, messages, json_mode, timeout,
-                                         search, effort, searches)
+                                         search, effort, searches, cancel=cancel, on_progress=on_progress)
             _note_stored_key(store, p.id)
         elif p.id == "anthropic":
             text, usage = _ask_anthropic(acc, model, system, _blocks(messages, "anthropic"), json_mode,
-                                         max_tokens, timeout, search, effort, searches)
+                                         max_tokens, timeout, search, effort, searches,
+                                         cancel=cancel, on_progress=on_progress)
         elif search and p.search == "openai":
             text, usage = _ask_openai_responses(p, acc, model, system, _blocks(messages, "responses"),
-                                                json_mode, max_tokens, timeout, search, searches, effort)
+                                                json_mode, max_tokens, timeout, search, searches, effort,
+                                                cancel=cancel)
         else:
             text, usage = _ask_openai(p, acc, model, system, _blocks(messages, "chat"), json_mode,
                                       max_tokens, timeout,
-                                      search if p.search == "deepseek" else None, searches, effort)
+                                      search if p.search == "deepseek" else None, searches, effort,
+                                      cancel=cancel)
+    except AICancelled:
+        raise
     except AIError as exc:
+        if cancel is not None and cancel.is_set():
+            raise AICancelled("Stopped") from None
         if pictures and re.search(r": (400|415|422) ", str(exc)):
             raise AIError(f"{exc} (this request had pictures: {model} may not be able to read "
                           "them; pick another model or leave them out)") from exc
         raise
+    if cancel is not None and cancel.is_set():
+        raise AICancelled("Stopped")
     return {"text": text, "provider": p.id, "label": p.label, "model": model, "usage": usage,
             "seconds": round(time.monotonic() - started, 1), "searches": searches}
 
@@ -400,8 +426,41 @@ _SEARCH_NEW = ("claude-opus-5", "claude-sonnet-5", "claude-fable-5", "claude-myt
 MAX_CONTINUATIONS = 4       # a long search turn pauses; resume it at most this often
 
 
+def _watch_cancel(cancel, closer):
+    """While active, calls `closer()` as soon as `cancel` is set."""
+    import contextlib
+    import threading
+
+    @contextlib.contextmanager
+    def _ctx():
+        if cancel is None:
+            yield
+            return
+        if cancel.is_set():
+            raise AICancelled("Stopped")
+        done = threading.Event()
+
+        def watch():
+            while not done.is_set():
+                if cancel.wait(0.1):
+                    if not done.is_set():
+                        try:
+                            closer()
+                        except Exception:  # noqa: BLE001
+                            pass
+                    return
+
+        threading.Thread(target=watch, name="ai-cancel", daemon=True).start()
+        try:
+            yield
+        finally:
+            done.set()
+
+    return _ctx()
+
+
 def _ask_anthropic(acc, model, system, messages, json_mode, max_tokens, timeout,
-                   web_search=None, effort=None, searches=None):
+                   web_search=None, effort=None, searches=None, cancel=None, on_progress=None):
     import anthropic
 
     client = anthropic.Anthropic(api_key=acc["api_key"], base_url=acc.get("base_url") or None,
@@ -420,45 +479,69 @@ def _ask_anthropic(acc, model, system, messages, json_mode, max_tokens, timeout,
             tool["allowed_domains"] = list(web_search["domains"])
         params["tools"] = [tool]
 
+    def drain(stream):
+        if (on_progress is not None or cancel is not None) and hasattr(stream, "text_stream"):
+            chars, last = 0, 0.0
+            for chunk in stream.text_stream:
+                if cancel is not None and cancel.is_set():
+                    raise AICancelled("Stopped")
+                chars += len(chunk)
+                now = time.monotonic()
+                if on_progress is not None and (last == 0.0 or now - last >= 0.25):
+                    last = now
+                    on_progress(f"Receiving reply ({chars:,} chars)")
+            if on_progress is not None and chars:
+                on_progress(f"Receiving reply ({chars:,} chars)")
+        return stream.get_final_message()
+
     def run(p):
+        if cancel is not None and cancel.is_set():
+            raise AICancelled("Stopped")
         if model in _FALLBACK_MODELS:
             # a request a safety classifier declines is re-run on a fallback model
             with client.beta.messages.stream(**p, betas=["server-side-fallback-2026-07-01"],
                                              fallbacks="default") as stream:
-                return stream.get_final_message()
+                return drain(stream)
         with client.messages.stream(**p) as stream:
-            return stream.get_final_message()
+            return drain(stream)
 
     try:
-        message = run(params)
-        totals = {"input": 0, "output": 0, "cached": 0}
-        for turn in range(MAX_CONTINUATIONS + 1):
-            totals["input"] += message.usage.input_tokens or 0
-            totals["output"] += message.usage.output_tokens or 0
-            totals["cached"] += getattr(message.usage, "cache_read_input_tokens", None) or 0
-            for b in message.content:
-                if b.type == "server_tool_use" and searches is not None:
-                    q = (getattr(b, "input", None) or {}).get("query")
-                    if q:
-                        searches.append(str(q)[:200])
-            # a server-side search loop that ran long pauses: send it back and it resumes
-            if message.stop_reason != "pause_turn" or turn == MAX_CONTINUATIONS:
-                break
-            params = {**params, "messages": [*params["messages"],
-                                             {"role": "assistant", "content": message.content}]}
+        with _watch_cancel(cancel, getattr(client, "close", lambda: None)):
             message = run(params)
-    except anthropic.AuthenticationError as exc:
-        raise AIError("Claude refused the API key (check it under Settings › AI services)") from exc
-    except anthropic.PermissionDeniedError as exc:
-        raise AIError(f"Claude: the key may not use this: {exc.message}") from exc
-    except anthropic.NotFoundError as exc:
-        raise AIError(f"Claude does not know the model {model!r}") from exc
-    except anthropic.RateLimitError as exc:
-        raise AIError("Claude: rate limited, try again in a minute") from exc
-    except anthropic.APIStatusError as exc:
-        raise AIError(f"Claude: {exc.status_code} {exc.message}") from exc
-    except anthropic.APIConnectionError as exc:
-        raise AIError("could not reach Claude (network)") from exc
+            totals = {"input": 0, "output": 0, "cached": 0}
+            for turn in range(MAX_CONTINUATIONS + 1):
+                totals["input"] += message.usage.input_tokens or 0
+                totals["output"] += message.usage.output_tokens or 0
+                totals["cached"] += getattr(message.usage, "cache_read_input_tokens", None) or 0
+                for b in message.content:
+                    if b.type == "server_tool_use" and searches is not None:
+                        q = (getattr(b, "input", None) or {}).get("query")
+                        if q:
+                            searches.append(str(q)[:200])
+                # a server-side search loop that ran long pauses: send it back and it resumes
+                if message.stop_reason != "pause_turn" or turn == MAX_CONTINUATIONS:
+                    break
+                params = {**params, "messages": [*params["messages"],
+                                                 {"role": "assistant", "content": message.content}]}
+                message = run(params)
+    except AICancelled:
+        raise
+    except Exception as exc:
+        if cancel is not None and cancel.is_set():
+            raise AICancelled("Stopped") from None
+        if isinstance(exc, anthropic.AuthenticationError):
+            raise AIError("Claude refused the API key (check it under Settings › AI services)") from exc
+        if isinstance(exc, anthropic.PermissionDeniedError):
+            raise AIError(f"Claude: the key may not use this: {exc.message}") from exc
+        if isinstance(exc, anthropic.NotFoundError):
+            raise AIError(f"Claude does not know the model {model!r}") from exc
+        if isinstance(exc, anthropic.RateLimitError):
+            raise AIError("Claude: rate limited, try again in a minute") from exc
+        if isinstance(exc, anthropic.APIStatusError):
+            raise AIError(f"Claude: {exc.status_code} {exc.message}") from exc
+        if isinstance(exc, anthropic.APIConnectionError):
+            raise AIError("could not reach Claude (network)") from exc
+        raise
     if message.stop_reason == "refusal":
         raise AIError("Claude declined this request")
     if message.stop_reason == "pause_turn":
@@ -490,7 +573,7 @@ def _openai_errors(p: Provider, exc):
 
 
 def _ask_openai_responses(p: Provider, acc, model, system, messages, json_mode, max_tokens, timeout,
-                          search, searches, effort=None):
+                          search, searches, effort=None, cancel=None):
     """OpenAI with web search: its Responses API runs the searches on OpenAI's servers."""
     import openai
 
@@ -500,14 +583,21 @@ def _ask_openai_responses(p: Provider, acc, model, system, messages, json_mode, 
     if search.get("domains"):
         tool["filters"] = {"allowed_domains": list(search["domains"])}
     try:
-        reply = client.responses.create(
-            model=model, max_output_tokens=max_tokens, tools=[tool],
-            **({"reasoning": {"effort": effort}} if effort else {}),
-            max_tool_calls=int(search.get("max") or 5),
-            instructions=system + ("\n\nAnswer with one JSON object and nothing else." if json_mode else ""),
-            input=[{"role": m["role"], "content": m["content"]} for m in messages])
-    except openai.OpenAIError as exc:
-        raise (_openai_errors(p, exc) or AIError(f"{p.label}: {exc}")) from exc
+        with _watch_cancel(cancel, getattr(client, "close", lambda: None)):
+            reply = client.responses.create(
+                model=model, max_output_tokens=max_tokens, tools=[tool],
+                **({"reasoning": {"effort": effort}} if effort else {}),
+                max_tool_calls=int(search.get("max") or 5),
+                instructions=system + ("\n\nAnswer with one JSON object and nothing else." if json_mode else ""),
+                input=[{"role": m["role"], "content": m["content"]} for m in messages])
+    except AICancelled:
+        raise
+    except Exception as exc:
+        if cancel is not None and cancel.is_set():
+            raise AICancelled("Stopped") from None
+        if isinstance(exc, openai.OpenAIError):
+            raise (_openai_errors(p, exc) or AIError(f"{p.label}: {exc}")) from exc
+        raise
     for item in reply.output or []:
         if getattr(item, "type", "") == "web_search_call":
             action = getattr(item, "action", None)
@@ -522,7 +612,7 @@ def _ask_openai_responses(p: Provider, acc, model, system, messages, json_mode, 
 
 
 def _ask_openai(p: Provider, acc, model, system, messages, json_mode, max_tokens, timeout,
-                search=None, searches=None, effort=None):
+                search=None, searches=None, effort=None, cancel=None):
     import openai
 
     client = openai.OpenAI(api_key=acc["api_key"], base_url=acc.get("base_url") or p.base_url or None,
@@ -542,17 +632,24 @@ def _ask_openai(p: Provider, acc, model, system, messages, json_mode, max_tokens
     else:
         params["max_tokens"] = min(max_tokens, 8192)     # DeepSeek and Mistral cap lower
     try:
-        reply = client.chat.completions.create(**params)
-    except openai.AuthenticationError as exc:
-        raise AIError(f"{p.label} refused the API key (check it under Settings › AI services)") from exc
-    except openai.NotFoundError as exc:
-        raise AIError(f"{p.label} does not know the model {model!r}") from exc
-    except openai.RateLimitError as exc:
-        raise AIError(f"{p.label}: rate limited or out of credit") from exc
-    except openai.APIStatusError as exc:
-        raise AIError(f"{p.label}: {exc.status_code} {exc.message}") from exc
-    except openai.APIConnectionError as exc:
-        raise AIError(f"could not reach {p.label} (network)") from exc
+        with _watch_cancel(cancel, getattr(client, "close", lambda: None)):
+            reply = client.chat.completions.create(**params)
+    except AICancelled:
+        raise
+    except Exception as exc:
+        if cancel is not None and cancel.is_set():
+            raise AICancelled("Stopped") from None
+        if isinstance(exc, openai.AuthenticationError):
+            raise AIError(f"{p.label} refused the API key (check it under Settings › AI services)") from exc
+        if isinstance(exc, openai.NotFoundError):
+            raise AIError(f"{p.label} does not know the model {model!r}") from exc
+        if isinstance(exc, openai.RateLimitError):
+            raise AIError(f"{p.label}: rate limited or out of credit") from exc
+        if isinstance(exc, openai.APIStatusError):
+            raise AIError(f"{p.label}: {exc.status_code} {exc.message}") from exc
+        if isinstance(exc, openai.APIConnectionError):
+            raise AIError(f"could not reach {p.label} (network)") from exc
+        raise
     choice = reply.choices[0]
     if search and searches is not None:
         try:

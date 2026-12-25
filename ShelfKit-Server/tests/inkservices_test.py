@@ -1373,7 +1373,7 @@ def opened(tag):
         # Settings > AI services
         r = get("/api/ai")
         check("the AI services listed", [p["id"] for p in r["providers"]]
-              == ["claude-code", "vibe", "anthropic", "openai", "deepseek", "mistral"] and r["default"] is None, r)
+              == ["claude-code", "vibe", "antigravity", "anthropic", "openai", "deepseek", "mistral"] and r["default"] is None, r)
         r = post("/api/ai/account", {"provider": "mistral", "api_key": "sk-test-abcd1234",
                                      "model": "mistral-large-latest"})
         m = next(p for p in r["providers"] if p["id"] == "mistral")

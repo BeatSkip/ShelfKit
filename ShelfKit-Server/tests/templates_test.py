@@ -250,7 +250,9 @@ def test_ai(tmp: Path) -> None:
 
         def ask(store, system, messages, **kw):
             asked.append((system, messages))
-            return {"text": queue.pop(0), "usage": {}, "model": "fake", "seconds": 0}
+            if kw.get("on_progress"):
+                kw["on_progress"]("Receiving reply (42 chars)")
+            return {"text": queue.pop(0), "usage": {"input": 100, "output": 25}, "model": "fake", "seconds": 0.4}
         ai.ask = ask
         asked.clear()
 
@@ -261,14 +263,20 @@ def test_ai(tmp: Path) -> None:
         return draft.view(job["id"])
 
     try:
-        ai.describe = lambda store, provider=None: {"label": "Fake", "model": "fake"}
+        ai.describe = lambda store, provider=None: {"label": "Fake", "model": "fake", "effort": "high"}
         answers(json.dumps(good))
         r = run()
         check("a good answer becomes a draft", r["status"] == "done" and r["draft"]["layout"] == LAYOUT, r)
+        check("trace records steps, usage, model and raw reply",
+              len(r["steps"]) >= 3 and r["model"] == "fake" and r["usage"].get("output") == 25
+              and r["raw"] == json.dumps(good) and r["repairs"] == 0, r)
         check("nothing is saved", b.service.listing()["templates"] == [])
         answers(json.dumps({**good, "variables": VARS[:2]}), json.dumps(good))
         r = run(layout="<screen/>", variables=[], name="Old")
         check("problems go back to the AI", len(asked) == 2 and "data.sale" in asked[1][1][-1]["content"], r)
+        check("repair count and summed usage are recorded",
+              r["repairs"] == 1 and r["usage"].get("output") == 50
+              and any("issue" in s["title"] for s in r["steps"]), r)
         check("it sees the current template", "the template now" in asked[0][1][-1]["content"])
         check("and ends with all variables", len(r["draft"]["variables"]) == 3)
         answers(*[json.dumps({**good, "variables": [{"name": "No Good"}]})] * 3)
@@ -292,7 +300,33 @@ def test_ai(tmp: Path) -> None:
         finally:
             refs.read_link = real_link
         answers("sorry")
-        check("no JSON is an error", run()["status"] == "error")
+        r = run()
+        check("no JSON is an error, with the raw reply kept", r["status"] == "error" and r["raw"] == "sorry", r)
+
+        # stopping a running job cancels it promptly without changing the draft
+        started_ev = threading.Event()
+        saw_cancel = threading.Event()
+
+        def slow_ask(store, system, messages, **kw):
+            if kw.get("on_progress"):
+                kw["on_progress"]("Thinking…")
+            started_ev.set()
+            cancel = kw.get("cancel")
+            if cancel and cancel.wait(5.0):
+                saw_cancel.set()
+                raise ai.AICancelled("Stopped")
+            return {"text": json.dumps(good), "usage": {}, "model": "fake", "seconds": 0}
+
+        ai.ask = slow_ask
+        job = draft.start(b.service, b.store, {"display": EUROPA, "prompt": "a price label"})
+        started_ev.wait(2.0)
+        mid = draft.view(job["id"])
+        check("live progress appears on the running step",
+              any("Thinking…" in s["detail"] for s in mid["steps"]), mid["steps"])
+        stopped = draft.stop(job["id"])
+        saw_cancel.wait(2.0)
+        check("stop cancels the running request",
+              stopped["status"] == "stopped" and saw_cancel.is_set() and stopped["draft"] is None, stopped)
         ai.describe = lambda store, provider=None: {"error": "no AI service is set up"}
         check("no AI service says so", refused(draft.start, b.service, b.store,
                                                {"display": EUROPA, "prompt": "x"}) is not None)
@@ -339,6 +373,7 @@ def test_http(tmp: Path) -> None:
               r["tags"]["0101"]["values"]["price"]["source"] == "shop" and "ai" in r, r["tags"])
         check("a bad tag id is refused", call("/api/templates/apply", {"tags": ["zz"], "id": tid})[0] == 400)
         check("a deleted template too", call("/api/templates/apply", {"tags": ["0101"], "id": "gone"})[0] == 400)
+        check("stopping an unknown AI job is refused", call("/api/templates/ai/stop", {"job": "nope"})[0] == 400)
         app.cancel_queue()
         _, r = call("/api/templates/apply", {"tags": ["0101"], "id": tid})
         check("a cancelled picture can be sent again", r["results"]["0101"]["pushed"], r)

@@ -67,6 +67,35 @@ def _check(service, answer: dict, display: str) -> tuple[dict | None, list[str]]
     return draft, [f"{p['level']} at {p['at']}: {p['msg']}" for p in problems if p["level"] != "info"]
 
 
+def _step(job: dict, title: str, detail: str = "", state: str = "done") -> dict:
+    item = {"title": title, "detail": detail, "state": state}
+    job["steps"].append(item)
+    if state == "running":
+        job["step"] = title
+    return item
+
+
+def _usage_detail(reply: dict) -> str:
+    u = reply.get("usage") or {}
+    parts = [str(reply.get("model") or "")]
+    if reply.get("seconds") is not None:
+        parts.append(f"{reply['seconds']} s")
+    if u.get("output"):
+        parts.append(f"{u['output']:,} tokens out")
+    if u.get("cached"):
+        parts.append(f"{u['cached']:,} cached")
+    return " · ".join(p for p in parts if p)
+
+
+def _add_usage(total: dict, usage: dict | None) -> None:
+    if not usage:
+        return
+    for key in ("input", "output", "cached"):
+        val = usage.get(key)
+        if isinstance(val, int):
+            total[key] = (total.get(key) or 0) + val
+
+
 def start(service, store, body: dict) -> dict:
     prompt = str(body.get("prompt") or "").strip()[:4000]
     if not prompt:
@@ -79,8 +108,14 @@ def start(service, store, body: dict) -> dict:
         images = refs.check_images(body.get("images"))
     except refs.RefError as exc:
         raise TemplateError(str(exc)) from None
-    job = {"id": uuid.uuid4().hex[:12], "status": "running", "step": f"Asking {who['label']}",
-           "started": time.time(), "draft": None, "summary": "", "error": None, "notes": []}
+    cancel = threading.Event()
+    job = {
+        "id": uuid.uuid4().hex[:12], "status": "running", "step": f"Asking {who['label']}",
+        "steps": [], "started": time.time(), "finished": None, "who": who,
+        "model": who.get("model"), "effort": who.get("effort"), "usage": {}, "repairs": 0,
+        "draft": None, "summary": "", "error": None, "notes": [], "problems": [], "raw": "",
+        "_cancel": cancel,
+    }
     with _LOCK:
         _JOBS[job["id"]] = job
         for old in [k for k, v in _JOBS.items() if time.time() - v["started"] > 3600]:
@@ -92,8 +127,27 @@ def start(service, store, body: dict) -> dict:
     return job
 
 
+def stop(job_id: str) -> dict:
+    """Stop a running AI request. Safe to call even if it already finished."""
+    job = _JOBS.get(str(job_id or ""))
+    if job is None:
+        raise TemplateError("that request is gone: the server restarted")
+    job["_cancel"].set()
+    if job["status"] == "running":
+        job["status"] = "stopped"
+        job["finished"] = time.time()
+        job["step"] = "Stopped"
+        for s in job["steps"]:
+            if s["state"] == "running":
+                s["state"] = "stopped"
+                s["detail"] = (s["detail"] + " · stopped") if s["detail"] else "stopped"
+        _step(job, "Stopped by you", "", "stopped")
+    return view(job["id"])
+
+
 def _run(service, store, job: dict, prompt: str, display: str, body: dict,
          images: list[dict], pick: dict) -> None:
+    cancel = job["_cancel"]
     try:
         panel = displays.preset(display)
         orientation = body.get("orientation")
@@ -108,45 +162,129 @@ def _run(service, store, job: dict, prompt: str, display: str, body: dict,
         while history and history[0]["role"] != "user":
             history.pop(0)
         current = {k: body.get(k) for k in ("name", "layout", "variables")}
+        has_layout = bool(str(current["layout"] or "").strip())
+        ctx_parts = [f"{display} ({orientation})"]
+        if has_layout:
+            n_vars = len(current.get("variables") or [])
+            n_lines = len(str(current["layout"]).splitlines())
+            ctx_parts.append(f"current draft ({n_vars} var{'s' if n_vars != 1 else ''}, {n_lines} lines)")
+        else:
+            ctx_parts.append("starting from scratch")
+        if images:
+            ctx_parts.append(f"{len(images)} reference picture{'s' if len(images) != 1 else ''}")
+        _step(job, "Prepared context", " · ".join(ctx_parts))
+
         ask = prompt
-        if str(current["layout"] or "").strip():
+        if has_layout:
             ask = (f"=== the template now ===\n{json.dumps(current, indent=1)[:40000]}\n\n"
                    f"=== the owner asks ===\n{prompt}")
-        asked = job["step"]
         urls = refs.links_of(prompt, [m["content"] for m in history if m["role"] == "user"])
+        link_step = None
         if urls:
-            job["step"] = "Reading the link" + ("s" if len(urls) > 1 else "")
+            link_step = _step(job, f"Reading {len(urls)} link" + ("s" if len(urls) > 1 else ""),
+                              ", ".join(urls)[:200], "running")
         material, pictures, pages = refs.read(urls, images)
         job["notes"] = [f"{p['url']}: {p['error']}" for p in pages if p["error"]]
-        job["step"] = asked
+        if link_step is not None:
+            bad = [f"{p['url']}: {p['error']}" for p in pages if p["error"]]
+            link_step.update(state="error" if bad else "done",
+                             detail="; ".join(bad or [p["title"] or p["url"] for p in pages])[:400])
+        if cancel.is_set():
+            raise ai.AICancelled("Stopped")
         if material:
             ask = f"{material}\n\n{ask}"
         messages = history + [{"role": "user", "content": refs.content(ask, pictures)}]
+
+        model_desc = " · ".join(p for p in (pick.get("model"), pick.get("effort")) if p)
+        problems: list[str] = []
         for attempt in range(REPAIR_ROUNDS + 1):
-            reply = ai.ask(store, system, messages, json_mode=True, **pick)
-            draft, problems = _check(service, answer := ai.parse_json(reply["text"]), display)
+            if cancel.is_set():
+                raise ai.AICancelled("Stopped")
+            title = (f"Asking {job['who']['label']}" if attempt == 0
+                     else f"Asking {job['who']['label']} (repair {attempt}/{REPAIR_ROUNDS})")
+            ask_step = _step(job, title, model_desc, "running")
+
+            def on_progress(note: str, step=ask_step) -> None:
+                if step["state"] == "running":
+                    step["detail"] = f"{model_desc} · {note}" if model_desc else note
+
+            reply = ai.ask(store, system, messages, json_mode=True, cancel=cancel,
+                           on_progress=on_progress, **pick)
+            if cancel.is_set():
+                raise ai.AICancelled("Stopped")
+            job["raw"] = str(reply.get("text") or "")[:40000]
+            if reply.get("model"):
+                job["model"] = reply["model"]
+            _add_usage(job["usage"], reply.get("usage"))
+            ask_step.update(state="done", detail=_usage_detail(reply) or model_desc)
+            found_searches = reply.get("searches") or []
+            if found_searches:
+                _step(job, f"Searched the web ({len(found_searches)})",
+                      "; ".join(f"\u201c{q}\u201d" for q in found_searches)[:400])
+
+            answer = ai.parse_json(reply["text"])
+            draft, problems = _check(service, answer, display)
             if draft:
                 job["draft"] = draft
                 job["summary"] = str(answer.get("summary") or "")[:500]
+                job["problems"] = list(problems)
             if not problems:
+                _step(job, "Checked layout",
+                      f"{len(draft['variables'])} variable{'s' if len(draft['variables']) != 1 else ''}, no problems")
                 break
+            _step(job, f"Checked layout ({len(problems)} issue{'s' if len(problems) != 1 else ''})",
+                  "; ".join(problems[:4])[:400], "error" if draft is None else "done")
             if attempt < REPAIR_ROUNDS:
-                job["step"] = "Fixing what did not fit"
+                job["repairs"] = attempt + 1
+                job["step"] = f"Fixing what did not fit ({attempt + 1}/{REPAIR_ROUNDS})"
                 messages = messages + [
                     {"role": "assistant", "content": reply["text"][:40000]},
                     {"role": "user", "content": "The renderer reports:\n- " + "\n- ".join(problems[:12])
                      + "\nAnswer again with the same JSON, complete and corrected."}]
+        if cancel.is_set():
+            raise ai.AICancelled("Stopped")
         if job["draft"] is None:
             raise TemplateError(f"the AI's template could not be used: {problems[0]}")
         job["status"] = "done"
+        job["step"] = "Done"
+    except ai.AICancelled:
+        if job["status"] != "stopped":
+            job["status"] = "stopped"
+            job["step"] = "Stopped"
+            for s in job["steps"]:
+                if s["state"] == "running":
+                    s["state"] = "stopped"
+            _step(job, "Stopped by you", "", "stopped")
     except (ai.AIError, TemplateError) as exc:
-        job.update(status="error", error=str(exc))
+        if cancel.is_set() or job["status"] == "stopped":
+            job["status"] = "stopped"
+        else:
+            job.update(status="error", error=str(exc), step="Stopped")
+            for s in job["steps"]:
+                if s["state"] == "running":
+                    s["state"] = "error"
+            _step(job, "Failed", str(exc)[:400], "error")
     except Exception as exc:  # noqa: BLE001 - never leave a job spinning
-        job.update(status="error", error=f"{type(exc).__name__}: {exc}")
+        if cancel.is_set() or job["status"] == "stopped":
+            job["status"] = "stopped"
+        else:
+            msg = f"{type(exc).__name__}: {exc}"
+            job.update(status="error", error=msg, step="Stopped")
+            for s in job["steps"]:
+                if s["state"] == "running":
+                    s["state"] = "error"
+            _step(job, "Failed", msg[:400], "error")
+    finally:
+        if job["finished"] is None:
+            job["finished"] = time.time()
 
 
 def view(job_id: str) -> dict:
     job = _JOBS.get(job_id)
     if job is None:
         raise TemplateError("that request is gone: the server restarted")
-    return {**job, "seconds": round(time.time() - job["started"])}
+    end = job["finished"] if job["finished"] is not None else time.time()
+    out = {k: v for k, v in job.items() if not k.startswith("_")}
+    out["steps"] = [dict(s) for s in job["steps"]]
+    out["seconds"] = round(end - job["started"], 1)
+    return out

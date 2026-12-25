@@ -19,10 +19,11 @@
   const FIND = svg("ai-icon", '<circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/>', `${LINE}"1.8"`);
   const CLAUDE = svg("ai-mark claude", '<path d="M12 3v18M3 12h18M5.6 5.6l12.8 12.8M18.4 5.6L5.6 18.4"/>', `${LINE}"2.2"`);
   const MISTRAL = svg("ai-mark mistral", '<path d="M3 4h4v4h4v4h2V8h4V4h4v16h-4v-8h-4v4h-2v-4H7v8H3z"/>', 'fill="currentColor"');
+  const ANTIGRAVITY = svg("ai-mark antigravity", '<path d="M12 3.5L4.5 20.5l4-2.5 3.5-8 3.5 8 4 2.5z"/>', 'fill="currentColor"');
   const OTHER = svg("ai-mark", '<path d="M12 3.5l2.2 6.3 6.3 2.2-6.3 2.2L12 20.5l-2.2-6.3L3.5 12l6.3-2.2z"/>', `${LINE}"1.8"`);
   // a badge tells the services apart that share a mark: a plan has none, a key has API
   const MARKS = { "claude-code": [CLAUDE], anthropic: [CLAUDE, "API"], vibe: [MISTRAL], mistral: [MISTRAL, "API"],
-    openai: [OTHER, "OA"], deepseek: [OTHER, "DS"] };
+    antigravity: [ANTIGRAVITY], openai: [OTHER, "OA"], deepseek: [OTHER, "DS"] };
 
   function mark(service) {
     const [icon, badge] = MARKS[service] || [OTHER];
@@ -49,7 +50,7 @@
     if (m) return `${m[1][0].toUpperCase()}${m[1].slice(1)} ${m[2]}${m[3] ? `.${m[3]}` : ""}`;
     if (id === "default") return "Default model";
     // Vibe's names: "deepseek-v4-1-flash" is "DeepSeek V4.1 Flash"
-    if (/^(mistral|ministral|magistral|devstral|codestral|deepseek|zai)-/.test(id)) {
+    if (/^(mistral|ministral|magistral|devstral|codestral|deepseek|zai|gemini)-/.test(id)) {
       return id.replace(/(\d)-(?=\d{1,2}(-|$))/g, "$1.").split("-")
         .map((w) => WORDS[w] || w[0].toUpperCase() + w.slice(1)).join(" ");
     }

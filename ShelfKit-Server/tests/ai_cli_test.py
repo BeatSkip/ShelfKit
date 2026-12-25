@@ -21,6 +21,47 @@ if len(sys.argv) > 1 and sys.argv[1] == "--fake":         # ── the fake prog
         time.sleep(60)
     if mode == "crash":
         sys.exit("something broke")
+    if "agy" in sys.argv[2]:
+        model, thought = "gemini-4-hydrogen", "high"
+        options = lambda: [  # noqa: E731
+            {"id": "model", "currentValue": model, "options": [
+                {"value": "gemini-4-hydrogen"}, {"value": "gemini-4-neon"}, {"value": "gemini-4-carbon"}]},
+            {"id": "thought_level", "currentValue": thought, "options": [
+                {"value": "low"}, {"value": "medium"}, {"value": "high"}, {"value": "xhigh"}]},
+        ]
+        for line in sys.stdin:
+            m = json.loads(line)
+            if "method" not in m:
+                continue
+            log({"method": m["method"], "params": m["params"], "env": env, "args": args})
+            reply = {}
+            if m["method"] == "initialize":
+                reply = {"protocolVersion": 1, "agentInfo": {"name": "antigravity", "version": "2.1.0"},
+                         "agentCapabilities": {"sessionCapabilities": {"close": {}}}}
+            elif m["method"] == "session/new":
+                if mode == "signed out":
+                    out({"jsonrpc": "2.0", "id": m["id"], "error": {"code": -32000, "message": "unauthenticated"}})
+                    continue
+                reply = {"sessionId": "agy1", "configOptions": options()}
+            elif m["method"] == "session/set_config_option":
+                if m["params"]["configId"] == "model":
+                    model = m["params"]["value"]
+                elif m["params"]["configId"] == "thought_level":
+                    thought = m["params"]["value"]
+                reply = {"configOptions": options()}
+            elif m["method"] == "session/prompt":
+                if mode == "tools":
+                    out({"method": "session/update", "params": {"update": {"sessionUpdate": "tool_call", "title": "run_command"}}})
+                out({"method": "session/update", "params": {"update": {
+                    "sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": "thinking..."}}}})
+                for part in ('{"a":', ' 2}'):
+                    out({"method": "session/update", "params": {"update": {
+                        "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": part}}}})
+                reply = {"stopReason": "end_turn", "usage": {"inputTokens": 9, "outputTokens": 4}}
+            elif m["method"] == "session/close":
+                reply = {}
+            out({"jsonrpc": "2.0", "id": m["id"], "result": reply})
+        sys.exit()
     if "vibe" not in sys.argv[2]:
         first = json.loads(sys.stdin.readline())
         if first["type"] == "control_request":
@@ -92,7 +133,7 @@ def main() -> None:
     fake = types.SimpleNamespace(**vars(subprocess))
     fake.Popen = lambda argv, **kw: subprocess.Popen([sys.executable, __file__, "--fake", *argv], **kw)
     cli.subprocess = fake
-    cli.program = lambda provider: {"claude-code": "claude", "vibe": "vibe-acp"}[provider]
+    cli.program = lambda provider: {"claude-code": "claude", "vibe": "vibe-acp", "antigravity": "agy"}[provider]
 
     def calls() -> list[dict]:
         rows = [json.loads(x) for x in log.read_text(encoding="utf-8").splitlines()] if log.exists() else []
@@ -154,10 +195,30 @@ def main() -> None:
         check(f"stopped: {mode}", words in said, said)
     said = error("hang", "claude-code", timeout=1.0)
     check("a run that hangs is stopped", "too long" in said, said)
+    import threading
+    ev = threading.Event()
+    threading.Timer(0.25, ev.set).start()
+    os.environ["FAKE_MODE"] = "hang"
+    try:
+        ai.ask(s, "sys", [{"role": "user", "content": "hi"}], provider="claude-code", timeout=30.0, cancel=ev)
+        check("cancel stops a running CLI process", False)
+    except ai.AICancelled:
+        check("cancel stops a running CLI process", True)
+    finally:
+        os.environ["FAKE_MODE"] = ""
+        calls()
+    seen_progress: list[str] = []
+    ai.ask(s, "sys", [{"role": "user", "content": "hi"}], provider="claude-code", on_progress=seen_progress.append)
+    calls()
+    check("Claude Code reports live progress", any("Connected" in p for p in seen_progress), seen_progress)
     check("the models, by their full names", ai.models(s, "claude-code") == ["claude-opus-5-6", "claude-haiku-5-5"])
 
     print("Mistral Vibe")
-    r = ai.ask(s, "sys", [{"role": "user", "content": [picture, {"type": "text", "text": "hi"}]}], provider="vibe")
+    vibe_progress: list[str] = []
+    r = ai.ask(s, "sys", [{"role": "user", "content": [picture, {"type": "text", "text": "hi"}]}],
+               provider="vibe", on_progress=vibe_progress.append)
+    check("Mistral Vibe reports live streaming progress",
+          any("Receiving reply" in p for p in vibe_progress), vibe_progress)
     rows = calls()
     prompt = rows[-1]["params"]["prompt"]
     check("the answer, and the model Vibe itself is set to", r["text"] == '{"a": 1}' and r["model"] == "small", r)
@@ -186,6 +247,42 @@ def main() -> None:
     said = error("", "vibe")
     check("a model it does not offer is refused", "small, large" in said, said)
 
+    print("Google Antigravity")
+    agy_progress: list[str] = []
+    r = ai.ask(s, "sys", [{"role": "user", "content": [picture, {"type": "text", "text": "hi"}]}],
+               provider="antigravity", on_progress=agy_progress.append)
+    rows = calls()
+    prompt_row = next(row for row in rows if row["method"] == "session/prompt")
+    prompt = prompt_row["params"]["prompt"]
+    check("Antigravity runs `agy acp` and returns answer, model and usage",
+          rows[0]["args"] == ["acp"] and r["text"] == '{"a": 2}' and r["model"] == "gemini-4-hydrogen"
+          and r["usage"]["output"] == 4, (r, rows[0]))
+    check("Antigravity reports streaming thought and reply progress",
+          any("Thinking" in p for p in agy_progress) and any("Receiving reply" in p for p in agy_progress),
+          agy_progress)
+    check("Antigravity sends system prompt, picture and text, with no secret keys",
+          [p["type"] for p in prompt] == ["text", "image", "text"] and prompt[0]["text"].startswith("sys")
+          and not rows[0]["env"]["ANTHROPIC_API_KEY"] and not rows[0]["env"]["MISTRAL_API_KEY"], rows[0])
+    check("Antigravity closes its session when supported", any(row["method"] == "session/close" for row in rows))
+    ai.save(s, "antigravity", {"model": "gemini-4-neon"})
+    r = ai.ask(s, "s", [{"role": "user", "content": "x"}], provider="antigravity", effort="xhigh")
+    rows = calls()
+    check("Antigravity selects chosen model and thought_level effort",
+          r["model"] == "gemini-4-neon"
+          and any(row["method"] == "session/set_config_option" and row["params"]["configId"] == "thought_level"
+                  and row["params"]["value"] == "xhigh" for row in rows), rows)
+    check("Antigravity lists offered models",
+          ai.models(s, "antigravity") == ["gemini-4-hydrogen", "gemini-4-neon", "gemini-4-carbon"])
+    st = ai.sign_in_status(s, "antigravity")
+    check("Antigravity sign-in status reports version", st["signed_in"] and "2.1.0" in st["text"], st)
+    for mode, words in (("signed out", "not signed in"), ("tools", "tool of its own"), ("crash", "something broke")):
+        said = error(mode, "antigravity")
+        check(f"Antigravity stopped: {mode}", words in said, said)
+    ai.save(s, "antigravity", {"model": "no-such-model"})
+    said = error("", "antigravity")
+    check("Antigravity refuses an unknown model", "gemini-4-neon" in said, said)
+    ai.save(s, "antigravity", {"model": "gemini-4-neon"})
+
     test_choice(s, calls)
     cli.program = lambda provider: None
     check("not installed is said", "not installed" in ai.describe(s, "claude-code")["error"])
@@ -202,7 +299,12 @@ def test_choice(s, calls) -> None:
         ai.save(s, p, {"enabled": True})
     ai.save(s, "vibe", {"model": "large"})
     got = ai.choices(s)
-    check("only services that are ready are offered", [x["id"] for x in got["services"]] == ["claude-code", "vibe"], got)
+    check("only services that are ready are offered",
+          [x["id"] for x in got["services"]] == ["claude-code", "vibe"], got)
+    check("Antigravity efforts are reported per Gemini 4 model",
+          ai.efforts_of("antigravity", "gemini-4-neon") == ["low", "medium", "high", "xhigh"]
+          and ai.efforts_of("antigravity", "gemini-4-carbon") == ["low", "medium", "high"]
+          and ai.efforts_of("antigravity", "default") == [])
     got = ai.choose(s, "claude-code", "claude-sonnet-5-6", "xhigh")
     now = got["current"]
     check("a pick is kept", (now["provider"], now["model"], now["effort"])
