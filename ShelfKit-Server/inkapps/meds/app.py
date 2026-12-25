@@ -47,6 +47,10 @@ marked. A second tap within 2 minutes counts as the same one. Turning the "tap" 
 "Took the due meds" button does it. The page always has "Undo". Nothing else is logged:
 the tag is a reminder, not a record.
 
+For a smart home (Home Assistant, Gladys), only when the owner shares the app: "Medicine due",
+"Times left today" and the event "Medicine taken". The medicine names are in the settings and
+the picture, which are shared along with it.
+
 The screen changes when a time of day comes, when doses are marked and when the day turns,
 so the tag is sent a few pictures a day.
 """
@@ -80,6 +84,7 @@ app.config_field("times", label="Times of day (name H:MM, comma separated)",
 for _n in range(1, N_MEDS + 1):
     app.config_field(f"med{_n}", label=f"Medicine {_n}: name | doses (am 500 mg, pm 1 tab) | days",
                      default="")
+app.event("taken", "Medicine taken")
 
 
 class SettingError(ValueError):
@@ -419,7 +424,24 @@ def mark_due(tag, how: str) -> list[str]:
     tag.data["taken"] = taken
     tag.data["last_marked"] = {"day": key, "slots": due, "at": now.isoformat(), "how": how}
     tag.log(f"Taken ({how}): " + ", ".join(_slot_label(s, times) for s in due))
+    tag.emit("taken", times=", ".join(_slot_label(s, times) for s in due), how=how)
     return due
+
+
+def _today(tag) -> list[dict]:
+    now = _now(tag)
+    times, meds, _ = read_settings(tag.config)
+    return plan(now, times, meds, _taken_today(tag, now.date()))
+
+
+@app.sensor("Medicine due", type="yesno", id="due")
+def is_due(tag):
+    return any(s["due"] for s in _today(tag))
+
+
+@app.sensor("Times left today", id="left")
+def times_left(tag):
+    return sum(not s["taken"] for s in _today(tag))
 
 
 @app.on_tap         # the tag's own report over the radio: works without the phone page

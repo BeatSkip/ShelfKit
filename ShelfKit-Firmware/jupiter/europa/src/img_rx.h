@@ -19,6 +19,9 @@ uint8_t img_rx_active(void);
  * may sleep: main() polls with shelfhw_poll() instead of shelfhw_poll_awake()). */
 uint8_t img_rx_refreshing(void);
 
+/** Show the four digits of a binding (tk_code, tagkey.h) and refresh. */
+void img_show_code(void);
+
 /* Wake-up-timer ticks spent in refresh waveforms since boot (the panel supply is the
  * load then, not the MCU or the radio): an input of the power estimate in main.c. */
 uint32_t img_rx_panel_ticks(void);

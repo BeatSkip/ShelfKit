@@ -276,3 +276,33 @@ bool svc_draw(const struct svc_params *p, struct epd_info *out)
     }
     return epd_refresh_stream(svc_row, temp_c, out);
 }
+
+static char line_code[5];
+
+static uint8_t code_pixel(uint16_t lx, uint16_t ly)
+{
+    if (text_hit(lx, ly, 80u, 60u, 3u, "SHELFKIT WANTS TO LOCK THIS TAG")) return EPD_COL_BLACK;
+    if (text_hit(lx, ly, 100u, 150u, 26u, line_code)) return EPD_COL_BLACK;
+    if (text_hit(lx, ly, 118u, 390u, 3u, "COMPARE THIS WITH YOUR SCREEN")) return EPD_COL_RED;
+    return EPD_COL_WHITE;
+}
+
+static void code_row(uint16_t y_native, uint8_t row[120])
+{
+    for (uint16_t b = 0; b < 120u; b++) {
+        uint8_t packed = 0u;
+        for (uint8_t s = 0; s < 4u; s++) {
+            packed = (uint8_t)((packed << 2)
+                               | (code_pixel(y_native, (uint16_t)(479u - (b * 4u + s))) & 3u));
+        }
+        row[b] = packed;
+    }
+}
+
+bool svc_draw_code(const uint8_t code[4], int8_t temp_c, struct epd_info *out)
+{
+    for (uint8_t i = 0u; i < 4u; i++) {
+        line_code[i] = (char)('0' + code[i]);
+    }
+    return epd_refresh_stream(code_row, temp_c, out);
+}

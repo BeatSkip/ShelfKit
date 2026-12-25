@@ -27,6 +27,8 @@ from .firmware import board_name as firmware_board_name
 from .flasher import Flasher, axsdb_problem, resolve_axsdb, same_port
 from .gpio_config import GpioConfig
 from .hub_display import PANELS as HUB_PANELS, HubDisplay
+from .own_tags import OwnTags
+from .tagkeys import TagKeys, restore_picture
 from .serial_link import DEFAULT_BAUD, PortSpec, SerialWorker, available_ports
 
 MAX_LOG_LINES = 5000
@@ -65,7 +67,7 @@ POLL_DEFAULT_S = 300
 #   unarm   U<addr>: take a pre-arm back
 #   wait    W<addr><hh>: a one-shot "wait hh*10 s" in one tag's next poll reply
 #   bgshow  the hub keeps answering polls while its own panel refreshes
-HUB_FLAGS = ("dump", "batch", "show", "unarm", "wait", "bgshow", "win", "mc")
+HUB_FLAGS = ("dump", "batch", "show", "unarm", "wait", "bgshow", "win", "mc", "own")
 RE_HUB_RADIO = re.compile(r"\bradio=(\d+)")
 RE_HUB_RADIO_NAME = re.compile(r"\b(?:radio|chip)=([A-Za-z]\w*)")   # cc2531, cc2510, CC2500
 RE_HUB_CHANNEL = re.compile(r"\bch=(\d+)")
@@ -94,6 +96,10 @@ HUB_BAND_TAG_BOARD = {"eu": 0x11, "us": 0x14}
 # A tag two hubs hear at once stays with the hub that had it: a poll of the same check-in
 # through another hub within this long does not move it.
 HUB_STICKY_S = 2.0
+HUB_LOUDER_DB = 3           # two hubs hear a tag: the one this much louder serves it
+HUB_MISSES = 2              # check-ins its hub may miss before a quieter one takes over
+HUB_ANSWERS_S = 0.12        # hubs report the same check-in this far apart at most (a few ms, measured)
+AWAKE_S = 4.0               # a tag that acknowledged nothing this long after its check-in is asleep
 HUBS_SETTING = "hubs.added"       # the panes added on the Hubs screen: [{"key", "name"}]
 HUB_ORDER_SETTING = "hubs.order"  # the order the Hubs screen lists them in: [pane key, ...]
 RESTART_OPEN_SETTING = "restart.open"  # one-shot: pane keys that were open before a restart
@@ -271,7 +277,7 @@ RE_LED_OK = re.compile(r"^OK led ([01])")
 # Lines only a hub prints: seeing one proves the port is a hub, so it may be sent a heartbeat.
 # (A tag's debug port is never sent one: its UART RX pin is also the panel's reset.)
 RE_HUB_BOOT = re.compile(r"^\*\*\* ShelfKit hub")
-RE_HUB_LINE = re.compile(r"^(POLL src=|RSP |PONG\b|SENT |\*\*\* ShelfKit hub)")
+RE_HUB_LINE = re.compile(r"^(POLL src=|OTHER src=|RSP |PONG\b|SENT |\*\*\* ShelfKit hub)")
 # The heartbeat: 'P' must answer 'PONG'. Sent when the hub's port opens, then whenever the hub
 # has said nothing for HEARTBEAT_QUIET_S (tags may poll only every few minutes, or not at all).
 HEARTBEAT_TIMEOUT_S = 2.0
@@ -424,16 +430,19 @@ class App:
         # Which pane (hub) last heard a tag, and when: everything for it goes there
         self.tag_hub: dict[int, str] = {}
         self._tag_hub_at: dict[int, float] = {}
+        self._tag_levels: dict[int, dict] = {}  # addr -> {hub: [dBm, check-ins since it heard it]}
         # Which tags the hub holds a pre-arm for, as far as the server knows (addr -> when
         # sent). Cleared by the reply that consumed it, a cmd=00 reply, U, a hub reset, or
         # age. Keeps the hub's 32 slots for the tags that poll soonest.
         self._armed: dict[int, float] = {}
         self._armed_on: dict[int, str] = {}     # ... and the pane of the hub that holds it
+        self._armed_also: dict[int, set] = {}   # ... and the other hubs that say it too
         self._poll_prev: dict[int, float] = {}  # a tag's check-in before its last one
         self._stagger_at: dict[int, float] = {} # when a tag was last asked to shift (W)
         self._air: deque = deque()              # (when, seconds, pane key) a hub transmitted
         self.progress = ""
         self.tags: dict[int, int] = {}
+        self.own = OwnTags(self)            # which tags the hubs answer, and who else is around
         # How a pushed image is fitted and dithered when its job does not say
         self.fit = "cover"
         self.dither = "threshold"
@@ -441,9 +450,12 @@ class App:
         # heard, and what it was last sent. Wall-clock seconds (persisted, so a
         # restart keeps the ages meaningful); ages go over the wire.
         self.tag_seen: dict[int, float] = {}
-        # addr -> (cmd in the hub's last poll reply, when): a push only reaches a tag that was
-        # told "data follows"; after cmd=00 it closes its receiver within ~250 ms
-        self.rsp_cmd: dict[int, tuple[int, float]] = {}
+        # addr -> {hub: (cmd in its last poll reply, when)}: a push only reaches a tag that was
+        # told "data follows"; after cmd=00 it closes its receiver within ~250 ms. Per hub,
+        # because every hub that hears a check-in answers it: see _told_nothing().
+        self.rsp_cmd: dict[int, dict[str, tuple[int, float]]] = {}
+        self._acked: dict[int, float] = {}      # when a tag last acknowledged a frame
+        self._asleep: set[int] = set()          # tags whose last send ended because they slept
         self.tag_vdd: dict[int, tuple[int, float]] = {}  # addr -> (raw*256, seen_at)
         self._vdd_hist: dict[int, deque] = {}            # addr -> (at, raw, uptime) recent
         # addr -> what the tag reported on its last tapped poll: firmware, power, when
@@ -474,6 +486,8 @@ class App:
         self.store = store                      # shelfkit.store.Store, or None
         self.inkhost = None                     # InkServices AppHost, see start_inkservices()
         self.templates = None                   # TemplateService, made with it
+        self.integrations = None                # the smart home, see start_integrations()
+        self.tagkeys = TagKeys(self)            # which tags are locked to us, and their keys
         self.server_base: str | None = None     # http://<bound address>:<port>, set by make_server
         self.started_at: float = time.time()
         self.supervised: bool = False           # True when launched under shelfkit.supervisor
@@ -673,6 +687,8 @@ class App:
         self._save_setting(prefs_mod.SETTING_KEY, merged)
         if "hub_led" in options:
             threading.Thread(target=self.sync_hub_led, daemon=True).start()
+        if "own_only" in options:
+            self.own.sync_soon()
         if "hub_radio" in options or "hub_band" in options:
             threading.Thread(target=self.sync_hub_radio, daemon=True).start()
         for key, port in changes.items():
@@ -906,6 +922,8 @@ class App:
     def _event(self, event: str, hex_id: str | None = None, detail: str | None = None) -> None:
         if self.store is not None:
             self.store.add_event(event, hex_id, detail)
+        if self.integrations is not None:
+            self.integrations.changed()         # only wakes its own thread
 
     def events(self, since: int = 0, limit: int = 500) -> list[list]:
         """Event log rows newer than `since` (durable; backs the Logs screen)."""
@@ -1006,6 +1024,42 @@ class App:
         return {"ok": True, "moved": len(moves)}
 
 
+    def _checked_in(self, addr: int) -> None:
+        self._pump_queue(addr)
+        self._rearm_pending()               # its second command, or a slot that came free
+        self._maybe_stagger(addr)
+
+    def _told_nothing(self, addr: int) -> bool:
+        """The tag just checked in and heard "nothing queued": its receiver is closing, so a
+        push now would only burn hub time. When hubs gave different answers the tag heard the
+        loudest one; about equally loud, it may be awake and is worth a try. Under self.lock."""
+        now = time.time()
+        answers = {k: a for k, a in self.rsp_cmd.get(addr, {}).items() if now - a[1] < 3.0}
+        if not answers:
+            return False
+        last = max(at for _cmd, at in answers.values())
+        levels = self._tag_levels.get(addr, {})
+        loud = {0: -999.0, 1: -999.0}
+        for k, (cmd, at) in answers.items():
+            if last - at < 1.0:                 # the same check-in
+                level = (levels.get(k) or [None])[0]
+                loud[1 if cmd else 0] = max(loud[1 if cmd else 0], -998.0 if level is None else level)
+        return loud[0] > -999.0 and loud[0] - loud[1] >= HUB_LOUDER_DB or loud[1] == -999.0
+
+    def _gone_to_sleep(self, addr: int, started: float) -> bool:
+        """A send that failed: is there any point in repeating it? Not when the tag has
+        acknowledged nothing since it checked in and its listening window is long over: that
+        is minutes of sending to a sleeping tag, which also keeps the hub from hearing its next
+        check-in. A send that began without a check-in waits for one, as before."""
+        with self.lock:
+            seen = self.tag_seen.get(addr, 0.0)
+            if (self._acked.get(addr, 0.0) >= seen or time.time() - seen < AWAKE_S
+                    or started - seen > AWAKE_S):
+                return False
+            self._asleep.add(addr)
+        self.last_answer = "the tag is asleep"
+        return True
+
     # ── logging ────────────────────────────────────────────────────────────
     def _on_line(self, key: str, text: str) -> None:
         self.note(key, text)
@@ -1040,20 +1094,22 @@ class App:
             rsp = RE_RSP.match(text)
             if rsp:
                 rsp_addr, rsp_val = int(rsp.group(1), 16), int(rsp.group(2), 16)
-                # The hub prints this before the POLL line, so a tag that just moved is still
-                # on its old hub here; only a second hub hearing the same check-in is ignored.
-                if (self.tag_hub.get(rsp_addr, key) == key
-                        or time.time() - self._tag_hub_at.get(rsp_addr, 0.0) > HUB_STICKY_S):
-                    self.rsp_cmd[rsp_addr] = (rsp_val, time.time())
+                self.rsp_cmd.setdefault(rsp_addr, {})[key] = (rsp_val, time.time())
                 # cmd=01 consumed the pre-arm; cmd=00 says the hub had none either way
+                also = self._armed_also.get(rsp_addr)
                 if self._armed_on.get(rsp_addr, key) == key:
                     self._disarmed(rsp_addr)
+                    if also:                    # one that did not hear this check-in
+                        threading.Timer(1.0, self._unarm_also, (rsp_addr, also)).start()
+                elif also:
+                    also.discard(key)
                 if self._hub_radio_kind(key) in (None, "axsem"):
                     self._air_add(hubhost.air_s(hubhost.POLL_RSP_LEN, self._hub_radio(key)), key)
             match = RE_POLL.match(text)
             if match:
                 addr = int(match.group(1), 16)
-                if self._heard_by(addr, key):
+                level = RE_POLL_RSSI.search(text)
+                if self._heard_by(addr, key, int(level.group(1)) if level else None):
                     hub_store = (f"{addr:04X}", key)
                 self.tags[addr] = self.tags.get(addr, 0) + 1
                 if " dup" not in text:
@@ -1177,17 +1233,22 @@ class App:
                 self.store.update_tag(hub_store[0], hub_pane=hub_store[1])
             if self._armed_on.get(counted, key) != key:
                 self._unarm(counted)        # the hub it left must not answer for it
+        if text.startswith("OTHER src="):
+            self.own.heard(key, text)
         if hub_found:
             # remembered with its port, so the next start knows it before its first poll
             self._save_setting(f"pane.{key}.hub_port", pane.spec.port)
         if counted is not None:
-            # the tag is listening right now: hand it its next queued command
-            self._pump_queue(counted)
-            self._rearm_pending()               # its second command, or a slot that came free
-            self._maybe_stagger(counted)
+            # the tag is listening right now: hand it its next queued command, once every hub
+            # that can hear it has said what it answered
+            if self._peers(key):
+                threading.Timer(HUB_ANSWERS_S, self._checked_in, (counted,)).start()
+            else:
+                self._checked_in(counted)
         if hub_booted:
             with self.lock:
                 self._forget_arms(key)          # a reset hub forgot every pre-arm
+                self.own.restarted(key)
                 self._fastbaud_failed.discard(key)
             self._rearm_pending()
             threading.Timer(HEARTBEAT_OPEN_DELAY_S, self._on_hub_boot, args=(key,)).start()
@@ -1224,6 +1285,8 @@ class App:
             self._event(*installed)
         if tap is not None:
             self._event("tap", tap, "NFC tap, reported by the tag")
+            if self.integrations is not None:
+                self.integrations.tapped(tap)
             if self.inkhost is not None:
                 # the app's callback may fetch or draw: not on the serial reader's thread
                 threading.Thread(target=self._tap_app, args=(tap,), name=f"tap-{tap}",
@@ -1565,16 +1628,48 @@ class App:
                 return HUB_BAND_TAG_BOARD.get(self._hub_band(key))
             return HUB_RADIO_TAG_BOARD.get(kind)
 
-    def _heard_by(self, addr: int, key: str) -> bool:
+    def _heard_by(self, addr: int, key: str, rssi: int | None = None) -> bool:
         """A tag polled through `key`. True when that gave it another hub than it had.
-        Called under self.lock."""
+        Called under self.lock.
+
+        Every hub that hears a check-in answers it at the same moment, and the tag gets the
+        loudest answer. So the loudest hub has to serve it: a quieter one's "data follows" is
+        lost under the other's "nothing queued", and the tag goes back to sleep."""
         now = time.time()
         old = self.tag_hub.get(addr)
-        if old not in (None, key) and now - self._tag_hub_at.get(addr, 0.0) <= HUB_STICKY_S:
-            return False
+        levels = self._tag_levels.setdefault(addr, {})
+        again = now - self._tag_hub_at.get(addr, 0.0) <= HUB_STICKY_S    # the same check-in
+        if not again:
+            for k in self._peers(key):
+                levels.setdefault(k, [None, 0])     # a hub that may turn out not to hear it
+            for entry in levels.values():
+                entry[1] += 1
+        if rssi is not None:
+            before = (levels.get(key) or [None])[0]
+            levels[key] = [rssi if before is None else (before + rssi) / 2, 0]
+        if old not in (None, key):
+            mine, its = levels.get(key), levels.get(old)
+            lead = mine[0] - its[0] if mine and its and None not in (mine[0], its[0]) else 0
+            pane = self.panes.get(old)
+            here = (pane is not None and pane.worker.is_open and its is not None
+                    and its[0] is not None and its[1] <= HUB_MISSES)
+            if lead < HUB_LOUDER_DB and again or lead <= -HUB_LOUDER_DB and here:
+                self._tag_hub_at.setdefault(addr, now)
+                if not again:
+                    self._tag_hub_at[addr] = now
+                return False
         self.tag_hub[addr] = key
         self._tag_hub_at[addr] = now
         return old != key
+
+    def _peers(self, key: str) -> set[str]:
+        """The other open hubs on the same radio: they can hear the same tags."""
+        with self.lock:
+            kind = self._hub_radio_kind(key)
+            return {k for k in self.hub_keys()
+                    if k != key and self.panes[k].worker.is_open and self.pane_caps.get(k)
+                    and self._hub_radio_kind(k) == kind and self._hub_band(k) == self._hub_band(key)
+                    and self._hub_radio(k) == self._hub_radio(key)}
 
     def _transfer_running(self) -> bool:
         """Something is using a hub. Transfers run one at a time over all hubs (the sessions
@@ -1701,6 +1796,7 @@ class App:
                          if j["addr"] == addr and j["kind"] == "interval"
                          and j["state"] in ("pending", "running")), None),
                     "vdd": self._vdd_of(addr, now),
+                    "key": self.tagkeys.view(addr),     # locked to us? (tagkeys.py)
                     "fw": self._fw_of(addr, now),
                     "power_est": (
                         estimate_europa_power(meta.get("poll_s"), meta.get("rail_off"),
@@ -1727,6 +1823,8 @@ class App:
                 "ports": self._port_list(),
                 "tags": [[addr, count] for addr, count in sorted(self.tags.items())],
                 "tag_info": detail,
+                "others": self.own.view(),      # heard, but not ours (own_tags.py)
+                "keys": self.tagkeys.summary(),
                 "hub": self.hub_key(),          # the primary one
                 "hub_order": self.hub_list(),
                 "hub_connect": {**self.hub_connect, "hubs": dict(self.hub_connect["hubs"])},
@@ -1845,6 +1943,7 @@ class App:
             with self.lock:
                 pane.heartbeat = {"state": None, "at": None, "ms": None, "why": None}
                 pane.led_sent = None
+                self.own.restarted(key)
                 self._fastbaud_failed.discard(key)
             if self._heartbeat_target(key):
                 threading.Timer(HEARTBEAT_OPEN_DELAY_S, self.heartbeat,
@@ -2385,6 +2484,7 @@ class App:
                 self.hub_capabilities(probe=True, key=key)   # V, when its banner was missed
                 self.sync_hub_led(locked=True, key=key)
                 self.negotiate_hub_baud(locked=True, key=key)
+                self.own.sync(key, locked=True)
             with self.lock:
                 pane.heartbeat = {"state": "ok" if ok else "fail", "at": time.time(),
                                   "ms": answered_ms, "why": why}
@@ -2495,6 +2595,7 @@ class App:
         self.sync_hub_radio(key)
         if not self.prefs.get("hub_led", True):
             self.sync_hub_led(key=key)
+        self.own.sync(key)
 
     def sync_hub_radio(self, key: str | None = None) -> dict:
         """Put every Axsem hub (or only `key`) on its own band and radio profile, else
@@ -2771,6 +2872,7 @@ class App:
             return {"ok": False, "error": "the hub did not answer P"}
         with self.lock:
             self.status = f"assigning {new:04X} to {addr:04X} ..."
+        self.own.expect(new)                    # or the hub would ignore its first check-in
         with self.lock:
             start = self.panes[key].seq
         if not self._send_frame(key, addr, payload, cancel):
@@ -2900,6 +3002,7 @@ class App:
                 self.note(key, "# hub did not answer P - right port, hub flashed?")
                 return
             self._unarm_all(keep=addr)      # the hub is tied up for a while: see _unarm_all
+            self.tagkeys.firmware(addr, image)
             # Batched like an image (B lines of BATCH_FRAMES): the tag erases every sector at
             # BEGIN and acknowledges a chunk before it writes it (~1-3 ms for 28 bytes), so
             # chunks can follow back to back. Halves an update's time on the hub and the
@@ -3209,6 +3312,7 @@ class App:
         self.note(key, f"# {hex_code}: {count - len(missing)}/{count} chunks from the broadcast, "
                        f"{len(missing)} to repair")
         frames = [mc["chunks"][i] for i in missing] + [mc["end"]]
+        self.tagkeys.firmware(addr, mc["image"])
         if not self._send_batch(key, addr, frames, cancel, 60.0):
             mc["targets"][hex_code] = "repair failed"
             return {"ok": False, "error": f"repair stopped ({self.last_answer})"}
@@ -3225,8 +3329,8 @@ class App:
 
         Only the server's own bookkeeping goes: aliases, notes, map positions,
         counters, the last frame and the log lines about that id. Nothing is sent
-        to the tag - it keeps its wireless id and will show up again as a fresh row
-        the next time it polls, which is the point after a mix-up.
+        to the tag. It keeps its wireless id; at its next check-in it is one of the tags
+        nearby that are not ours (own_tags.py), or, with an older hub, simply back.
         """
         with self.lock:
             now = time.time()
@@ -3266,6 +3370,7 @@ class App:
         if hexes and self.inkhost is not None:
             self.inkhost.forget_tags(hexes)
         if hexes:
+            self.own.sync_soon()                # its hub stops answering it, too
             shown = ", ".join(hexes[:6]) + (f" +{len(hexes) - 6}" if len(hexes) > 6 else "")
             self._event("forget", None, f"{len(hexes)} tag(s): {shown}")
             with self.lock:
@@ -3515,6 +3620,7 @@ class App:
             return {"ok": False, "error": "the tag did not acknowledge"}
         if self._wait_line(key, RE_WIPED, start, ID_CONFIRM_S) is None:
             return {"ok": False, "error": "the tag did not confirm the reset - see the Console log"}
+        self.tagkeys.wiped(addr)                # its key went with the rest
         # the row goes first: forgetting a tag also drops its log lines, and the
         # record of the wipe itself should survive that
         self.forget_tags([addr])
@@ -3895,13 +4001,23 @@ class App:
         """Re-key every in-memory table and the stored row after an assignment."""
         with self.lock:
             for table in (self.tags, self.tag_seen, self.tag_push, self.tag_shown, self.tag_meta, self.tag_fw,
-                          self.tag_hub, self._tag_hub_at):
+                          self.tag_hub, self._tag_hub_at, self._tag_levels):
                 if old in table:
                     table[new] = table.pop(old)
         if self.store is not None:
             self.store.rename_tag(f"{old:04X}", f"{new:04X}")
         if self.inkhost is not None:            # the tag's app data follows it
             self.inkhost.rename_tag(f"{old:04X}", f"{new:04X}")
+        self.tagkeys.renamed(old, new)
+        self.own.sync_soon()                    # the old id is no longer ours
+
+    def show_again(self, addr: int) -> bool:
+        """Put back what a tag showed before the code of its lock."""
+        try:
+            return restore_picture(self, addr, REPO_ROOT / "ShelfKit-Server" / "data" / "service")
+        except Exception as exc:  # noqa: BLE001 - the tag is locked, that is what counts
+            self.note(self.hub_key_for(addr), f"# {addr:04X}: its picture could not be sent again: {exc}")
+            return False
 
     # ── InkServices ────────────────────────────────────────────────────────
     def start_inkservices(self, root=None, image_dir=None):
@@ -3922,9 +4038,78 @@ class App:
         # tests give their own folder; the templates' pictures go next to the apps'
         kwargs_templates = {"image_dir": Path(image_dir) / "templates"} if image_dir else {}
         self.inkhost = ink_host.AppHost(self.store, self.enqueue, self.ink_tag_info, **kwargs)
+        self.inkhost.on_emit = lambda *a: self.integrations and self.integrations.emitted(*a)
+        self.inkhost.on_change = lambda hex_id: self.integrations and self.integrations.changed()
         self.templates = TemplateService(self.store, self.enqueue, self.ink_tag_info,
                                          self.picture_on, **kwargs_templates)
         return self.inkhost
+
+    def start_integrations(self, **kwargs):
+        """The smart home side (integrations/): MQTT devices and Home Assistant links. Needs
+        the templates, so call it after start_inkservices(). It connects to nothing until the
+        owner sets it up."""
+        from .integrations.service import Integrations
+
+        if self.templates is None:
+            return None
+        self.integrations = Integrations(self, **kwargs)
+        self.integrations.start()
+        return self.integrations
+
+    def presence(self, addr: int, now: float | None = None) -> str:
+        """online | late | silent. The same rule as tagRows() in static/app.js: one missed
+        check-in of the tag's own interval is late, two is silent."""
+        with self.lock:
+            seen = self.tag_seen.get(addr)
+            poll_s = (self.tag_meta.get(addr) or {}).get("poll_s") or POLL_DEFAULT_S
+            late, silent = self.prefs["late_after_s"], self.prefs["silent_after_s"]
+        if seen is None:
+            return "silent"
+        age = (time.time() if now is None else now) - seen
+        if age <= max(late, poll_s * 1.1 + 30):
+            return "online"
+        return "late" if age <= max(silent, poll_s * 2.1 + 30) else "silent"
+
+    def tag_facts(self) -> dict[str, dict]:
+        """What the smart home may know about each tag's hardware, by hex id."""
+        from . import displays
+        now, out = time.time(), {}
+        with self.lock:
+            for addr in self.tags:
+                meta, fw = self.tag_meta.get(addr) or {}, self.tag_fw.get(addr)
+                push, told = self.tag_push.get(addr), self.tag_shown.get(addr)
+                waiting = any(j["addr"] == addr and j["kind"] in ("image", "service")
+                              and j["state"] in ("pending", "running") for j in self.queue)
+                if waiting:
+                    picture = "waiting"
+                elif push is None:
+                    picture = None
+                elif told is None or told[1] <= push[1]:
+                    picture = "sent"
+                else:
+                    picture = "failed" if told[0] else "shown"
+                board = self._board_of(addr)
+                vdd = self._vdd_of(addr, now)
+                out[f"{addr:04X}"] = {
+                    "alias": meta.get("alias"), "board": board,
+                    "model": firmware_board_name(board) if board is not None else None,
+                    "presence": self.presence(addr, now), "seen_at": self.tag_seen.get(addr),
+                    "volts": vdd["volts"] if vdd else None,
+                    "percent": vdd["percent"] if vdd else None,
+                    "rssi": meta.get("rssi"), "temp": (meta.get("load") or {}).get("temp_c"),
+                    "fw": f"{fw['version']}-{fw['build']}" if fw else None,
+                    "picture": picture, "push": push,
+                    # only the AX8052 tags report NFC taps
+                    "taps": board in (None, *HUB_BAND_TAG_BOARD.values()),
+                }
+        return out
+
+    def picture_waiting(self, hex_id: str) -> bool:
+        """A picture for the tag is queued and has not started: a newer one replaces it for free."""
+        addr = int(hex_id, 16)
+        with self.lock:
+            return any(j["addr"] == addr and j["kind"] == "image" and j["state"] == "pending"
+                       and j["params"].get("source") for j in self.queue)
 
     def picture_on(self, hex_id: str) -> str | None:
         """The file name of the picture a tag will end up with: the last one queued for it,
@@ -4069,8 +4254,7 @@ class App:
                         or j.get("not_before", 0.0) > now
                         or now - self.tag_seen.get(j["addr"], 0.0) > self.YIELD_WINDOW_S):
                     continue
-                reply = self.rsp_cmd.get(j["addr"])
-                if reply and reply[0] == 0 and now - reply[1] < 3.0:
+                if self._told_nothing(j["addr"]):
                     continue            # told "nothing queued": its receiver is closing
                 if self._heavy(j["params"]["staged"][0]):
                     continue
@@ -4133,11 +4317,12 @@ class App:
                 job.pop("in_session", None)
             self._job_log(job, result="cancelled", ended_at=time.time())
             return
-        if job.get("tries", 0) + 1 >= self.JOB_TRIES:
+        slept = self._slept(job)
+        if not slept and job.get("tries", 0) + 1 >= self.JOB_TRIES:
             self._session_fail(job, why)
             return
         with self.lock:
-            job["tries"] = job.get("tries", 0) + 1
+            job["tries"] = job.get("tries", 0) + (0 if slept else 1)
             job["state"] = "pending"
             job["error"] = why
             job["not_before"] = time.time() + self.JOB_RETRY_S
@@ -4208,7 +4393,8 @@ class App:
 
     def _arms_on(self, key: str) -> int:
         """How many pre-arms the hub on this pane holds. Called under self.lock."""
-        return sum(1 for a in self._armed if self._armed_on.get(a) == key)
+        return (sum(1 for a in self._armed if self._armed_on.get(a) == key)
+                + sum(1 for keys in self._armed_also.values() if key in keys))
 
     def _disarmed(self, addr: int) -> str | None:
         """Forget a pre-arm: the pane of the hub that held it, or None. Under self.lock."""
@@ -4217,6 +4403,10 @@ class App:
 
     def _forget_arms(self, key: str) -> None:
         """The hub on this pane lost its pre-arms. Called under self.lock."""
+        for levels in self._tag_levels.values():
+            levels.pop(key, None)       # who it hears has to be seen again
+        for keys in self._armed_also.values():
+            keys.discard(key)
         for addr in [a for a, k in self._armed_on.items() if k == key]:
             self._disarmed(addr)
 
@@ -4226,10 +4416,38 @@ class App:
         with self.lock:
             key = self._disarmed(addr)
             pane = self.panes.get(key) if key else None
+        self._unarm_also(addr)
         if pane is None or not pane.worker.is_open:
             return
         if self.hub_capabilities(key=key).get("unarm"):
             pane.worker.write(f"U{addr:04x}\n".encode("ascii"))
+
+    def _arm_also(self, addr: int, key: str) -> None:
+        """Every hub that hears a tag answers its check-in, at the same moment, and the tag
+        gets the loudest answer. So all of them say "data follows": each hub on the same radio,
+        but for those known to have missed its last check-ins. Only the tag's own hub sends."""
+        with self.lock:
+            levels = self._tag_levels.get(addr, {})
+            have = self._armed_also.get(addr) or set()
+            new = {k for k in self._peers(key) - have
+                   if (levels.get(k) or [None, 0])[1] <= HUB_MISSES
+                   and self._arms_on(k) < self.PREARM_SLOTS
+                   and self.hub_capabilities(key=k).get("unarm")}
+            if new:                 # a new set: _unarm_also() must not take these back
+                self._armed_also[addr] = have | new
+        for k in new:
+            self.panes[k].worker.write(f"Q{addr:04x}\n".encode("ascii"))
+
+    def _unarm_also(self, addr: int, keys: set | None = None) -> None:
+        """Take those back; `keys`: only if they are still the ones of that time."""
+        with self.lock:
+            if keys is not None and self._armed_also.get(addr) is not keys:
+                return
+            left = list(self._armed_also.pop(addr, ()))
+        for k in left:
+            pane = self.panes.get(k)
+            if pane is not None and pane.worker.is_open:
+                pane.worker.write(f"U{addr:04x}\n".encode("ascii"))
 
     def _unarm_all(self, keep: int | None = None) -> None:
         """Before the hub is tied up (a long transfer, its own panel): a tag polling now
@@ -4291,12 +4509,35 @@ class App:
 
     def _send_batch(self, key: str, addr: int, frames: list[bytes], cancel,
                     window: float | None = None) -> bool:
+        """Several DATA frames. Those a locked tag wants sealed go on their own (tagkeys.py)."""
+        run: list[bytes] = []
+        for frame in frames:
+            if not self.tagkeys.concerns(addr, frame):
+                run.append(frame)
+                continue
+            if run and not self._send_run(key, addr, run, cancel, window):
+                return False
+            run = []
+            if not self._send_frame(key, addr, frame, cancel, window):
+                return False
+        return not run or self._send_run(key, addr, run, cancel, window)
+
+    def _send_run(self, key: str, addr: int, frames: list[bytes], cancel, window) -> bool:
+        ok = (self._send_plain(key, addr, frames[0], cancel, window) if len(frames) == 1
+              else self._send_lines(key, addr, frames, cancel, window))
+        if ok:
+            self.tagkeys.passed(addr, frames)
+        return ok
+
+    def _send_lines(self, key: str, addr: int, frames: list[bytes], cancel,
+                    window: float | None = None) -> bool:
         """Several DATA frames in one 'B' line: one SENT answer for the batch."""
         if self._big(addr, key):
             return self._send_window(key, addr, frames, cancel, window)
         pane = self.panes[key]
         line = (hubhost.build_batch_line(addr, frames) + "\n").encode("ascii")
         end = time.monotonic() + (window or hubhost.CMD_RETRY_WINDOW_S)
+        started = time.time()
         self.last_answer = None
         attempt = 0
         while time.monotonic() < end:
@@ -4318,9 +4559,12 @@ class App:
                 self._air_for(frames, int(match.group(3)), key)
                 self.last_answer = match.group(2)
                 if int(match.group(1), 16) == addr and match.group(2) == "ok":
+                    self._acked[addr] = time.time()
                     return True
             else:
                 self.last_answer = "no answer"
+            if self._gone_to_sleep(addr, started):
+                return False
             # The tag listens only for a moment after its poll, so a failed batch
             # must not be re-sent as fast as the hub answers: pace it.
             if cancel.wait(hubhost.BATCH_RETRY_S):
@@ -4335,6 +4579,7 @@ class App:
         pane = self.panes[key]
         span = window or hubhost.CMD_RETRY_WINDOW_S
         end = time.monotonic() + span
+        started = time.time()
         self.last_answer = None
         pos = 0
         attempt = 0
@@ -4361,21 +4606,33 @@ class App:
             else:
                 self.last_answer = "no answer"
             if count:
+                self._acked[addr] = time.time()
                 pos += count
                 attempt = 0
                 end = time.monotonic() + span      # progress: the window starts again
                 continue
             attempt += 1
-            if cancel.wait(hubhost.BATCH_RETRY_S):
+            if self._gone_to_sleep(addr, started) or cancel.wait(hubhost.BATCH_RETRY_S):
                 return False
         return True
 
     def _send_frame(self, key: str, addr: int, payload: bytes, cancel,
                     window: float | None = None) -> bool:
-        """One reliable DATA frame: write the S line, wait for its SENT answer."""
+        """One reliable DATA frame, sealed when the tag is locked and wants it so (tagkeys.py)."""
+        if self.tagkeys.concerns(addr, payload):
+            return self.tagkeys.send(key, addr, payload, cancel, window)
+        ok = self._send_plain(key, addr, payload, cancel, window)
+        if ok:
+            self.tagkeys.passed(addr, [payload])
+        return ok
+
+    def _send_plain(self, key: str, addr: int, payload: bytes, cancel,
+                    window: float | None = None) -> bool:
+        """The frame as it is: write the S line, wait for its SENT answer."""
         pane = self.panes[key]
         line = (hubhost.build_line("S", addr, payload) + "\n").encode("ascii")
         end = time.monotonic() + (window or hubhost.CMD_RETRY_WINDOW_S)
+        started = time.time()
         self.last_answer = None
         attempt = 0
         while time.monotonic() < end:
@@ -4394,9 +4651,12 @@ class App:
                 self._air_for([payload], int(match.group(3)), key)
                 self.last_answer = match.group(2)
                 if int(match.group(1), 16) == addr and match.group(2) == "ok":
+                    self._acked[addr] = time.time()
                     return True
             else:
                 self.last_answer = "no answer"
+            if self._gone_to_sleep(addr, started):
+                return False
             # The tag only listens for a moment after its poll, so a failed batch
             # must not be re-sent as fast as the hub answers: pace it, or the retry
             # lands after the window has closed and burns the whole transfer.
@@ -4611,6 +4871,8 @@ class App:
             self._armed[addr] = time.time()
             self._armed_on[addr] = key
             start = pane.seq
+        self._arm_also(addr, key)
+        with self.lock:
             if addr in self._arming:        # one confirmation at a time per tag
                 pane.worker.write(f"Q{addr:04x}\n".encode("ascii"))
                 return
@@ -4688,9 +4950,12 @@ class App:
             if only is not None:
                 addrs = [a for a in addrs if a == only]
             hub_of = {a: self.hub_key_for(a) for a in addrs}
+            armed = [a for a in addrs if self._armed_on.get(a) == hub_of[a]]
             # not armed, or armed on a hub the tag has left
             addrs = [a for a in addrs if self._armed_on.get(a) != hub_of[a]]
             free = {key: self.PREARM_SLOTS - self._arms_on(key) for key in hub_of.values()}
+        for addr in armed:              # another hub may have used up its arm
+            self._arm_also(addr, hub_of[addr])
         # the tags that will poll soonest get the free slots of their own hub
         addrs.sort(key=self._predicted_poll)
         for addr in addrs:
@@ -4787,6 +5052,16 @@ class App:
     LONG_JOBS = ("image", "service", "firmware", "read")    # run in a worker of their own
     JOB_TRIES = 2        # attempts before a queued delivery is reported failed
     JOB_RETRY_S = 5.0    # and the pause before it is offered again
+    SLEPT_TRIES = 10     # check-ins it may sleep through (nothing was sent then: no failed attempt)
+
+    def _slept(self, job: dict) -> bool:
+        """This job ended because its tag slept: it waits for the next check-in instead."""
+        with self.lock:
+            if job["addr"] not in self._asleep:
+                return False
+            self._asleep.discard(job["addr"])
+            job["slept"] = job.get("slept", 0) + 1
+            return job["slept"] <= self.SLEPT_TRIES
 
     def _pump_queue(self, addr: int) -> None:
         """The tag at addr just polled: start its next pending command."""
@@ -4802,8 +5077,7 @@ class App:
                            for j in self.queue)):
                 return
             now = time.time()
-            reply = self.rsp_cmd.get(addr)
-            if reply and reply[0] == 0 and now - reply[1] < 3.0:
+            if self._told_nothing(addr):
                 # told "nothing queued", the tag is closing its receiver: a push now would burn
                 # ~100 s of hub time on frames nobody hears. Stay pending; the caller re-arms
                 # the hub for the tag's next poll.
@@ -4834,6 +5108,7 @@ class App:
     def _run_job(self, job: dict) -> None:
         kind, addr, params = job["kind"], job["addr"], job["params"]
         ok, error, outcome = False, None, None
+        self._asleep.discard(addr)
         try:
             if kind in self.LONG_JOBS:      # (a short one may run beside a long one's end)
                 with self.lock:
@@ -4887,6 +5162,17 @@ class App:
             elif kind == "rail":
                 finished = self.set_rail_mode(addr, params.get("off"))
                 ok, error = bool(finished.get("ok")), finished.get("error")
+            elif kind in ("lock", "unlock"):
+                finished = self.tagkeys.step(addr) if kind == "lock" else self.tagkeys.unlock(addr)
+                if "again" in finished:         # the next step, at a next check-in
+                    with self.lock:
+                        if job["state"] == "running":
+                            job["state"] = "pending"
+                            job["not_before"] = time.time() + finished["again"]
+                    self._prearm(addr)
+                    self._after_job()
+                    return
+                ok, error = bool(finished.get("ok")), finished.get("error")
             elif kind == "nfc":
                 finished = self.write_nfc_link(addr)
                 ok, error = bool(finished.get("ok")), finished.get("error")
@@ -4898,15 +5184,18 @@ class App:
             ok = bool(outcome)
         if not ok and error is None:
             error = "did not complete"
-        if not ok and job.get("tries", 0) < self.JOB_TRIES:
+        slept = not ok and kind != "lock" and self._slept(job)
+        if slept or not ok and kind != "lock" and job.get("tries", 0) < self.JOB_TRIES:
             with self.lock:
-                job["tries"] = job.get("tries", 0) + 1
+                job["tries"] = job.get("tries", 0) + (0 if slept else 1)
                 job["state"] = "pending"       # back in the queue, not failed
                 job["error"] = error
                 job["not_before"] = time.time() + self.JOB_RETRY_S
             self._job_log(job, result="pending", tries=job["tries"], error=str(error)[:200])
             self.note(
                 self.hub_key_for(addr),
+                f"# {job['label']}: {addr:04X} did not hear it and is asleep, waiting for its next poll"
+                if slept else
                 f"# {job['label']} deferred (attempt {job['tries']}/{self.JOB_TRIES}),"
                 " will retry at the next poll",
             )
@@ -4921,6 +5210,10 @@ class App:
         self._job_log(job, result="done" if ok else "failed", ended_at=time.time(),
                       tries=job.get("tries", 0) + 1, error=None if ok else str(error)[:200])
         self._event("ok" if ok else "fail", f"{addr:04X}", job["label"])
+        with self.lock:
+            more = any(j["addr"] == addr and j["state"] == "pending" for j in self.queue)
+        if not more:
+            self._unarm(addr)       # a retry's arm would keep it listening for nothing
         self._after_job()
 
     def _after_job(self) -> None:

@@ -19,6 +19,7 @@
 #include "spiflash.h"
 #include "shelfmsg.h"
 #include "shelfboard.h"
+#include "tagkey.h"
 
 static uint8_t  active;
 static uint32_t total;
@@ -196,6 +197,23 @@ bool fw_rx_end(void)
         || (reset & 1UL) == 0u) {
         fw_rx_abort();
         return false;
+    }
+
+    /* A locked tag wants a MAC over the image as it is in the flash now */
+    if (tk_locked()) {
+        tk_fw_len = total;
+        tk_fw_start();
+        for (uint32_t off = 0u; off < total; off += 128u) {
+            uint8_t n = (total - off > 128u) ? 128u : (uint8_t)(total - off);
+            spiflash_read(EFR32_OTA_IMG_ADDR + off, page_buf, n);
+            sk_p = page_buf;
+            sk_n = n;
+            sk_mac_add();
+        }
+        if (!tk_fw_ok()) {
+            fw_rx_abort();
+            return false;
+        }
     }
 
     /* Commit the 'GOTA' staging header atomically last */

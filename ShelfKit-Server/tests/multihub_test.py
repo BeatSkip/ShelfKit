@@ -375,9 +375,10 @@ def test_two_hubs(tmp: Path) -> None:
     app._tag_hub_at[EUROPA] -= 60
     a.poll(0x0101, 0x11)                         # (its neighbour stays)
     b.poll(EUROPA, 0x11)
-    check("the new hub is armed and the old one is told to forget it",
-          wait_for(lambda: EUROPA in b.armed and EUROPA not in a.armed)
-          and a.about(EUROPA) == ["U0100"], (a.armed, a.about(EUROPA), b.about(EUROPA)))
+    # (these two have different radios; two on the same one: test_both_say_so)
+    check("the new hub is armed and the old one forgets it",
+          wait_for(lambda: EUROPA in b.armed and a.about(EUROPA) == ["U0100"])
+          and app._armed_on[EUROPA] == "b", (a.armed, a.about(EUROPA), b.about(EUROPA)))
     time.sleep(0.2)
     check("nothing is sent to a tag its new hub just told to sleep", b.data(EUROPA) == [],
           b.data(EUROPA))
@@ -434,6 +435,109 @@ def test_routing_rules() -> None:
     app.enqueue("interval", 0x0201, "x", seconds=300)
     check("a full hub does not take the other one's slots",
           wait_for(lambda: app._armed_on.get(0x0201) == "b"))
+    close(app)
+
+
+def test_loudest_hub() -> None:
+    """Both hubs answer a check-in at once and the tag gets the loudest answer."""
+    print("two hubs hear a tag: the loudest serves it")
+    app = App([PortSpec("A", "COM_A"), PortSpec("B", "COM_B")])
+    for key in app.panes:
+        app.panes[key].worker = mock.Mock(is_open=True)
+    tag, now = 0x0155, [1000.0]
+
+    def poll(*heard) -> str:
+        now[0] += 300
+        with mock.patch.object(app_mod.time, "time", lambda: now[0]):
+            for key, level in heard:
+                app._heard_by(tag, key, level)
+                now[0] += 0.01
+        return app.tag_hub[tag]
+
+    check("the quiet one was first, the loud one gets it", poll(("a", -85), ("b", -80)) == "b")
+    check("and keeps it, whoever is first", poll(("a", -85), ("b", -81)) == "b" and poll(("b", -80), ("a", -86)) == "b")
+    check("a small difference changes nothing within a check-in", poll(("b", -82), ("a", -81)) == "b")
+    check("it misses two check-ins", [poll(("a", -86)), poll(("a", -86)), poll(("a", -86))] == ["b", "b", "a"])
+    app.panes["a"].worker.is_open = False
+    check("a closed hub loses it at once", poll(("b", -95)) == "b")
+
+
+def test_both_say_so(tmp: Path) -> None:
+    """Two equally loud hubs: both tell the tag to stay awake, one sends."""
+    print("two hubs hear a tag: both say that data follows")
+    PORTS.clear()
+    PORTS.update({"COM_A": FakeHub(GALILEO), "COM_B": FakeHub(GALILEO)})
+    app = App([PortSpec("A", "COM_A"), PortSpec("B", "COM_B")], auto_open=True, store=Store(tmp / "both.db"))
+    a, b = PORTS["COM_A"], PORTS["COM_B"]
+    for hub in (a, b):
+        hub.say(GALILEO)
+    wait_for(lambda: len(app.pane_caps) == 2)
+
+    def poll(*hubs) -> None:
+        for hub in hubs:
+            hub.poll(EUROPA, 0x11)
+        time.sleep(0.1)
+
+    poll(a, b)
+    app.queue_poll_interval(EUROPA, 300)
+    check("both are armed", wait_for(lambda: EUROPA in a.armed and EUROPA in b.armed))
+    check("a cancelled command disarms both", app.cancel_queue() is not None
+          and wait_for(lambda: EUROPA not in a.armed and EUROPA not in b.armed))
+    app.queue_poll_interval(EUROPA, 300)
+    wait_for(lambda: EUROPA in a.armed and EUROPA in b.armed)
+    a.written.clear(), b.written.clear()
+    later(app, EUROPA)
+    own, other = (a, b) if app.tag_hub[EUROPA] == "a" else (b, a)
+    poll(own)
+    check("one sends", wait_for(lambda: jobs(app, EUROPA, "done")) and own.data(EUROPA) and not other.data(EUROPA))
+    check("one that missed the check-in is told to forget it", wait_for(lambda: EUROPA not in other.armed))
+    close(app)
+
+
+def test_sleeping_tag(tmp: Path) -> None:
+    """The fault that kept coming back: two hubs hear a check-in, the loud one says "nothing
+    queued", the other "data follows". The tag sleeps, and the server sent to it for minutes."""
+    print("two hubs disagree: nothing is sent to a tag that went to sleep")
+    PORTS.clear()
+    PORTS.update({"COM_A": FakeHub(GALILEO), "COM_B": FakeHub(GALILEO)})
+    app = App([PortSpec("A", "COM_A"), PortSpec("B", "COM_B")], auto_open=True, store=Store(tmp / "asleep.db"))
+    a, b = PORTS["COM_A"], PORTS["COM_B"]
+    for hub in (a, b):
+        hub.say(GALILEO)
+    wait_for(lambda: len(app.pane_caps) == 2)
+
+    def answer(hub, cmd: str, rssi: int) -> None:
+        hub.say(f"RSP {EUROPA:04x} cmd={cmd}")
+        hub.say(f"POLL src={EUROPA:04x} seq=01 rssi={rssi} st=00 vdd=0300 up=3600s board=11")
+        hub.armed.discard(EUROPA)
+
+    app.queue_poll_interval(EUROPA, 300)
+    check("a tag nobody heard yet is armed on every hub", wait_for(lambda: EUROPA in a.armed and EUROPA in b.armed))
+    answer(a, "01", -48)            # the first to report says yes ...
+    time.sleep(0.03)
+    answer(b, "00", -43)            # ... but the tag heard this one
+    time.sleep(0.6)
+    check("the louder \"nothing queued\" counts, whoever reports first",
+          not a.data(EUROPA) and not b.data(EUROPA) and len(jobs(app, EUROPA, "pending")) == 1)
+    check("both are armed for its next check-in", wait_for(lambda: EUROPA in a.armed and EUROPA in b.armed))
+    later(app, EUROPA)
+    app._tag_hub_at.clear()
+    answer(b, "01", -43)            # only one of them hears this one, and the push is lost
+    a.deaf.add(EUROPA), b.deaf.add(EUROPA)
+    with mock.patch.object(app_mod, "AWAKE_S", 1.0):
+        check("a tag that acknowledges nothing is left alone soon",
+              wait_for(lambda: a.data(EUROPA) or b.data(EUROPA))
+              and wait_for(lambda: jobs(app, EUROPA, "pending"), 8.0))
+    check("... its command stays queued and is no failed try", not jobs(app, EUROPA, "pending")[0].get("tries"))
+    check("... and both hubs say so next time", wait_for(lambda: EUROPA in a.armed and EUROPA in b.armed))
+    a.deaf.clear(), b.deaf.clear()
+    jobs(app, EUROPA, "pending")[0]["not_before"] = 0
+    later(app, EUROPA)
+    app._tag_hub_at.clear()
+    answer(a, "01", -48), answer(b, "01", -43)
+    check("then it gets it", wait_for(lambda: jobs(app, EUROPA, "done")))
+    time.sleep(1.3)
+    check("and no hub keeps an arm", EUROPA not in a.armed and EUROPA not in b.armed)
     close(app)
 
 
@@ -1008,7 +1112,8 @@ def main() -> int:
             mock.patch.object(app_mod, "available_ports", lambda: []), \
             tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
         tmp = Path(folder)
-        for test in (lambda: test_two_hubs(tmp), test_routing_rules,
+        for test in (lambda: test_two_hubs(tmp), test_routing_rules, test_loudest_hub, lambda: test_both_say_so(tmp),
+                     lambda: test_sleeping_tag(tmp),
                      lambda: test_board_from_hub(tmp), lambda: test_picture_not_shown(tmp),
                      test_report_is_no_tap, test_single_hub,
                      lambda: test_add_hubs(tmp), lambda: test_rename(tmp),

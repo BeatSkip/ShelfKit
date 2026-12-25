@@ -118,7 +118,8 @@ Ports A, B, C (8, 8, 5 pins on the F143 package) plus port R (the internal radio
 ## Other peripherals
 
 - **DMA**: two channels, can move radio FIFO data (`RADIOFDATAADDR` / `RADIOFSTATADDR` point at FDATA 0x005 / FSTAT 0x004). Not used here.
-- **AES** engine and a true **RNG**. Not used: `shelfhw_random()` is a software PRNG seeded from wtimer0.
+- **AES** engine: not used (the lock's AES is in C, `common/shelfkey/sk_aes.c`). True **RNG**: used by `tk_noise()` (`jupiter/europa/src/keys.c`). `shelfhw_random()` is a software PRNG seeded from wtimer0.
+  - The RNG is clocked by LPOSC in the vendor's settings (0x0F, 0x09, 0x00) and needs 1024 samples per byte: 1.1 s at 640 Hz, 72 ms with `LPOSCCONFIG` bit 6 (10.24 kHz). `RNGMODE` 0x09 needs 128 (9 ms). LPOSC starts by itself. Drop the first byte.
   - RNG registers: `RNGMODE` 0x7080, `RNGBYTE` 0x7081, `RNGCLKSRC0/1` 0x7082/3 (clock sources FRCOSC/LPOSC/**XOSC**... never pick XOSC here).
   - AES registers: `AESMODE` 0x7090, `AESCONFIG` 0x7091, `AESKEYADDR` 0x7092/3, `AESINADDR` 0x7094/5, `AESOUTADDR` 0x7096/7, `AESCURBLOCK` 0x7098. The engine works on XRAM buffers by address.
   - Library: `libmfcrypto` (`aes128_setup`, `aes_keyexp`, `aes_encrypt`, `aes_decrypt`, DES). The prebuilt `platform/ax8052/lib/libmfcrypto.lib` is already on the library path. Its headers are in `platform/ax8052/sdk/libmfcrypto/include` (`libmfaes.h`, `libmfcrypto.h`, `ax8052crypto.h`), which is **not** on the include path yet. Add it to `includes` in `sdcc-project.json` to use it.

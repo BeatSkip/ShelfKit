@@ -47,6 +47,7 @@ from . import serial_link
 
 BOOTLOADER_BAUD = 38400
 AXSDB_TIMEOUT_S = 180            # a stuck debugger must not hold the page forever
+PROGRAM_TRIES = 2           # a byte that did not take: the whole image again
 ERASE_WAIT_S = 15.0
 LOG_LINES = 400
 
@@ -159,6 +160,21 @@ def hex_files(folder: Path) -> list[dict]:
         out.append({"name": path.name, "path": str(path), "size": size,
                     "kind": hex_kind(path.name), "build": info["text"] if info else None,
                     "mtime": stat.st_mtime})
+    return out
+
+
+def _split_vector(line: str) -> list[str]:
+    """The AX8052 bootloader moves the reset vector (0x0000-0x0002), then compares it wrongly:
+    it always reports a write error for that record and drops what comes after the vector. So
+    the vector goes as a record of its own, and the rest of the record after it."""
+    raw = bytes.fromhex(line[1:]) if line.startswith(":") else b""
+    if len(raw) < 5 or raw[1:4] != b"\0\0\0" or raw[0] < 3:
+        return [line]
+    out = []
+    for at, data in ((0, raw[4:7]), (3, raw[7:4 + raw[0]])):
+        if data:
+            row = bytes([len(data), 0, at, 0]) + data
+            out.append(":" + (row + bytes([-sum(row) & 0xFF])).hex().upper())
     return out
 
 
@@ -512,6 +528,49 @@ class Flasher:
             out.append(line)
         return out
 
+    def _errors(self, ser) -> list[str]:
+        """What the bootloader complained about. It reads back what it wrote, and answers only
+        when something is wrong, or for a record type it has no use for."""
+        said = self._drain(ser)
+        for line in said:
+            self._say(f"Bootloader: {line}")
+        return [line for line in said if "ERR" in line and "ignored" not in line]
+
+    def _erase_and_program(self, ser, file: Path) -> tuple[str, str | None] | None:
+        """None = written, and the bootloader has no complaints."""
+        self._advance("erase")
+        ser.write(b"K")
+        end = time.time() + ERASE_WAIT_S
+        answer = ""
+        while time.time() < end and "OK" not in answer:
+            answer = self._read_line(ser, 1.0)
+            if answer:
+                self._say(f"Erase: {answer}")
+        if "OK" not in answer:
+            return "failed", "The bootloader didn't confirm the erase."
+
+        lines = [ln.strip() for ln in file.read_text(encoding="ascii", errors="replace").splitlines()
+                 if ln.strip()]
+        self._advance("program")
+        self._say(f"Programming {len(lines)} lines")
+        errors = []
+        for index, line in enumerate(lines, start=1):
+            if self._cancel.is_set():
+                return "cancelled", None
+            parts = _split_vector(line)
+            for part in parts:
+                vector = part.startswith(":03000000")
+                if vector:              # whatever is said before it is about something else
+                    errors += self._errors(ser)
+                ser.write((part + "\n").encode())
+                time.sleep(0.01)        # the bootloader has no flow control
+                if vector:
+                    errors += self._errors(ser)[1:]
+            if index % 20 == 0 or index == len(lines):
+                self._step("program", "running", f"{index}/{len(lines)}")
+        errors += self._errors(ser)
+        return ("failed", f"The bootloader reported: {errors[0]}") if errors else None
+
     def _bootloader_flash(self, ser, file: Path) -> tuple[str, str | None]:
         self._advance("connect")
         # BOOT (DTR) held through a reset (RTS) selects the mask-ROM bootloader
@@ -541,30 +600,14 @@ class Flasher:
         if self._cancel.is_set():
             return "cancelled", None
 
-        self._advance("erase")
-        ser.write(b"K")
-        end = time.time() + ERASE_WAIT_S
-        answer = ""
-        while time.time() < end and "OK" not in answer:
-            answer = self._read_line(ser, 1.0)
-            if answer:
-                self._say(f"Erase: {answer}")
-        if "OK" not in answer:
-            return "failed", "The bootloader didn't confirm the erase."
-
-        lines = [ln.strip() for ln in file.read_text(encoding="ascii", errors="replace").splitlines()
-                 if ln.strip()]
-        self._advance("program")
-        self._say(f"Programming {len(lines)} lines")
-        for index, line in enumerate(lines, start=1):
-            if self._cancel.is_set():
-                return "cancelled", None
-            ser.write((line + "\n").encode())
-            time.sleep(0.01)            # the bootloader has no flow control
-            if index % 20 == 0 or index == len(lines):
-                self._step("program", "running", f"{index}/{len(lines)}")
-        for extra in self._drain(ser):
-            self._say(f"Bootloader: {extra}")
+        for attempt in range(PROGRAM_TRIES):
+            result = self._erase_and_program(ser, file)
+            if result is None or result[0] != "failed":
+                break
+            if attempt + 1 < PROGRAM_TRIES:
+                self._say(f"{result[1]}. Erasing and writing it once more")
+        if result is not None:
+            return result
 
         self._advance("run")
         time.sleep(0.1)

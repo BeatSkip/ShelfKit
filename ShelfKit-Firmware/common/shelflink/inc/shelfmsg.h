@@ -290,4 +290,65 @@
 #define SM_MC_JOIN_LEN      10
 #define SM_MC_MAX_CHUNKS    720     /* bitmap bits: OTA_MAX_IMAGE / 64, rounded up */
 
+/*
+ * The tag's key (tags from 1.2.0-92 on; common/shelfkey, Documentation/wireless-security.md).
+ *
+ * A tag starts without one and does what any hub says. BIND makes it and the server agree on a
+ * key over the air (X25519, so listening in does not give it away); from then on the tag is
+ * locked: it refuses the commands SM_NEEDS_SEAL() lists unless they come sealed.
+ *
+ * Reading the key state: a SM_OP_FLASH_DUMP request with SM_DUMP_KEY in the top address byte,
+ *   address 0x400000, length SM_KEY_INFO or SM_KEY_INFO_ALL. The reply is ordinary FLASH_DATA:
+ *   [0] version (1) [1] SM_KEY_ST_* [2..9] nonce, new at every request [10..17] proof
+ *   [18..25] 0 [26..57] the tag's public key [58..73] the server's nonce of the binding.
+ *   proof = MAC(4, nonce, state) in the states WAIT and LOCKED, else 0.
+ *
+ * SEAL (hub -> tag): [0] SM_OP_SEAL, [1..2] counter (LE, higher than the last since the nonce),
+ *   [3..] the command, [last 8] MAC(1, nonce, counter, length of the command, command).
+ *   IMG_END and FW_END carry 8 more bytes when sealed: a MAC over what they finish,
+ *     IMG_END: MAC(2, for each accepted IMG_CHUNK/ZCHUNK/ZEND message: its length, the message)
+ *     FW_END:  MAC(3, image length (LE32), image)
+ *   so a chunk somebody slipped in makes the tag throw the picture or the firmware away.
+ *
+ * BIND (hub -> tag): [0] SM_OP_BIND, [1] step
+ *   1 START  [2] flags (1: show the code on the panel), [3..18] H(0x11, PKs, Ns). The tag makes a
+ *            key pair; its public key PKt is in the info when the state is PUBLIC (~10 s on an
+ *            8051, the tag is deaf meanwhile and checks in when it is done).
+ *   2 PART   [2] 0..2, [3..18] PKs low half, PKs high half, Ns. After the third the tag computes
+ *            S = X25519(its secret, PKs), K = H(0x12, S, PKt, PKs, Ns): state WAIT.
+ *            The code both ends show: digit i = H(0x13, PKt, PKs, Ns)[i] mod 10, 4 digits.
+ *   3 COMMIT only sealed: the tag stores K and is locked.
+ *   4 FREE   only sealed: the tag erases the key, and is open again with the same id.
+ *   0 CANCEL drops a binding that is not committed; so do 90 check-ins (~10 minutes).
+ * MAC = the first 8 bytes of AES-128-CMAC, H = AES-128 Matyas-Meyer-Oseas (shelfkey.h).
+ * A factory reset (sealed, once locked) erases the key too.
+ */
+#define SM_OP_SEAL          23
+#define SM_OP_BIND          24
+#define SM_SEAL_HDR         3
+#define SM_SEAL_MAC         8
+#define SM_SEAL_EXTRA       (SM_SEAL_HDR + SM_SEAL_MAC)
+#define SM_BIND_CANCEL      0
+#define SM_BIND_START       1
+#define SM_BIND_PART        2
+#define SM_BIND_COMMIT      3
+#define SM_BIND_FREE        4
+#define SM_BIND_SHOW        0x01
+#define SM_BIND_LEN         19
+#define SM_DUMP_KEY         0x40    /* in request byte [3]: read the key state, not the flash */
+#define SM_KEY_INFO         26
+#define SM_KEY_INFO_ALL     74
+#define SM_KEY_ST_FREE      0       /* no key: open to everybody */
+#define SM_KEY_ST_PUBLIC    1       /* a binding runs, the public key is ready */
+#define SM_KEY_ST_WAIT      2       /* ... and the key too, COMMIT is awaited */
+#define SM_KEY_ST_LOCKED    3
+#define SM_KEY_ST_DAMAGED   4       /* locked, but the stored key is unreadable */
+#define SM_KEY_ST_DEAD      5       /* the flash chip does not answer: only pictures work */
+#define SM_KEY_ST_ERROR     6       /* the binding failed; START begins a new one */
+
+#define SM_NEEDS_SEAL(op)   ((op) == SM_OP_IMG_END || (op) == SM_OP_FW_END || (op) == SM_OP_SET_ID \
+                             || (op) == SM_OP_WIPE || (op) == SM_OP_FLASH_DUMP || (op) == SM_OP_SET_POLL \
+                             || (op) == SM_OP_NFC_WRITE || (op) == SM_OP_SET_RAIL \
+                             || (op) == SM_OP_SET_RADIO || (op) == SM_OP_MC_JOIN)
+
 #endif /* SHELFMSG_H */

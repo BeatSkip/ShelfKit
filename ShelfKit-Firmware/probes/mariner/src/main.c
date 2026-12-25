@@ -12,6 +12,7 @@
  *   V            -> the banner again (capabilities)
  *   Q<hhhh>      -> pre-arm tag hhhh: its next poll reply says "data follows"
  *   L<hh>        -> ask every tag to wait hh*10 s before the next poll
+ *   O<0|1>, O<hhhh> -> only answer the host's own tags, see own_only
  *   G<0|1>       -> green activity flashes off / on
  *   S<addr:4><payload><chk:2>                 one reliable DATA frame
  *   B<addr:4><count:2>(<len:2><payload>)...<chk:2>   up to 16 frames back to back
@@ -140,9 +141,33 @@ static uint16_t __xdata blk_dst;
 
 /* ── logging a received frame (format shared with the Axsem hub; the server parses it) ── */
 
+/* Only answer the tags the host says are its own (O commands), so two systems can live side
+ * by side (Documentation/plans/2026-12-25-security.md). Off until the host asks, also after a
+ * reset: a hub without its list answers everybody, as every hub before 1.2.0-91 does.
+ *   O0 / O1   -> answer everybody (and forget the list) / only the list: "OK own 0|1"
+ *   O<hhhh>   -> put that tag on the list: "OK own+", or "ERR full"
+ * A poll that gets no answer is logged as "OTHER src=..." instead of "POLL src=...". */
+#define OWN_SLOTS 128       /* keep equal to OWN_SLOTS in the server's shelfkit/app.py */
+static uint16_t __xdata own_addr[OWN_SLOTS];
+static uint8_t __xdata own_n;
+static uint8_t __xdata own_only;
+static uint8_t __xdata own_i;
+static uint16_t __xdata own_who;
+
+/* own_who is on the list */
+static uint8_t own_known(void)
+{
+    for (own_i = 0; own_i < own_n; own_i++)
+        if (own_addr[own_i] == own_who)
+            return 1;
+    return 0;
+}
+
+static uint8_t __xdata rx_other;       /* set by on_rx() for log_rx() */
+
 static void log_rx(const struct sl_rx __xdata *rx)
 {
-    log_puts(rx->type == SL_T_POLL ? "POLL" : "DATA");
+    log_puts(rx_other ? "OTHER" : rx->type == SL_T_POLL ? "POLL" : "DATA");
     log_puts(" src=");
     log_hex16(rx->src);
     log_puts(" seq=");
@@ -367,7 +392,7 @@ static void log_banner(void)
     log_puts(" dump=1 batch=1 show=0 board=");
 #endif
     log_hex8(SHELF_BOARD_ID);
-    log_puts(" led=");
+    log_puts(" own=1 led=");
     log_dec(hub_led);
     log_puts(" radio=" CC_RF_NAME " ch=");
     log_dec(CC_RF_CHANNEL);
@@ -438,6 +463,33 @@ static void cmd_baud(void)
 }
 #endif
 
+static void cmd_own(void)
+{
+    if (line_len == 2 && (line[1] == '0' || line[1] == '1')) {
+        own_only = (uint8_t)(line[1] - '0');
+        if (!own_only)
+            own_n = 0;
+        log_puts(own_only ? "OK own 1\r\n" : "OK own 0\r\n");
+        return;
+    }
+    own_who = 0;
+    for (own_i = 1; own_i < 5; own_i++) {
+        if (line_len != 5 || hexval(line[own_i]) < 0) {
+            log_puts("ERR hex\r\n");
+            return;
+        }
+        own_who = (uint16_t)((own_who << 4) | (uint8_t)hexval(line[own_i]));
+    }
+    if (!own_known()) {
+        if (own_n == OWN_SLOTS) {
+            log_puts("ERR full\r\n");
+            return;
+        }
+        own_addr[own_n++] = own_who;
+    }
+    log_puts("OK own+\r\n");
+}
+
 static void host_line(void)
 {
 #ifdef CC253X
@@ -485,6 +537,9 @@ static void host_line(void)
             cmd_baud();
             break;
 #endif
+        case 'O':
+            cmd_own();
+            break;
         case 'S':
             cmd_send();
             break;
@@ -556,6 +611,17 @@ static void on_done(const struct sl_done __xdata *done)
 
 static void on_rx(const struct sl_rx __xdata *rx)
 {
+    if (own_only) {
+        own_who = rx->src;
+        if (!own_known()) {
+            if (rx->type == SL_T_POLL) {
+                rx_other = 1;           /* somebody else's tag: tell the host, not the air */
+                log_rx(rx);
+                rx_other = 0;
+            }
+            return;
+        }
+    }
     if (rx->type == SL_T_POLL) {
         uint8_t i;
 

@@ -20,7 +20,7 @@ import threading
 import time
 from pathlib import Path
 
-SCHEMA_VERSION = 14
+SCHEMA_VERSION = 16
 MAX_EVENTS = 5000      # keep the newest N; the Logs screen never shows more
 MAX_BITMAPS = 64       # content store ceiling (each row ~15 KB of blobs)
 
@@ -56,7 +56,8 @@ CREATE TABLE IF NOT EXISTS tags (
     radio       INTEGER,               -- radio profile the tag stores (SM_OP_SET_RADIO / its poll)
     board       INTEGER,               -- board id it reports (shelfboard.h, poll byte 23, 1.1.0-69)
     hub_pane    TEXT,                  -- key of the pane (hub) that last heard it
-    created_at  REAL NOT NULL
+    uid         TEXT,                  -- random and permanent: it follows a new hex id, so the smart
+    created_at  REAL NOT NULL          -- home keeps knowing the tag (integrations/)
 );
 
 CREATE TABLE IF NOT EXISTS bitmaps (
@@ -147,6 +148,25 @@ CREATE TABLE IF NOT EXISTS tag_templates ( -- the template that owns a tag's scr
     rev         INTEGER NOT NULL       -- the template's rev its last queued picture was drawn from
 );
 
+CREATE TABLE IF NOT EXISTS links (      -- template fields that follow a value in Home Assistant
+    hex_id      TEXT NOT NULL,         -- (integrations/links.py). A link lives as long as the tag
+    name        TEXT NOT NULL,         -- shows that template
+    template_id TEXT NOT NULL,
+    source      TEXT NOT NULL,         -- JSON {entity, attribute, title, round, unit, urgent}
+    PRIMARY KEY (hex_id, name)
+);
+
+CREATE TABLE IF NOT EXISTS house_keys ( -- the secret every tag's key follows from (tagkeys.py),
+    secret      TEXT PRIMARY KEY,      -- the newest is in use. Never sent, never logged
+    at          REAL NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS tag_keys (   -- a locked tag's key. Forgetting a tag keeps it: without
+    hex_id      TEXT PRIMARY KEY,      -- it nobody can change that tag any more
+    key         TEXT NOT NULL,
+    at          REAL NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS jobs (       -- every queued command, for push timing in Diagnostics
     id             INTEGER PRIMARY KEY AUTOINCREMENT,
     hex_id         TEXT NOT NULL,
@@ -209,6 +229,8 @@ class Store:
                 added.append("board INTEGER")
             if version <= 12:
                 added.append("hub_pane TEXT")
+            if version <= 14:
+                added.append("uid TEXT")
             for column in added:
                 if column.split()[0] not in have:
                     self._db.execute(f"ALTER TABLE tags ADD COLUMN {column}")
@@ -217,6 +239,7 @@ class Store:
                 if columns and "fw" not in columns:
                     self._db.execute("ALTER TABLE voltage ADD COLUMN fw TEXT")
             self._db.executescript(_SCHEMA)     # IF NOT EXISTS: adds voltage, power_runs, fw_reports
+            self._db.execute("UPDATE tags SET uid=lower(hex(randomblob(6))) WHERE uid IS NULL")
             if version <= 6:
                 self._backfill_fw()
         self._db.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
@@ -291,7 +314,8 @@ class Store:
 
     def _ensure_tag(self, hex_id: str, at: float) -> None:
         self._db.execute(
-            "INSERT INTO tags(hex_id, created_at) VALUES(?,?) ON CONFLICT(hex_id) DO NOTHING",
+            "INSERT INTO tags(hex_id, created_at, uid) VALUES(?,?,lower(hex(randomblob(6)))) "
+            "ON CONFLICT(hex_id) DO NOTHING",
             (hex_id, at),
         )
 
@@ -410,6 +434,9 @@ class Store:
             self._db.execute(
                 "UPDATE fw_reports SET hex_id=? WHERE hex_id=?", (new_hex, old_hex)
             )
+            owned = self._db.execute(
+                "SELECT 1 FROM app_bindings WHERE hex_id=:new UNION "
+                "SELECT 1 FROM tag_templates WHERE hex_id=:new", {"new": new_hex}).fetchone()
             # the tag's app moves with it; where the new id already has one, that one
             # stays (as with the tag row above). The app's own data is moved by the
             # AppHost, in the app's database.
@@ -429,6 +456,10 @@ class Store:
                 "DELETE FROM app_bindings WHERE hex_id=? AND EXISTS "
                 "(SELECT 1 FROM tag_templates WHERE hex_id=?)", (new_hex, new_hex)
             )
+            if not owned:                       # else the new id keeps its own fields and links
+                self._db.execute("UPDATE OR REPLACE links SET hex_id=? WHERE hex_id=?",
+                                 (new_hex, old_hex))
+            self._prune_links()
             self._db.commit()
             return not taken
 
@@ -449,6 +480,7 @@ class Store:
                 self._db.execute("DELETE FROM fw_reports WHERE hex_id=?", (hex_id,))
                 self._db.execute("DELETE FROM app_bindings WHERE hex_id=?", (hex_id,))
                 self._db.execute("DELETE FROM tag_templates WHERE hex_id=?", (hex_id,))
+            self._prune_links()
             self._db.commit()
         return removed
 
@@ -479,6 +511,7 @@ class Store:
         with self._lock:
             self._db.execute("DELETE FROM tag_templates WHERE template_id=?", (template_id,))
             self._db.execute("DELETE FROM templates WHERE id=?", (template_id,))
+            self._prune_links()
             self._db.commit()
 
     @staticmethod
@@ -504,12 +537,64 @@ class Store:
             self._db.execute(
                 "INSERT OR REPLACE INTO tag_templates(hex_id, template_id, vals, rev) "
                 "VALUES(?,?,?,?)", (hex_id, template_id, json.dumps(values), rev))
+            self._prune_links()
             self._db.commit()
 
     def clear_tag_template(self, hex_id: str) -> None:
         with self._lock:
             self._db.execute("DELETE FROM tag_templates WHERE hex_id=?", (hex_id,))
+            self._prune_links()
             self._db.commit()
+
+    # ── the tags' keys (tagkeys.py) ───────────────────────────────────────
+    def house_keys(self) -> list[str]:
+        with self._lock:
+            return [r["secret"] for r in self._db.execute("SELECT secret FROM house_keys ORDER BY at DESC")]
+
+    def put_house_key(self, secret: str) -> None:
+        with self._lock:
+            self._db.execute("INSERT OR REPLACE INTO house_keys(secret, at) VALUES(?,?)", (secret, time.time()))
+            self._db.commit()
+
+    def tag_keys(self) -> dict[str, str]:
+        with self._lock:
+            return {r["hex_id"]: r["key"] for r in self._db.execute("SELECT hex_id, key FROM tag_keys")}
+
+    def put_tag_key(self, hex_id: str, key: str) -> None:
+        with self._lock:
+            self._db.execute("INSERT OR REPLACE INTO tag_keys(hex_id, key, at) VALUES(?,?,?)",
+                             (hex_id, key, time.time()))
+            self._db.commit()
+
+    def drop_tag_key(self, hex_id: str) -> None:
+        with self._lock:
+            self._db.execute("DELETE FROM tag_keys WHERE hex_id=?", (hex_id,))
+            self._db.commit()
+
+    # ── links: template fields that follow a value elsewhere ──────────────
+    def _prune_links(self) -> None:
+        """A link ends when its tag stops showing the template. Called under the lock."""
+        self._db.execute(
+            "DELETE FROM links WHERE NOT EXISTS (SELECT 1 FROM tag_templates t WHERE "
+            "t.hex_id=links.hex_id AND t.template_id=links.template_id)")
+
+    def links(self) -> list[dict]:
+        with self._lock:
+            rows = self._db.execute("SELECT * FROM links ORDER BY hex_id, name").fetchall()
+        return [{**dict(row), "source": json.loads(row["source"])} for row in rows]
+
+    def put_link(self, hex_id: str, name: str, template_id: str, source: dict) -> None:
+        with self._lock:
+            self._db.execute("INSERT OR REPLACE INTO links(hex_id, name, template_id, source) "
+                             "VALUES(?,?,?,?)", (hex_id, name, template_id, json.dumps(source)))
+            self._prune_links()
+            self._db.commit()
+
+    def drop_link(self, hex_id: str, name: str) -> bool:
+        with self._lock:
+            gone = self._db.execute("DELETE FROM links WHERE hex_id=? AND name=?", (hex_id, name))
+            self._db.commit()
+        return bool(gone.rowcount)
 
     # ── InkServices: which app owns which tag's screen ────────────────────
     @staticmethod
@@ -531,6 +616,7 @@ class Store:
                 "app_id=excluded.app_id, last_hash=NULL, last_push_at=NULL",
                 (hex_id, app_id),
             )
+            self._prune_links()
             self._db.commit()
 
     def unbind_app(self, hex_id: str) -> None:

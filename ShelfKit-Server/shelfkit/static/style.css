@@ -2505,3 +2505,39 @@ button.tpl-shot:hover:not(:disabled) { background: var(--case); border-color: va
 }
 .dev-prompt.dropping { border-color: var(--accent); background: var(--accent-soft); }
 .ai-shown { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; }
+
+/* Settings > Smart home, and the Link picker of the template popout */
+.sh-note:empty { display: none; }
+#smarthome-root p { margin: 0; }
+#smarthome-root details .setting-fields { margin-top: 8px; }
+.tpl-link-row { display: flex; align-items: center; justify-content: flex-end; gap: 8px; margin: -4px 0 8px; }
+.tpl-link-row .hint { margin: 0; }
+.tpl-link-row button { min-height: 28px; }
+.sh-picker { width: min(560px, calc(100vw - 32px)); }
+.sh-results { list-style: none; margin: 10px 0; padding: 0; height: 260px; overflow: auto; border: 1px solid var(--rule); border-radius: var(--radius); }
+.sh-result { display: grid; grid-template-columns: 1fr auto; gap: 2px 12px; width: 100%; padding: 7px 10px; border: 0; border-bottom: 1px solid var(--rule-soft); border-radius: 0; background: none; color: var(--ink); text-align: left; }
+.sh-result code { grid-column: 1 / -1; font-size: 0.75rem; color: var(--ink-2); }
+.sh-result[aria-pressed="true"] { background: var(--raised); box-shadow: inset 3px 0 0 var(--accent); }
+.sh-state { color: var(--ink-2); font-variant-numeric: tabular-nums; max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#smarthome-root h3 { margin: 0; font-size: var(--t-h2); }
+.tpl-fields input:disabled { opacity: 0.6; }
+
+/* tags the hubs hear but don't answer (own_tags.py) */
+.nearby { margin-top: 18px; max-width: 62ch; }
+.nearby summary { cursor: pointer; }
+.nearby ul { list-style: none; margin: 8px 0 0; padding: 0; }
+.nearby li { display: flex; gap: 12px; align-items: center; justify-content: space-between; padding: 6px 0; border-top: 1px solid var(--rule-soft); }
+
+/* locks.js: a card per tag that is new or being locked. They never cover the page or take the focus. */
+.link-cards { position: fixed; right: var(--gutter); bottom: 16px; z-index: 45; width: min(360px, calc(100vw - 2 * var(--gutter))); max-height: calc(100dvh - 32px); overflow-y: auto; overscroll-behavior: contain; display: flex; flex-direction: column; gap: 10px; }
+.link-cards[hidden] { display: none; }
+.inspector:not([hidden]) ~ .link-cards { right: calc(var(--inspector-w) + 16px); }
+@media (max-width: 900px) { .inspector:not([hidden]) ~ .link-cards { right: var(--gutter); max-height: 60dvh; } }
+.link-card { flex: none; padding: 16px; display: flex; flex-direction: column; gap: 10px; background: var(--surface); border: 1px solid var(--rule); border-radius: var(--radius); box-shadow: 0 4px 14px -6px rgba(0, 0, 0, 0.4); }
+.link-card h2, .link-card p { margin: 0; }
+.link-card h2 { font-size: 1rem; }
+.link-code { font-family: var(--mono); font-size: 2.25rem; font-weight: 600; letter-spacing: 0.25em; }
+.keys-box { margin: 14px 0; display: flex; flex-direction: column; gap: 8px; align-items: flex-start; }
+.keys-box h3, .keys-box p { margin: 0; }
+.keys-code { font-family: var(--mono); user-select: all; max-width: 44ch; overflow-wrap: anywhere; }
+.keys-box input { width: min(420px, 60vw); font-family: var(--mono); }

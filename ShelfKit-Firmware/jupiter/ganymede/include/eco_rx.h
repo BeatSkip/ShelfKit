@@ -38,6 +38,9 @@ bool eco_chunk(uint8_t plane, uint16_t offset, const uint8_t *data, uint8_t len)
  * all N colour descriptors are parsed out of that single file. */
 bool eco_end_plane(uint8_t plane, uint16_t total_len);
 
+/* The compressed file eco_end_plane() just took. */
+const uint8_t *eco_file(uint16_t *len);
+
 /* Returns true if at least one valid ECO colour stream has been accepted. */
 bool eco_has_planes(void);
 

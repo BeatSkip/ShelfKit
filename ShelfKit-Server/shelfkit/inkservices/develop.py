@@ -242,6 +242,7 @@ def virtual(host, app_id: str, do: str = "draw", action: str | None = None,
         finally:
             st.set_state(VIRTUAL, tag.data)
             st.set_state(VIRTUAL_SHARED, tag.shared)
+            tag.emitted.clear()                  # in the log is enough: nothing leaves the virtual tag
         started = time.perf_counter()
         png, diagnostics = None, []
         try:
@@ -357,6 +358,12 @@ HOW AN APP RUNS (the host, shelfkit/inkservices/host.py)
   down. @app.on_open runs when a phone opens the tag's page. A real tap usually runs both,
   so put what a tap does in on_tap (or guard against counting it twice). After a button, a
   text input, on_tap or on_open the screen is redrawn and sent if it changed.
+- The smart home (Home Assistant, Gladys), when the owner shares the app: buttons, text inputs
+  and per-tag settings appear there by themselves. Offer more only where it is useful:
+  @app.sensor("Pills left", unit="pills", type="number|text|yesno") (fn(tag) -> a value or
+  None; it only reads, like @app.data), and app.event("pill_taken", "Pill taken") with
+  tag.emit("pill_taken", slot="am") in a button, tap or timer when it happens. Ids are
+  lower-case letters, digits and _.
 @@NETWORK@@
 - App settings (Develop > Settings, the same for every tag): tag.var("name", "default") for
   plain values (a city, a URL, a threshold; always strings) and tag.secret("name") for keys

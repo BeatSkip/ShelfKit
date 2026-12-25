@@ -58,11 +58,15 @@ Label layouts with variables, filled in per tag (`shelfkit/templates/`). They ar
 
 | Route | Body | Does |
 |---|---|---|
-| `GET /api/templates` | | `{templates: [{id, name, display, layout, variables, rev, tags, stale}], tags: {hex: {template, values, stale}}, displays, apps, ai}` |
+| `GET /api/templates` | | `{templates: [{id, name, display, layout, variables, rev, tags, stale}], tags: {hex: {template, values, stale}}, displays, apps, ai, links}` |
 | `POST /api/templates/render` | `{display, layout, variables, id?, values?, tag?}` | A PNG (base64) and diagnostics of a saved or unsaved template |
 | `POST /api/templates/save` | `{id?, rev?, name, display, layout, variables}` | Creates or changes one. Sends nothing to tags: they become `stale` |
 | `POST /api/templates/apply` | `{tags, id, values?, source?}` | Shows it on these tags, and stops the app they ran |
 | `POST /api/templates/values` | `{tags, values, source?}` | **The way in for integrations**: sets variables on tags that show a template (`null` = back to the default) |
+| `POST /api/tags/add` | `{id, lock}` | a tag nearby becomes ours, and is locked if it can be; `/api/tags/ignore` `{id}`: not ours |
+| `POST /api/tags/<id>/lock`, `/lock/code` `{match}`, `/unlock` | | the lock, `Documentation/wireless-security.md` |
+| `GET/POST /api/keys/recovery` | `{code}` | the recovery code; only on the server's own computer |
+| `GET/POST /api/integrations*` | see `integrations/web.py` | Settings › Smart home, and linking a field to Home Assistant |
 | `POST /api/templates/update` | `{id}` | Redraws the stale tags |
 | `POST /api/templates/release`, `/delete` | `{tag}`, `{id}` | The tags keep their picture |
 | `POST /api/templates/ai`, `GET /api/templates/ai?job=` | `{prompt, display, orientation?, name?, layout?, variables?, history?, images?}` | An AI draft; nothing is saved. Links in the prompt are read; `notes` in the job lists the ones that could not be |

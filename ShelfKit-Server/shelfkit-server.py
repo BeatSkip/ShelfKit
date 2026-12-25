@@ -154,6 +154,7 @@ def main(argv: list[str] | None = None) -> int:
     inkhost = app.start_inkservices()      # InkServices apps in inkapps/ (needs the store)
     if inkhost is not None:
         inkhost.start_scheduler()          # @app.every timers; stopped by inkhost.close()
+        app.start_integrations()           # Settings > Smart home
 
     try:
         server = webapp.make_server(app, args.host, args.port)
@@ -222,6 +223,8 @@ def main(argv: list[str] | None = None) -> int:
                 time.sleep(0.08)
             pane.worker.close()
         server.server_close()
+        if app.integrations is not None:
+            app.integrations.close()
         if inkhost is not None:
             inkhost.close()
         if store is not None:

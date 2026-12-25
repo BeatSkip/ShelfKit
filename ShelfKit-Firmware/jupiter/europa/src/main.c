@@ -28,6 +28,7 @@
 #include "rail.h"
 #include "shelfradio.h"
 #include "nfc_cfg.h"
+#include "tagkey.h"
 #include "epd.h"
 #include "flash.h"
 #include "spi.h"
@@ -171,6 +172,8 @@ static uint32_t next_interval(void) __reentrant
     } else if (data_pending && active_polls < SHELF_ACTIVE_MAX_POLLS) {
         /* the hub is feeding this tag: come back soon for the next item */
         interval = SHELF_POLL_ACTIVE_S;
+    } else if (tk_pending()) {
+        interval = 10;                      /* a binding: somebody is waiting for the next step */
     } else if (cooldown_left) {
         /* data just ended: drop to a slow rate, then to idle */
         cooldown_left--;
@@ -356,6 +359,25 @@ void tag_radio_park(void)
 void tag_radio_park(void) {}
 #endif
 
+/* The key exchange takes ~10 s of arithmetic at a time, which needs Bank 1 (scratch.h) and no
+ * receiver. The step begins once the ACK of the frame that asked for it has left. */
+uint8_t tk_quiet(void)
+{
+    uint8_t i;
+
+    if (img_rx_active() || fw_rx_active())
+        return 0;
+    for (i = 0; i < 50; i++)
+        delay(1000);
+    tag_radio_park();
+    return 1;
+}
+
+void tk_hurry(void)
+{
+    arm_poll(1);
+}
+
 void tag_mc_radio(uint8_t on) __reentrant
 {
 #if SHELF_RADIO_SLEEP
@@ -491,12 +513,17 @@ static void on_rx(const struct sl_rx __xdata *rx)
         cooldown_left = SHELF_COOLDOWN_POLLS;
         arm_poll(SHELF_POLL_ACTIVE_S);
     }
+    /* a locked tag drops what our server did not seal; tk_m is then the command inside */
+    tk_m = rx->payload;
+    tk_len = rx->len;
+    if (!tk_rx())
+        return;
     /* image opcodes are below SM_OP_FW_BEGIN, plus the compressed-plane pair */
-    if (rx->len && rx->payload[0] >= SM_OP_FW_BEGIN
-        && rx->payload[0] != SM_OP_IMG_ZCHUNK && rx->payload[0] != SM_OP_IMG_ZEND)
-        (void)fw_rx_data(rx->payload, rx->len);
+    if (tk_m[0] >= SM_OP_FW_BEGIN
+        && tk_m[0] != SM_OP_IMG_ZCHUNK && tk_m[0] != SM_OP_IMG_ZEND)
+        (void)fw_rx_data(tk_m, tk_len);
     else
-        (void)img_rx_data(rx->payload, rx->len);
+        (void)img_rx_data(tk_m, tk_len);
 }
 
 static void poll_cb(struct wtimer_desc __xdata *desc)
@@ -522,6 +549,7 @@ static void poll_cb(struct wtimer_desc __xdata *desc)
         return;
     }
 
+    tk_polled();
     /* The battery voltage, taken BEFORE the receiver wakes. A CR2450 has ~10-20 ohm of
      * internal resistance, so with the receiver on (~12 mA with the CPU) it reads
      * 150-250 mV low - a full cell showed 2.75 V, which the server's curve calls half
@@ -633,6 +661,7 @@ void main(void)
 #endif
     node_id = shelf_id_boot();
     shelf_cfg_boot();               /* the stored check-in interval, if there is one */
+    tk_boot();                      /* is this tag locked to a server? */
 
 #if SHELF_NFC_POLL
     if (shelf_rail_off) {

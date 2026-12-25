@@ -76,6 +76,14 @@ long-lived poll connection per browser tab. The API is small and boring:
     POST /api/queue/cancel         cancel every queued command, or {"id": 7} for one
     GET  /api/dump.bin /api/dump.txt   the last read-back
     /api/templates*                templates and their variables: see templates/web.py
+    POST /api/tags/add             {"id": "3F2A"}: a tag nearby that isn't ours yet is ours.
+                                   "lock": true also locks it to us, if its firmware can
+    POST /api/tags/ignore          {"id": "3F2A"}: a tag nearby is somebody else's: don't ask
+    POST /api/tags/<id>/lock       {"code": true}: a key exchange; the tag shows a code
+    POST /api/tags/<id>/lock/code  {"match": true}: the code is the same on both screens
+    POST /api/tags/<id>/unlock     open to every ShelfKit again
+    GET  /api/keys/recovery        the code that brings all keys back; POST {"code"} enters one
+                                   (both only on this computer)
     POST /api/tags/forget          {"addrs": [...]} or {"not_seen_for": 600}
 
 State that has to outlive the process lives in shelfkit/store.py (one SQLite
@@ -102,6 +110,7 @@ from .inkservices import web as inkweb
 from .inkservices import develop as inkdev
 from .ai import web as aiweb
 from .templates import web as tplweb
+from .integrations import web as intweb
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 # Only these are served, so a request path can never escape STATIC_DIR.
@@ -111,6 +120,8 @@ ASSETS = {
     "/app.js": "app.js",
     "/apps.js": "apps.js",               # the Apps screen
     "/templates.js": "templates.js",     # the Templates screen and the Fleet popout
+    "/locks.js": "locks.js",               # the new-tag card, locking, the recovery code
+    "/integrations.js": "integrations.js",   # Settings > Smart home, and the Link button
     "/aimodel.js": "aimodel.js",         # the model and effort picker in those chats
     "/airefs.js": "airefs.js",           # pictures pasted in the AI chats (Templates, Develop)
     "/develop.js": "develop.js",         # the Develop screen, Settings > AI services
@@ -194,8 +205,14 @@ class Handler(BaseHTTPRequestHandler):
             return None
         if inkdev.handle_get(self, path, query) or aiweb.handle_get(self, path, query):
             return None   # /api/dev/* (Develop screen), /api/ai (Settings › AI services)
+        if intweb.handle_get(self, path, query):      # /api/integrations*
+            return None
         if tplweb.handle_get(self, path, query):      # /api/templates*
             return None
+        if path == "/api/keys/recovery":
+            if not self._is_local_admin():
+                return self._error("only on the computer ShelfKit runs on", HTTPStatus.FORBIDDEN)
+            return self._json({"code": self.app.tagkeys.show_recovery()})
         if path == "/api/state":
             return self._json(self.app.state())
         if path == "/api/hub-display":
@@ -353,6 +370,8 @@ class Handler(BaseHTTPRequestHandler):
             return None
         if inkdev.handle_post(self, path, body) or aiweb.handle_post(self, path, body):
             return None
+        if intweb.handle_post(self, path, body):      # /api/integrations*
+            return None
         if tplweb.handle_post(self, path, body):      # /api/templates*
             return None
         parts = [part for part in path.split("/") if part]
@@ -423,6 +442,39 @@ class Handler(BaseHTTPRequestHandler):
                 # batch: {"addrs": [...]} or {"not_seen_for": 600}
                 result = self.app.forget_tags(
                     body.get("addrs") or [], body.get("not_seen_for"))
+                return self._json({"result": result, "state": self.app.state()})
+            if parts == ["api", "tags", "add"]:
+                try:                            # {"id": "3F2A"}: a tag nearby that is ours
+                    addr = int(str(body.get("id")), 16)
+                except ValueError:
+                    return self._error("id is a tag's 4-digit hex id")
+                result = self.app.own.add(addr)
+                if result["ok"] and body.get("lock") and self.app.tagkeys.supported(addr):
+                    result = {**self.app.tagkeys.queue(addr), "id": result["id"]}
+                return self._json({**result, "state": self.app.state()},
+                                  HTTPStatus.OK if result["ok"] else HTTPStatus.BAD_REQUEST)
+            if parts == ["api", "tags", "ignore"]:
+                try:
+                    addr = int(str(body.get("id")), 16)
+                except ValueError:
+                    return self._error("id is a tag's 4-digit hex id")
+                self.app.own.ignore(addr)
+                return self._json({"ok": True, "state": self.app.state()})
+            if parts == ["api", "keys", "recovery"]:
+                if not self._is_local_admin():
+                    return self._error("only on the computer ShelfKit runs on", HTTPStatus.FORBIDDEN)
+                return self._json(self.app.tagkeys.recover(str(body.get("code") or "")))
+            if len(parts) in (4, 5) and parts[1] == "tags" and parts[3] in ("lock", "unlock"):
+                try:
+                    addr = int(parts[2], 16)
+                except ValueError:
+                    return self._error(f"bad tag id {parts[2]}")
+                if parts[4:] == ["code"]:
+                    result = self.app.tagkeys.confirm(addr, body.get("match") is True)
+                elif parts[3] == "lock":
+                    result = self.app.tagkeys.queue(addr, body.get("code") is not False)
+                else:
+                    result = self.app.enqueue("unlock", addr, "unlock")
                 return self._json({"result": result, "state": self.app.state()})
             if parts == ["api", "tags", "layout"]:
                 # the shelf wall's drag and drop: {"tags": [{"hex", "grid_row", "grid_col"}],

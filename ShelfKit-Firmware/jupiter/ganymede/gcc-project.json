@@ -5,12 +5,14 @@
   "ram_size": 32768,
   "sources": [
     "src",
-    "../../common/shelflink/sl_proto.c"
+    "../../common/shelflink/sl_proto.c",
+    "../../common/shelfkey"
   ],
   "includes": [
     "include",
     "../../common/shelflink",
     "../../common/shelflink/inc",
+    "../../common/shelfkey/inc",
     "../../platform/efr32xg22/rail/inc",
     "../../platform/efr32xg22/ota"
   ],

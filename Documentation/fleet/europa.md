@@ -45,5 +45,6 @@ sleep. The node id lives in SPI flash; OTA updates go through the bootloader.
 - LEDs PB0/PB7/PB6/PC4 (white/blue/green/red): pulse only, never hold them on.
 - Internal RAM is full: buffers go in `__xdata`.
 - SPI flash: sector 0 holds the OTA header, sector 1 the identity record, sector 2 is
-  reserved, the image starts at sector 3. On first boot, with no identity that parses, the
+  the configuration, the image starts at sector 3, and sectors 14 and 15 hold the tag's key
+  ([wireless-security.md](../wireless-security.md)). On first boot, with no identity that parses, the
   tag wipes sectors 0-3..11, so a used tag starts clean.

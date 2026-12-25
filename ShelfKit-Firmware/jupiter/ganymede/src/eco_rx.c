@@ -465,6 +465,12 @@ bool eco_end_plane(uint8_t plane, uint16_t total_len)
     return parse_stream(plane, cur_start, cur_len);
 }
 
+const uint8_t *eco_file(uint16_t *len)
+{
+    *len = cur_len;
+    return &eco_pool[cur_start];
+}
+
 bool eco_has_planes(void)
 {
     for (uint8_t i = 0; i < ECO_MAX_COLOURS; i++) {

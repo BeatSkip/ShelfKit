@@ -279,8 +279,11 @@ class TemplateService:
             out[name] = {"value": value, "source": source, "at": time.time()}
         return out
 
-    def _put(self, hex_id: str, t: dict, values: dict) -> dict:
-        """Draw the tag's label, queue it unless the tag has it, and remember all of it."""
+    def _put(self, hex_id: str, t: dict, values: dict, force: bool = False,
+             only_over: str = "") -> dict:
+        """Draw the tag's label, queue it unless the tag has it, and remember all of it.
+        `force` sends the same picture again; `only_over` only replaces a picture whose file
+        name starts with it."""
         if (self._info(hex_id).get("display") or displays.DEFAULT_PRESET) != t["display"]:
             return {"ok": False, "error": f"{t['name']} is made for another tag size"}
         result = self._draw(t, values, hex_id)
@@ -293,7 +296,10 @@ class TemplateService:
         digest = hashlib.sha1(repr((t["display"], image.size)).encode()
                               + image.tobytes()).hexdigest()[:12]
         path = self.image_dir / f"template-{hex_id}-{digest}.png"
-        pushed = self.showing(hex_id) != path.name
+        showing = self.showing(hex_id)
+        if only_over and not (showing or "").startswith(only_over):
+            return {"ok": True, "pushed": False}
+        pushed = force or showing != path.name
         if pushed:
             self.image_dir.mkdir(parents=True, exist_ok=True)
             image.save(path, format="PNG")
@@ -343,6 +349,31 @@ class TemplateService:
                 except TemplateError as exc:
                     out[hex_id] = {"ok": False, "error": str(exc)}
             return out
+
+    # ── for integrations: store now, draw when the pacer says so ──────────────
+    def store_values(self, hex_id: str, values: dict, source: str) -> bool:
+        """Remember values without drawing them. -> whether one is different from before."""
+        with self._lock:
+            row = self.store.tag_template(hex_id)
+            if row is None:
+                raise TemplateError(f"tag {hex_id} shows no template")
+            t = self.get(row["template_id"])
+            before = data_of(t["variables"], row["values"])
+            merged = self._merge(t, row["values"], values, source)
+            if merged != row["values"]:
+                self.store.set_tag_template(hex_id, t["id"], merged, row["rev"])
+            return data_of(t["variables"], merged) != before
+
+    def redraw(self, hex_id: str, force: bool = False, only_over: str = "") -> dict:
+        """Send the picture for the stored values, unless the tag has it (or `force`)."""
+        with self._lock:
+            row = self.store.tag_template(hex_id)
+            if row is None:
+                return {"ok": False, "error": f"tag {hex_id} shows no template"}
+            try:
+                return self._put(hex_id, self.get(row["template_id"]), row["values"], force, only_over)
+            except TemplateError as exc:
+                return {"ok": False, "error": str(exc)}
 
     def update(self, template_id) -> dict:
         """Redraw the tags whose picture is from an older version of the template."""

@@ -70,7 +70,7 @@ PDF extraction artefact: the micro sign is lost, so "230 A", "mA" or "ms" in a c
 9. 868.3 MHz is a **1 % duty-cycle** sub-band (EU). Keep transmissions short and polls infrequent.
 
 **Memory and compiler**
-10. IRAM is full (about 139 B of stack headroom on the tag). New buffers, structs and anything larger than a few bytes go in `__xdata`. **XRAM Bank 1 (0x1000-0x1FFF) is lost in Sleep** (`PCON` XRAMKEEP = `SHELF_XRAM_KEEP` = 0x04): state that must survive an idle goes in Bank 0; buffers live only while awake go in Europa's `scratch` union (`src/scratch.h`, `__at(0x1000)`). Prefer `uint8_t` everywhere. Avoid deep call chains and `__reentrant` locals (they live on the IRAM stack).
+10. IRAM is full (154 B for the stack in 1.2.0-92). New buffers, structs and anything larger than a few bytes go in `__xdata`. **XRAM Bank 1 (0x1000-0x1FFF) is lost in Sleep** (`PCON` XRAMKEEP = `SHELF_XRAM_KEEP` = 0x04): state that must survive an idle goes in Bank 0; buffers live only while awake go in Europa's `scratch` union (`src/scratch.h`, `__at(0x1000)`). Prefer `uint8_t` everywhere. Avoid deep call chains and `__reentrant` locals (they live on the IRAM stack).
 11. Functions called through a pointer with **two or more parameters must be `__reentrant`** (SDCC passes only the first parameter in registers). Functions called from an ISR must be reentrant or under `#pragma nooverlay`. Multi-byte variables shared with an ISR are `volatile` and accessed inside `__critical { }` (or with that interrupt masked).
 12. An ISR's prototype must be visible in the file that contains `main()`, or SDCC won't put it in the vector table. Use the `INT_*` numbers from `ax8052.h`, e.g. `__interrupt(INT_RADIO)`.
 13. Use explicit-space pointers (`__xdata uint8_t *`) instead of generic ones in hot paths. Generic pointers are 3 bytes and go through a library call on every access.
@@ -81,12 +81,12 @@ PDF extraction artefact: the micro sign is lost, so "230 A", "mA" or "ms" in a c
 
 **Workflow (user rules)**
 16. Test builds: `python ShelfKit-Firmware/tooling/build-all.py ... --no-record`. Never restore `version.json` or `build-log.md` from git.
-17. Serial flashing: flash the **app-only `Release/shelfkit-europa-*.hex`** with `tooling/axsem-flasher.py -p COMx`. **Never flash `shelfkit-europa-full-*.hex` over serial** unless the user explicitly asks; the full image also targets the bootloader region. App-only is safe: the bootloader redirects the app's reset jump into its vector at 0xD7FE.
+17. Serial flashing: flash the **app-only `Release/shelfkit-europa-*.hex`** with `tooling/axsem-flasher.py -p COMx`. The bootloader always answers `ERR-FLASH write error` to the record at address 0 (it compares the moved reset vector wrongly, and drops the rest of that record); any other one is real. The server's flasher knows that. **Never flash `shelfkit-europa-full-*.hex` over serial** unless the user explicitly asks; the full image also targets the bootloader region. App-only is safe: the bootloader redirects the app's reset jump into its vector at 0xD7FE.
 18. Commit only when the user asks.
 
 ## Workflow for a change
 
 1. Find where the behaviour lives (target `src/`, or `platform/ax8052/shared/{shelfhw,shelflink,shelfota,shelfid,axradio}`). Read the relevant project doc in `Documentation/` (power-study-hubble-2026-12-15 for anything about current, power-findings, wireless-link, ota-update, nfc-field-detect, pa2-pa5-findings, deepsleep-debugging-fix). Several of them record hard-won hardware facts.
-2. Check the memory cost. Build with `build-all.py --no-record` and read the printed sizes, or the `.mem`/`.map` in `build/`. Code limit 59,389 B (the bootloader sits at 0xD800); Europa is ~27.4 KB, leaving ~15.6 KB in the OTA window. IRAM and stack are the real constraint.
+2. Check the memory cost. Build with `build-all.py --no-record` and read the printed sizes, or the `.mem`/`.map` in `build/`. Code limit 59,389 B (the bootloader sits at 0xD800); Europa is ~37.5 KB, leaving ~5.4 KB in the OTA window. IRAM and stack are the real constraint.
 3. Think through every power transition your change crosses: what each half (MCU, radio) loses and who restores it.
 4. Verify on hardware with the serial log (115200 on the app, 38400 on the bootloader) when it touches power, radio or boot, and with Hubble when it can change the Sleep current. State plainly what was and wasn't verified.

@@ -70,7 +70,7 @@ inkapps/<id>/data/app.db ┘ (git-ignored; per-tag config + data + app's own tab
 
 ## Facts that constrain any UI design
 
-- **A tag shows one app or one template, never both.** Templates (`shelfkit/templates/`, the Templates screen) are data without code: a layout plus variables, with values kept per tag. Prefer one over an app when nothing has to run.
+- **A tag shows one app or one template, never both.** Templates (`shelfkit/templates/`, the Templates screen) are data without code: a layout plus variables, with values kept per tag. Prefer one over an app when nothing has to run. A template field can be set over MQTT or follow a Home Assistant value (`shelfkit/integrations/`, `Documentation/integrations.md`); an app shares nothing with the smart home until the owner ticks it.
 - **A tag runs one app at a time.** An app can run on many tags, each with its own settings and data, plus one shared document per app.
 - **A change reaches the glass only at the tag's next check-in.** That is up to about 5 minutes when idle, and seconds after an NFC tap (the tag polls straight away and again about 5 s later). A full refresh takes about 15 s and the panel flashes. A UI should say "queued" rather than imply the change is instant.
 - **Every push costs battery.** The host never pushes a picture identical to the last one, and a queued image for a tag is replaced, never stacked. Apps should avoid clocks on screen.

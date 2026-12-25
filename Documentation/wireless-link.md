@@ -93,7 +93,17 @@ Network id `0x5A` (both ends must match).
 
 - POLL (tag→hub, 6 B): uptime s (u16 LE), attempts the previous poll needed, RSSI of the hub's previous answer (i8), supply voltage (u16 LE, volts×256; older firmware sends 4 B without it).
 - POLL_RSP (hub→tag, 3 B): command (`SM_CMD_NONE`, or `SM_CMD_DATA` = "data follows, stay awake"), RSSI the hub measured (i8), and a delay hint in 10 s units (`SM_RSP_DELAY`) that makes the tag wait at least that long.
-- DATA opcodes: `IMG_BEGIN/CHUNK/END` (1–3), `FW_BEGIN/CHUNK/END` (4–6), `SET_ID` (7), `WIPE` (8), `FLASH_DUMP`/`FLASH_DATA` (9/10), `IMG_ZCHUNK`/`IMG_ZEND` (11/12).
+- DATA opcodes: `IMG_BEGIN/CHUNK/END` (1–3), `FW_BEGIN/CHUNK/END` (4–6), `SET_ID` (7), `WIPE` (8), `FLASH_DUMP`/`FLASH_DATA` (9/10), `IMG_ZCHUNK`/`IMG_ZEND` (11/12), `SEAL`/`BIND` (23/24, see [wireless-security.md](wireless-security.md)); the full list is in `shelfmsg.h`.
+- Every hub that hears a poll answers it at the same moment, and the tag gets the loudest answer. So the server lets the loudest hub serve a tag (`App._heard_by`).
+- **"SENT ... fail att=4" over and over** means the server is sending to a tag that went back to sleep. This fault
+  came back several times, each time through another gap. These rules in `app.py` belong together, and
+  `test_sleeping_tag` in `tests/multihub_test.py` guards them:
+  - every open hub on the tag's radio gets the pre-arm, also when it is not known yet who hears the tag (after a
+    restart), and again after it was used (`_arm_also`, `_peers`);
+  - what each hub answered is kept per hub, and the server decides only after all had 0.12 s to report. The loudest
+    answer is what the tag heard (`_told_nothing`);
+  - a tag that acknowledged nothing within 4 s of its check-in is asleep: the send stops, and the command waits for
+    the next check-in (`_gone_to_sleep`). That is not a failed try; after 10 of them the job counts as one.
 
 ### Timing
 

@@ -1363,7 +1363,8 @@
     };
     const usable = T.list.templates.filter((t) => rows.some((row) => fits(t, row)));
     const mine = new Set(rows.map((row) => T.list.tags[row.hex]?.template || ""));
-    const F = { template: null, tags: [], touched: {}, seq: 0, timer: 0 };
+    // links: {field: {link, title, value}, or null to unlink}, saved together with the values
+    const F = { template: null, tags: [], touched: {}, links: {}, seq: 0, timer: 0 };
 
     const one = rows.length === 1 ? rows[0] : null;
     const title = el("h2", null, one ? `Template for ${one.hex}${one.alias ? `, ${one.alias}` : ""}`
@@ -1453,6 +1454,7 @@
     const choose = () => {
       F.template = usable.find((t) => t.id === pick.value) || null;
       F.touched = {};
+      F.links = {};
       F.seq += 1;
       problem.textContent = "";
       look.textContent = "";
@@ -1465,16 +1467,42 @@
       for (const v of F.template.variables) {
         const all = F.tags.map((row) => own(row.hex, v));
         const same = all.every((a) => a.value === all[0].value);
+        const later = () => { clearTimeout(F.timer); F.timer = setTimeout(draw, 250); };
         const field = labelled(v.label, valueInput(v, same ? all[0].value : undefined, (value) => {
           F.touched[v.name] = value;
-          clearTimeout(F.timer);
-          F.timer = setTimeout(draw, 250);
+          later();
         }));
+        const holder = el("div", "tpl-link-row");
+        const paintLink = () => {
+          const saved = F.tags.map((row) => T.list.tags[row.hex]?.template === F.template.id
+            && T.list.links?.[row.hex]?.[v.name]).find(Boolean);
+          const now = v.name in F.links ? F.links[v.name] : saved;
+          for (const input of field.querySelectorAll("input, select, textarea")) input.disabled = Boolean(now);
+          const what = el("span", `hint${now?.error ? " dev-bad" : ""}`, now
+            ? `Follows ${now.title}${now.error ? `, but not now: ${now.error}` : ""}` : "");
+          holder.replaceChildren(what, now
+            ? button("Unlink", "quiet", () => {
+              if (saved) F.links[v.name] = null;
+              else delete F.links[v.name];
+              paintLink();
+            })
+            : button("Link", "quiet", async () => {
+              const found = await window.pickLink(F.template.id, v);
+              if (!found) return;
+              F.links[v.name] = found;
+              F.touched[v.name] = found.value;
+              field.querySelector("input, select").value = v.type === "bool" ? (found.value ? "yes" : "no") : String(found.value);
+              paintLink();
+              later();
+            }));
+          holder.querySelector("button").setAttribute("aria-label", `${now ? "Unlink" : "Link"} ${v.label}`);
+        };
         const from = F.tags.length === 1 ? all[0].stored : null;
         if (from && from.source !== "manual") {
           field.append(el("span", "hint", `Set by ${from.source}, ${ageText(Date.now() / 1000 - from.at)} ago`));
         }
-        fields.append(field);
+        fields.append(field, holder);
+        paintLink();
       }
       const notes = [];
       const out = rows.length - F.tags.length;
@@ -1502,6 +1530,11 @@
       try {
         const r = await api("/api/templates/apply",
           { id: F.template.id, tags: F.tags.map((row) => row.hex), values: F.touched });
+        const tags = F.tags.map((row) => row.hex).filter((hex) => r.results[hex]?.ok);
+        for (const [name, found] of Object.entries(F.links)) {
+          if (!tags.length) break;
+          await window.integrationsApi(found ? "/link" : "/unlink", { tags, name, ...(found ? found.link : {}) });
+        }
         report(r, `${F.template.name} queued`);
         close();
       } catch (err) {

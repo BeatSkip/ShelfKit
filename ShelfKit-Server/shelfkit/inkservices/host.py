@@ -70,6 +70,11 @@ class AppHost:
         self.fetch = fetch or http_json
         self.clock = clock
         self._due: dict[tuple[str, str, str], float] = {}     # (app, tag, timer) -> when
+        # for the smart home; both are called on the thread that ran the app and return at once
+        self.on_emit: Callable = lambda hex_id, app_id, event, details: None
+        self.on_change: Callable = lambda hex_id: None
+        self._readings: dict[tuple[str, str], tuple[float, dict]] = {}   # (app, tag) -> (when, values)
+        self._sensor_errors: dict[tuple[str, str, str], str] = {}
         self._scheduler: threading.Thread | None = None
         self._stop = threading.Event()
         self.root = Path(root)
@@ -88,6 +93,8 @@ class AppHost:
         loaded = load_apps(self.root, disabled=self._disabled())
         with self._lock:
             self.loaded = loaded
+            self._readings.clear()
+            self._sensor_errors.clear()
         self._note_installed(loaded)
         for item in loaded.values():
             if item.error:
@@ -384,7 +391,84 @@ class AppHost:
         except (AppError, ValueError) as exc:
             return {"ok": False, "error": str(exc)}
         self.store_of(binding["app_id"]).set_config(hex_id, config)
+        self._stale(binding["app_id"], hex_id)
         return self.refresh(hex_id)
+
+    def change_config(self, hex_id: str, changes: dict) -> bool:
+        """Some settings of the tag's app, the others as they are: True when one changed.
+        Doesn't redraw. AppError or ValueError when a value doesn't fit."""
+        hex_id = hex_id.upper()
+        app_id = self._bound(hex_id)
+        app = self._app(app_id)
+        unknown = sorted(set(changes) - {f.key for f in app.config_fields})
+        if unknown:
+            raise ValueError(f"{app.title} has no setting {', '.join(unknown)}")
+        with self._app_lock(app_id):
+            st = self.store_of(app_id)
+            old = st.config(hex_id)
+            # only the new ones are checked: an old one may be from before a rule
+            kept = {k: v for k, v in old.items() if k not in changes}
+            new = {**kept, **app.check_config(changes)}
+            if app.read_config(new) == app.read_config(old):
+                return False
+            st.set_config(hex_id, new)
+        self._stale(app_id, hex_id)
+        return True
+
+    # ── what the smart home sees ───────────────────────────────────────────
+    READ_S = 60.0           # a sensor may follow the clock, so look again this often
+
+    def _stale(self, app_id: str, hex_id: str) -> None:
+        """Its sensors may say something else now."""
+        with self._lock:
+            old = self._readings.get((app_id, hex_id))
+            if old:
+                self._readings[(app_id, hex_id)] = (float("-inf"), old[1])
+        self.on_change(hex_id)
+
+    def app_of(self, hex_id: str) -> InkApp | None:
+        """The app on this tag, when it is loaded and enabled."""
+        binding = self.store.app_binding(hex_id.upper())
+        item = self.loaded.get(binding["app_id"]) if binding else None
+        return item.app if item and not item.disabled else None
+
+    def settings_of(self, hex_id: str) -> dict:
+        app = self.app_of(hex_id)
+        return app.read_config(self.store_of(app.id).config(hex_id)) if app else {}
+
+    def readings(self, hex_id: str) -> dict:
+        """{sensor id: value} of the tag's app. Never waits long: while the app is busy (a slow
+        download, say) it gives what it knew."""
+        app = self.app_of(hex_id)
+        if app is None or not app.sensors:
+            return {}
+        key = (app.id, hex_id)
+        with self._lock:
+            at, known = self._readings.get(key, (float("-inf"), {}))
+        now = time.monotonic()
+        if now - at < self.READ_S:
+            return known
+        lock = self._app_lock(app.id)
+        if not lock.acquire(timeout=0.2):
+            return known
+        try:
+            tag, values = self._context(app, hex_id), {}
+            for sensor in app.sensors:
+                error = ""
+                try:
+                    values[sensor.id] = sensor.read(tag)
+                except Exception as exc:  # noqa: BLE001 - app code
+                    values[sensor.id], error = None, f"{type(exc).__name__}: {exc}"
+                spot = (app.id, hex_id, sensor.id)
+                if error and self._sensor_errors.get(spot) != error:     # not every minute
+                    self._log(app.id, f"[{hex_id}] sensor {sensor.id!r} failed: {error}")
+                self._sensor_errors[spot] = error
+            self._flush_logs(app.id, tag)
+            with self._lock:
+                self._readings[key] = (now, values)
+            return values
+        finally:
+            lock.release()
 
     def rename_tag(self, old_hex: str, new_hex: str) -> None:
         """The tag got a new id: every app's data for it follows (the binding itself
@@ -432,6 +516,7 @@ class AppHost:
             battery=info.get("battery"), display=displays.preset(info.get("display")),
             now=self.clock(), fetch=self.fetch, tokens=self._token,
             vars=appsettings.variables(self.store, app.id),
+            events=app.events,
             secrets=lambda name, _app=app.id: appsettings.secret(self.store, _app, name) or self._token(name),
         )
 
@@ -475,6 +560,9 @@ class AppHost:
                 self._flush_logs(app.id, tag)
 
     def _flush_logs(self, app_id: str, tag: TagContext) -> None:
+        if tag.emitted:                          # _call() takes them out first
+            tag.emitted.clear()
+            tag.log("tag.emit() does nothing while drawing or reading: use it in a button, tap or timer")
         for _, line in tag.logs:
             self._log(app_id, f"[{tag.hex_id}] {line}")
         tag.logs.clear()
@@ -593,7 +681,12 @@ class AppHost:
                 st = self.store_of(app_id)
                 st.set_state(hex_id, tag.data)
                 st.set_state("", tag.shared)
+                happened = list(tag.emitted)
+                tag.emitted.clear()
                 self._flush_logs(app_id, tag)
+        self._stale(app_id, hex_id)
+        for event, details in happened:
+            self.on_emit(hex_id, app_id, event, details)
         if failure:
             return failure
         if not refresh:
@@ -605,8 +698,10 @@ class AppHost:
             self._log(app_id, f"[{hex_id}] {what}: {outcome}")
         return result
 
-    def run_action(self, hex_id: str, action_id: str, value: str | None = None) -> dict:
-        """A button press or a text sent from the tag's page."""
+    def run_action(self, hex_id: str, action_id: str, value: str | None = None,
+                   refresh: bool = True) -> dict:
+        """A button press or a text sent from the tag's page. Without refresh the caller
+        sees to the new picture."""
         def pick(app):
             control = app.action(action_id)
             return control.fn if control else None
@@ -618,8 +713,9 @@ class AppHost:
             except AppError:
                 control = None
             if control is not None and control.kind == "text":
-                return self._call(hex_id, f"action {action_id!r}", pick, str(value or ""))
-        return self._call(hex_id, f"action {action_id!r}", pick)
+                return self._call(hex_id, f"action {action_id!r}", pick, str(value or ""),
+                                  refresh=refresh)
+        return self._call(hex_id, f"action {action_id!r}", pick, refresh=refresh)
 
     def opened(self, hex_id: str) -> dict:
         """A phone opened the tag's page (an NFC tap). Runs @app.on_open if there is one."""

@@ -140,7 +140,8 @@ EFR32_TAG = TARGETS["ganymede"]
 EFR32_BOOT = TARGETS["ganymede-boot"]
 EFR32_APP_BASE = 0x4000
 EFR32_FLASH_END = 0x40000
-ARM_DIRS = [Path(r"C:\Program Files (x86)\Arm GNU Toolchain arm-none-eabi"),
+ARM_DIRS = [Path(r"C:\Program Files\Arm"),                          # winget, from 16.2
+            Path(r"C:\Program Files (x86)\Arm GNU Toolchain arm-none-eabi"),
             Path(r"C:\Program Files\Arm GNU Toolchain arm-none-eabi"),
             Path(r"C:\SiliconLabs\SimplicityStudio\v5\developer\toolchains\gnu_arm")]
 # shelfota.h OTA_MAX_IMAGE: an application bigger than this cannot be sent over the
@@ -169,8 +170,9 @@ def find_arm(name: str) -> str:
     if found:
         return found
     for base in ARM_DIRS:
-        for candidate in sorted(base.glob(f"*/bin/arm-none-eabi-{name}.exe"), reverse=True):
-            return str(candidate)
+        for depth in ("*/bin", "*/*/bin"):          # 16.2 has a folder more than those before it
+            for candidate in sorted(base.glob(f"{depth}/arm-none-eabi-{name}.exe"), reverse=True):
+                return str(candidate)
     raise SystemExit(
         f"cannot find arm-none-eabi-{name}: the ganymede target needs the Arm GNU Toolchain.\n"
         "    Install it (winget install Arm.GnuArmEmbeddedToolchain, or from developer.arm.com)\n"

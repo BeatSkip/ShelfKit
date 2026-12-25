@@ -41,6 +41,8 @@
 #include "shelfmsg.h"
 #include "shelfver.h"
 #include "shelfboard.h"
+#include "keys.h"
+#include "tagkey.h"
 
 #define HW_DIAG_MAGIC       0x534B4447UL    /* "SKDG" */
 #define BWRY_HALF_BYTES     48000u          /* 480 * 400 * 2 / 8 */
@@ -164,6 +166,7 @@ static void img_begin(void)
     img_plane   = 0u;
     img_off     = 0u;
     img_end_due = 0u;
+    tk_img_start();
 }
 
 static void img_raw_chunk(const uint8_t *m, uint8_t len)
@@ -202,6 +205,7 @@ static void img_raw_chunk(const uint8_t *m, uint8_t len)
     }
 
     epd_stream_write(&m[SM_IMG_HDR], n);
+    tk_img_add();
     img_off = (uint16_t)(img_off + n);
     if (img_off == BWRY_HALF_BYTES && img_plane == 0u) {
         img_plane = 1u;
@@ -243,6 +247,20 @@ static void img_eco_end_plane(const uint8_t *m, uint8_t len)
             img_failed(SM_IMG_ST_SIZE);
         }
         img_abort();
+        return;
+    }
+    tk_img_add();                       /* ZEND, then the file it ends */
+    if (tk_locked()) {
+        uint16_t left;
+        const uint8_t *p = eco_file(&left);
+        while (left) {
+            uint8_t n = (left > 128u) ? 128u : (uint8_t)left;
+            sk_p = p;
+            sk_n = n;
+            sk_mac_add();
+            p += n;
+            left = (uint16_t)(left - n);
+        }
     }
 }
 
@@ -383,9 +401,37 @@ static void dump_step(void)
 
 /* ── ShelfLink callbacks ────────────────────────────────────────────────── */
 
+/* ── the tag's key (tagkey.c) ───────────────────────────────────────────── */
+
+uint8_t tk_quiet(void)
+{
+    return (img_mode == IMG_NONE && !fw_rx_active() && !dump_active) ? 1u : 0u;
+}
+
+void tk_show_code(void)
+{
+    struct epd_info info = ganymede_diag.epd;
+    rf_rail_idle();
+    if (svc_draw_code(tk_code, safe_temp_c(), &info)) {
+        epd_refreshes++;
+    }
+    ganymede_diag.epd = info;
+    rf_rail_listen();
+}
+
+void tk_hurry(void)
+{
+    if (phase == PH_LISTEN) {
+        next_s = 1u;
+        phase  = PH_SLEEP;
+        ganymede_diag.phase = phase;
+    }
+}
+
 static void on_rx(const struct sl_rx *rx)
 {
-    const uint8_t *m = rx->payload;
+    const uint8_t *m;
+    uint8_t len;
     if (rx->type != SL_T_DATA || rx->len == 0u) {
         return;
     }
@@ -393,27 +439,40 @@ static void on_rx(const struct sl_rx *rx)
     ganymede_diag.data_rx++;
     listen_t0 = pm_ms();
 
+    /* a locked tag drops what our server did not seal; tk_m is then the command inside */
+    tk_m   = rx->payload;
+    tk_len = rx->len;
+    if (tk_rx() == TK_DROP) {
+        return;
+    }
+    m   = tk_m;
+    len = tk_len;
+
     switch (m[0]) {
     case SM_OP_IMG_BEGIN:
         img_begin();
         break;
     case SM_OP_IMG_CHUNK:
-        img_raw_chunk(m, rx->len);
+        img_raw_chunk(m, len);
         break;
     case SM_OP_IMG_ZCHUNK:
-        img_eco_chunk(m, rx->len);
+        img_eco_chunk(m, len);
         break;
     case SM_OP_IMG_ZEND:
-        img_eco_end_plane(m, rx->len);
+        img_eco_end_plane(m, len);
         break;
     case SM_OP_IMG_END:
-        img_end_due = 1u;
+        if (tk_img_ok()) {
+            img_end_due = 1u;
+        } else {
+            img_abort();                /* not the picture our server sent */
+        }
         break;
     case SM_OP_FW_BEGIN24:
-        (void)fw_rx_begin24(m, rx->len);
+        (void)fw_rx_begin24(m, len);
         break;
     case SM_OP_FW_CHUNK24:
-        (void)fw_rx_chunk24(m, rx->len);
+        (void)fw_rx_chunk24(m, len);
         break;
     case SM_OP_FW_END:
         if (fw_rx_end()) {
@@ -422,7 +481,7 @@ static void on_rx(const struct sl_rx *rx)
         }
         break;
     case SM_OP_SET_ID:
-        if (rx->len >= 3u) {
+        if (len >= 3u) {
             uint16_t v = (uint16_t)m[1] | ((uint16_t)m[2] << 8);
             if (v >= 0x0002u && v < 0xFF00u) {
                 if (idrec_save(v, poll_s == SHELF_POLL_IDLE_S ? 0u : poll_s)) {
@@ -434,7 +493,7 @@ static void on_rx(const struct sl_rx *rx)
         }
         break;
     case SM_OP_SET_POLL:
-        if (rx->len >= 3u) {
+        if (len >= 3u) {
             uint16_t v = (uint16_t)m[1] | ((uint16_t)m[2] << 8);
             if (v >= SM_POLL_S_MIN) {
                 poll_s = v;
@@ -444,14 +503,19 @@ static void on_rx(const struct sl_rx *rx)
         break;
     case SM_OP_WIPE:
         rf_rail_idle();
+        tk_forget();
         (void)idrec_erase();
         pm_chip_reset();
         break;
     case SM_OP_FLASH_DUMP:
-        if (rx->len >= 6u) {
+        if (len >= 6u) {
             uint32_t addr = (uint32_t)m[1] | ((uint32_t)m[2] << 8) | ((uint32_t)(m[3] & 0x7Fu) << 16);
             uint16_t n    = (uint16_t)m[4] | ((uint16_t)m[5] << 8);
             if (n > SM_DUMP_MAX) n = SM_DUMP_MAX;
+            uint32_t real = addr & FLASH_ADDR_MASK;
+            if (!(m[3] & SM_DUMP_NFC) && real < KEY_AREA_END && real + n > KEY_SLOT_A) {
+                break;                  /* never the key, whoever asks */
+            }
             if (n > 0u) {
                 dump_is_nfc = (m[3] & SM_DUMP_NFC) ? 1u : 0u;
                 dump_addr   = addr;
@@ -461,7 +525,7 @@ static void on_rx(const struct sl_rx *rx)
         }
         break;
     case SM_OP_NFC_WRITE:
-        handle_nfc_write(m, rx->len);
+        handle_nfc_write(m, len);
         break;
     default:
         break;
@@ -471,7 +535,7 @@ static void on_rx(const struct sl_rx *rx)
 static void on_done(const struct sl_done *done)
 {
     /* Ignore completions of our own FLASH_DATA replies while listening */
-    if (phase != PH_WAIT) {
+    if (tk_done(done->result) || phase != PH_WAIT) {
         return;
     }
 
@@ -494,7 +558,9 @@ static void on_done(const struct sl_done *done)
             return;
         }
         next_s = poll_s;
-        if (rsp->len >= SM_RSP_LEN && rsp->payload[SM_RSP_DELAY]) {
+        if (tk_pending() && next_s > 10u) {
+            next_s = 10u;               /* somebody is waiting for the next step */
+        } else if (rsp->len >= SM_RSP_LEN && rsp->payload[SM_RSP_DELAY]) {
             next_s = (uint16_t)rsp->payload[SM_RSP_DELAY] * 10u;
         }
     } else {
@@ -513,6 +579,7 @@ static void on_done(const struct sl_done *done)
 
 static void send_poll(void)
 {
+    tk_polled();
     uint32_t now = pm_ms();
     uint32_t awake_ms = now - awake_t0;
     active_total_ms += awake_ms;
@@ -622,6 +689,7 @@ int main(void)
         (void)idrec_save(node_id, 0u);
     }
     ganymede_diag.node_id = node_id;
+    tk_boot();                          /* is this tag locked to a server? */
 
     /* 3. NFC NTAG I2C probe */
     ganymede_diag.step = 3u;
@@ -682,6 +750,9 @@ int main(void)
             img_finish();
         }
         dump_step();
+        if (tk_busy()) {
+            tk_step();
+        }
 
         switch (phase) {
         case PH_POLL:
@@ -698,7 +769,7 @@ int main(void)
                 if (img_mode != IMG_NONE) img_abort();
                 if (fw_rx_active())       fw_rx_abort();
             }
-            if (img_mode == IMG_NONE && !dump_active && !fw_rx_active() && !ota_reboot_due
+            if (img_mode == IMG_NONE && !dump_active && !tk_busy() && !fw_rx_active() && !ota_reboot_due
                 && (uint32_t)(pm_ms() - listen_t0) > SHELF_LISTEN_MS) {
                 phase = PH_SLEEP;
                 ganymede_diag.phase = phase;

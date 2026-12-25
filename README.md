@@ -34,6 +34,11 @@ battery and the exact frame it is showing.*
   tag and the phone page side by side. Describe a change and the agent (Claude, OpenAI, DeepSeek or
   Mistral, with your own key) proposes files you can diff, try on the virtual tag, then accept or
   reject. Every save keeps a checkpoint to go back to.
+- **Join your smart home.** Over MQTT every tag shows up in Home Assistant and Gladys as a device: battery, signal, tap
+  events, a refresh button and the fields of its label. Or press **Link** next to a field to keep a Home Assistant
+  value on a tag, without an automation ([how](Documentation/integrations.md)).
+- **Keep your tags yours.** Hubs answer only the tags on your shelf, and a tag can be locked to your ShelfKit with a key
+  exchange, so a neighbour's system can't change it ([how](Documentation/wireless-security.md)).
 - **Look after the fleet.** Over-the-air firmware updates (16-bit for AX8052, 24-bit with CRC-32
   for >64 KB ARM boards), wireless ID assignment, flash read-back, factory reset, responsive
   planet-and-moon service labels tailored to each panel size, and per-tag battery history with a
@@ -165,6 +170,8 @@ address).
 | Hub firmware | **Galileo** (AX8052, 868 MHz) and **Juno** (CC2531 USB stick, 2.4 GHz IEEE 802.15.4 ch 25) working on hardware: relays polls, images, batches and flash read-backs over the same serial command channel |
 | OTA updates | **Working on hardware for both Europa and Ganymede.** SPI-flash staging with CRC & `SKBD` board-ID verification, real chip reset, flashed by each board's bootloader ([design](Documentation/ota-update.md), [Ganymede bring-up](Documentation/ganymede-bringup.md)) |
 | Server | Fleet, Queue, Logs, Diagnostics, Templates (label layouts with variables, drafted by AI and filled in per tag), Apps, Develop, Flash, Hubs and Settings screens; a tag inspector reachable from anywhere |
+| Smart home | Tags as devices in Home Assistant and Gladys over MQTT, apps with their sensors, events, buttons and settings, and template fields that follow a Home Assistant value |
+| Yours only | Hubs answer your own tags, new ones are offered on a card, and a tag can be locked to your ShelfKit with a key exchange |
 | InkServices | App SDK, per-app SQLite stores, timers, NFC-tap hooks, phone pages at `/tag/<ID>`, duplicate-push suppression; pill, weather, meds (medicine reminders), slogan and hello apps |
 | InkLayout | Layout language, renderer with overflow warnings, playground, model skill file, CLI (`python -m shelfkit.inklayout render`) |
 | Develop | In-browser editor, virtual tag and phone page, checkpoints, app variables and secrets, and an AI agent (your Claude or Mistral plan through their command line programs, or an API key for Claude, OpenAI, DeepSeek, Mistral) that proposes changes you review |
@@ -260,16 +267,17 @@ without the page.
 
 ### 5. Making a release
 
-`Release/` is git-ignored build output, so a release is a git tag plus four HEX files:
+`Release/` is git-ignored build output, so a release is a git tag plus the HEX and UF2 files on GitHub:
 
 ```bash
-python ShelfKit-Firmware/tooling/build-all.py --version 1.0.0   # names the files -1.0.0
-git tag -a v1.0.0 -m "ShelfKit 1.0.0" && git push origin main --tags
+git tag -a v1.2.0 -m "ShelfKit 1.2.0" && git push origin main v1.2.0
+gh release create v1.2.0 <files> --title "ShelfKit 1.2.0" --notes-file notes.md
 ```
 
-Attach `shelfkit-europa-1.0.0.hex`, `shelfkit-galileo-1.0.0.hex`, `bootloader-1.0.0.hex` and
-`shelfkit-europa-full-1.0.0.hex` to a GitHub release for that tag. The full bundle is the one to flash on a
-tag, because the app-only hex skips the bootloader. The `.map` files stay out.
+- The release has its own version. Each file is named after the firmware build in it (`shelfkit-europa-1.2.0-92.hex`);
+  a board that did not change keeps its older build.
+- Attach the files that ran on hardware, not a fresh build: SDCC's output differs by a few bytes from run to run.
+- Add a `-full-` bundle for each tag (bootloader and app, for the first flash) and `SHA256SUMS.txt`. The `.map` files stay out.
 
 ## Repository layout
 
@@ -288,7 +296,7 @@ tag, because the app-only hex skips the bootloader. The `.map` files stay out.
   enabled.
 - **Firmware**: keep the NFC link and fill in the tag's ID, poll faster for a minute after a tap,
   partial refresh, and more panel sizes than 152×296.
-- **Integrations**: Home Assistant over MQTT, webhooks, and a persistent job queue.
+- **Integrations**: webhooks, more link sources, and a persistent job queue.
 
 Deliberately out of scope: multi-user accounts, a drag-and-drop editor and a native mobile app. The
 web pages are the app.
@@ -302,6 +310,9 @@ web pages are the app.
 | [InkLayout.md](Documentation/InkLayout.md) | The layout language, renderer, skill file and status |
 | [plans/2026-11-11-inkservices.md](Documentation/plans/2026-11-11-inkservices.md) | The implementation plan, progress and roadmap |
 | [plans/2026-12-25-screen-sets.md](Documentation/plans/2026-12-25-screen-sets.md) | Future: several tags as one view of an app, the next taking what doesn't fit on the first |
+| [integrations.md](Documentation/integrations.md) | Home Assistant and Gladys: setup, examples, MQTT topics |
+| [wireless-security.md](Documentation/wireless-security.md) | Your own tags only: linking, locking, the recovery code, and how the key exchange works |
+| [plans/2026-12-25-security.md](Documentation/plans/2026-12-25-security.md) | The plan behind that, and what is left of it |
 | [wireless-link.md](Documentation/wireless-link.md) | Radio protocol, frame format, retries, image transfer |
 | [ota-update.md](Documentation/ota-update.md) | How an over-the-air update is stored, verified and applied |
 | [tag-identity.md](Documentation/tag-identity.md) | The identity record and flash sector map |

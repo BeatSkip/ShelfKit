@@ -7,6 +7,7 @@
     "../../platform/ax8052/shared/shelfhw",
     "../../platform/ax8052/shared/shelflink",
     "../../common/shelflink",
+    "../../common/shelfkey",
     "../../platform/ax8052/shared/shelfota",
     "../../platform/ax8052/shared/shelfid"
   ],
@@ -18,6 +19,7 @@
     "../../platform/ax8052/shared/shelfhw/inc",
     "../../common/shelflink",
     "../../common/shelflink/inc",
+    "../../common/shelfkey/inc",
     "../../platform/ax8052/shared/shelfota/inc",
     "../../platform/ax8052/shared/shelfid/inc"
   ],

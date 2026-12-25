@@ -179,6 +179,24 @@ void rf_rail_listen(void)
     }
 }
 
+bool rf_rail_noise(uint8_t *buf, uint16_t len)
+{
+    if (!rail_handle) {
+        return false;
+    }
+    /* not every radio can do this while it receives */
+    RAIL_RadioState_t was = RAIL_GetRadioState(rail_handle);
+    RAIL_Idle(rail_handle, RAIL_IDLE_ABORT, true);
+    uint16_t got = 0u;
+    for (uint8_t tries = 0u; tries < 20u && got < len; tries++) {
+        got = (uint16_t)(got + RAIL_GetRadioEntropy(rail_handle, buf + got, (uint16_t)(len - got)));
+    }
+    if (was & RAIL_RF_STATE_RX) {
+        rf_rail_listen();
+    }
+    return got >= len;
+}
+
 const struct rf_pkt *rf_rail_poll(void)
 {
     if (!rx_ready) {

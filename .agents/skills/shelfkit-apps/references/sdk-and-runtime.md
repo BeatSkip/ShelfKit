@@ -61,6 +61,19 @@ def update(tag): tag.data["wx"] = tag.fetch_json("https://api.open-meteo.com/v1/
 
 **`Canvas`** (for `@app.render`): `text(xy, s, size, color, bold, max_width)`, `wrap(...)`, `rect(box, fill, outline)`, `line(points)`, `paste(image, xy)`, plus `canvas.image`/`canvas.draw` (PIL). Text is 1-bit and clipped to the canvas.
 
+**The smart home** (Home Assistant, Gladys). Nothing of an app is seen there until the owner shares it (Settings > Smart home); then its buttons, texts and settings are too.
+
+```python
+app.event("taken", "Medicine taken")            # something an automation can start on
+
+@app.sensor("Pills left", unit="pills")         # type="number" (default), "text" or "yesno"; None = unknown
+def pills_left(tag): return tag.state.get("n")  # only reads; runs after each action, timer and redraw, and once a minute
+
+@app.button("Take one")
+def take(tag):
+    tag.emit("taken", count=1)                  # from buttons, texts, taps and timers; not from data or render
+```
+
 **Controls a phone can use:** only `button` and `text_input`. There is no checklist, select, number, date or confirmation control yet.
 
 **Config fields:** `app.config_field(key, label, default, type=, options=, min=, max=, step=, help=)`.

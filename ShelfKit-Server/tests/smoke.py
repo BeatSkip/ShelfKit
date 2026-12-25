@@ -982,6 +982,8 @@ def main() -> int:
         hex_lines = [":020000040000FA", ":10000000" + "00" * 16 + "F0", ":00000001FF"]
         app_hex = tmp / "tag-app.hex"
         app_hex.write_text("\n".join(hex_lines) + "\n")
+        # the reset vector goes as a record of its own (flasher._split_vector)
+        sent_lines = [hex_lines[0], ":03000000000000FD", ":0D000300" + "00" * 13 + "F0", hex_lines[2]]
         full_hex = tmp / "tag-full-test.hex"
         full_hex.write_text("\n".join(hex_lines) + "\n")
         tag_pane = app.keys[1]
@@ -992,7 +994,7 @@ def main() -> int:
         check("the serial flash finishes", done["result"] == "ok", done)
         check("every serial step is done", all(x["state"] == "done" for x in done["steps"]),
               done["steps"])
-        check("the hex lines reached the bootloader", PORTS["SMOKE2"].hex_lines == hex_lines,
+        check("the hex lines reached the bootloader", PORTS["SMOKE2"].hex_lines == sent_lines,
               PORTS["SMOKE2"].hex_lines)
         check("the bootloader was told to run", PORTS["SMOKE2"].booted)
         check("the pane is open again afterwards", app.panes[tag_pane].worker.is_open)
@@ -1006,13 +1008,13 @@ def main() -> int:
         check("a serial flash starts on a port no pane uses", started.get("ok") is True, started)
         done = wait_flash()
         check("the flash on a free port finishes", done["result"] == "ok", done)
-        check("its hex lines reached that port", PORTS["SMOKE9"].hex_lines == hex_lines,
+        check("its hex lines reached that port", PORTS["SMOKE9"].hex_lines == sent_lines,
               PORTS["SMOKE9"].hex_lines)
         PORTS["SMOKE2"].hex_lines = []
         post("/api/flash", {"method": "serial", "path": str(app_hex), "port": "smoke2"})
         done = wait_flash()
         check("a flash on a pane's port goes through that pane",
-              done["result"] == "ok" and PORTS["SMOKE2"].hex_lines == hex_lines
+              done["result"] == "ok" and PORTS["SMOKE2"].hex_lines == sent_lines
               and app.panes[tag_pane].worker.is_open, done)
 
         # moving a pane to another port; the hub's port is refused

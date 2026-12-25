@@ -406,6 +406,9 @@
     if (phone.length) out.push(appCard("On the phone page", phone.join("<br>")));
     if (a.has_on_tap) out.push(appCard("When the tag is tapped", "The tag reports it over the radio: runs the app, no phone page needed"));
     if (a.has_on_open) out.push(appCard("When a phone opens the page", "Runs the app as the phone page opens"));
+    const home = [...(a.sensors || []).map((x) => esc(x.label) + (x.unit ? ` (${esc(x.unit)})` : "")),
+      ...(a.events || []).map((x) => `When it happens: ${esc(x.label)}`)];
+    if (home.length) out.push(appCard("For your smart home", `${home.join("<br>")}<br>Share the app in Settings › Smart home`));
     const timers = [...new Set((a.timers || []).map((x) => `Every ${everyText(x.minutes)}`))];
     out.push(appCard("Timers", timers.length ? timers.join("<br>") : "None: redraws when someone uses the phone page"));
     out.push(orientCard(a));

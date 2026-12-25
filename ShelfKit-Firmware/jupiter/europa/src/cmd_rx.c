@@ -11,12 +11,14 @@
 
 #include "flash.h"
 #include "fw_rx.h"
+#include "keys.h"
 #include "nfc_cfg.h"
 #include "scratch.h"
 #include "shelfhw.h"
 #include "shelf_id.h"
 #include "shelflink.h"
 #include "shelfmsg.h"
+#include "tagkey.h"
 
 #define dump_frame (scratch.misc.dump_frame)
 
@@ -59,8 +61,14 @@ uint8_t fw_rx_data(const uint8_t __xdata *msg, uint8_t len) __reentrant
             log_puts("dump bad len\r\n");
             break;
         }
-        if (!(msg[3] & SM_DUMP_NFC))
+        if (!(msg[3] & SM_DUMP_NFC)) {
+            /* never the key, whoever asks */
+            if ((uint16_t)dump_addr >= KEY_AREA || (uint16_t)dump_addr + dump_left > KEY_AREA) {
+                log_puts("dump refused\r\n");
+                break;
+            }
             extflash_open();
+        }
         dump_fail = 0;
         dump_active = 1;
         log_puts("dump ");
@@ -71,6 +79,7 @@ uint8_t fw_rx_data(const uint8_t __xdata *msg, uint8_t len) __reentrant
         break;
     case SM_OP_WIPE:
         log_puts("factory reset\r\n");
+        tk_forget();
         (void)shelf_id_factory_reset();
         ota_cpu_reset();
         break;
@@ -138,13 +147,15 @@ uint8_t fw_rx_data(const uint8_t __xdata *msg, uint8_t len) __reentrant
 
 uint8_t fw_dump_active(void)
 {
-    return (uint8_t)((dump_active && dump_active != 3) || ota_mc_report_pending());
+    return (uint8_t)((dump_active && dump_active != 3) || ota_mc_report_pending() || tk_busy());
 }
 
 void fw_dump_step(void) __reentrant
 {
     uint8_t n, i;
 
+    if (tk_busy())
+        tk_step();
     if (dump_active != 1 || sl_busy())
         return;
     n = (dump_left > SM_DUMP_CHUNK) ? SM_DUMP_CHUNK : (uint8_t)dump_left;
@@ -170,7 +181,7 @@ void fw_dump_step(void) __reentrant
 
 uint8_t fw_dump_done(uint8_t result)
 {
-    if (ota_mc_report_done(result))
+    if (tk_done(result) || ota_mc_report_done(result))
         return 1;
     if (dump_active != 2)
         return 0;

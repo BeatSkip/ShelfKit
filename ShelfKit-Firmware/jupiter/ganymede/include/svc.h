@@ -22,4 +22,7 @@ struct svc_params {
 /* Renders the upright 800x480 BWRY service screen directly into the E2741QS0B3 panel. */
 bool svc_draw(const struct svc_params *p, struct epd_info *out);
 
+/* The four digits (0..9) of a binding, as big as they fit. */
+bool svc_draw_code(const uint8_t code[4], int8_t temp_c, struct epd_info *out);
+
 #endif /* SVC_H */

@@ -37,7 +37,7 @@ const FILTERS = [
 const JOB_LABEL = {
   image: "Image", service: "Service label", firmware: "Firmware", id: "New ID",
   wipe: "Factory reset", read: "Flash read", interval: "Ping interval",
-  nfc: "NFC link", rail: "Power mode",
+  nfc: "NFC link", rail: "Power mode", lock: "Lock", unlock: "Unlock",
 };
 const JOB_STATE = {
   pending: "Waiting for the tag", running: "Running", done: "Done", failed: "Failed",
@@ -284,6 +284,7 @@ const ui = {
   setAxsdb: $("set-axsdb"),
   setPublicUrl: $("set-public-url"),
   setHubLed: $("set-hub-led"),
+  setOwnOnly: $("set-own-only"),
   setAxsdbState: $("set-axsdb-state"),
 
   navFlash: $("nav-flash"),
@@ -540,7 +541,8 @@ function tagRows() {
     const seen = detail.seen;
     // A tag told to check in every 30 minutes or 2 hours is not late after 5: the
     // limits stretch with the interval it acknowledged (one missed check-in = late,
-    // two = silent), and never drop below the ones in Settings.
+    // two = silent), and never drop below the ones in Settings. App.presence() has the
+    // same rule for the smart home: change them together.
     const pollS = detail.poll_s || detail.poll_default_s || 300;
     const lateAfter = Math.max(prefs.late_after_s, pollS * 1.1 + 30);
     const silentAfter = Math.max(prefs.silent_after_s, pollS * 2.1 + 30);
@@ -1516,7 +1518,45 @@ function renderFilters(all) {
   });
 }
 
+/** Tags the hubs heard but don't answer: a new one of ours, or the neighbour's. */
+function renderNearby() {
+  const others = state.others || [];
+  const box = $("fleet-nearby");
+  const fresh = others.filter((x) => !x.ignored).length;
+  box.hidden = !others.length;
+  const sig = JSON.stringify(others.map((x) => [x.id, x.board, x.ignored, Math.round((x.rssi || 0) / 5), Math.floor(x.seen / 60)]));
+  if (signatures.nearby === sig) return;
+  signatures.nearby = sig;
+  setText($("nearby-title"), fresh ? `${plural(fresh, "tag")} nearby ${fresh === 1 ? "is" : "are"} not on your shelf`
+    : `${plural(others.length, "tag")} nearby you said ${others.length === 1 ? "is" : "are"} not yours`);
+  if (!state.tags.length && fresh) box.open = true;      // the first tag of a new system
+  $("nearby-list").replaceChildren(...others.map((x) => {
+    const li = document.createElement("li");
+    const text = document.createElement("span");
+    const name = x.board_name || "Tag";
+    text.textContent = `${name} ${x.id} · ${x.rssi == null ? "signal unknown" : `${x.rssi} dBm`} · `
+      + (x.seen < 60 ? "just now" : `${minutesText(x.seen)} ago`) + (x.ignored ? " · not mine" : "");
+    const add = document.createElement("button");
+    add.type = "button";
+    add.textContent = "Add";
+    add.addEventListener("click", async () => {
+      add.disabled = true;
+      try {
+        const reply = await postJSON("/api/tags/add", { id: x.id });
+        toast(`${x.id} is on your shelf. It gets its first picture after its next check-in.`);
+        if (reply.state) render(reply.state);
+      } catch (err) {
+        add.disabled = false;
+        toast(`Couldn't add ${x.id}: ${err.message}`, "bad");
+      }
+    });
+    li.append(text, add);
+    return li;
+  }));
+}
+
 function renderFleet() {
+  renderNearby();
   const all = tagRows();
   const rows = visibleRows();
   // drop selections of tags that have been forgotten or renamed
@@ -3417,6 +3457,7 @@ function showSettingsTab(name) {
   }
   ui.settingsActions.hidden = !FORM_TABS.has(name);
   if (name === "ai" && window.aiSettingsShown) window.aiSettingsShown();   // develop.js
+  if (name === "smarthome" && window.smartHomeShown) window.smartHomeShown();   // integrations.js
   if (name === "develop" && window.devConfigShown) window.devConfigShown(); // develop.js
   if (name === "gpio") loadGpio();
 }
@@ -3881,6 +3922,7 @@ function loadSettingsForm() {
   ui.setAxsdb.value = prefs.axsdb_path || "";
   ui.setPublicUrl.value = prefs.public_url || "";
   ui.setHubLed.checked = prefs.hub_led !== false;
+  ui.setOwnOnly.checked = prefs.own_only !== false;
   ui.setHubBand.value = prefs.hub_band || "auto";
   fillHubProfiles();
   ui.setHubRadio.value = String(prefs.hub_radio ?? 0);
@@ -3940,6 +3982,7 @@ function settingsFromForm() {
   out.axsdb_path = ui.setAxsdb.value.trim();
   out.public_url = ui.setPublicUrl.value.trim();
   out.hub_led = ui.setHubLed.checked;
+  out.own_only = ui.setOwnOnly.checked;
   out.hub_band = ui.setHubBand.value;
   out.hub_radio = Number(ui.setHubRadio.value);
   return out;
@@ -4032,6 +4075,7 @@ function draw() {
   else if (screen === "flash") renderFlash();
   else if (screen === "diagnostics" && window.renderDiag) window.renderDiag();   // diag.js
   renderInspector();
+  if (window.renderLocks) window.renderLocks();     // locks.js
 }
 
 // ── polling ────────────────────────────────────────────────────────────────

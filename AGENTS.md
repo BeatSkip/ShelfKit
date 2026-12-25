@@ -10,7 +10,7 @@ Use the `shelfkit_*` tools to look at or control tags and hubs. Start with `shel
 
 | Tool | For |
 |---|---|
-| `shelfkit_status`, `shelfkit_tag_detail`, `shelfkit_fleet_power`, `shelfkit_hub_log`, `shelfkit_list_firmware` | looking; changes nothing |
+| `shelfkit_status`, `shelfkit_tag_detail`, `shelfkit_fleet_power`, `shelfkit_hub_log`, `shelfkit_list_firmware`, `shelfkit_integrations` | looking; changes nothing |
 | `shelfkit_tag_action` | service label, check-in interval, wireless firmware update (`ota`), NFC link, cancel queue |
 | `shelfkit_hub_ping`, `shelfkit_hub_send` | talking to a hub |
 | `shelfkit_flash_serial` | flashing an AX8052 board by cable |
@@ -46,8 +46,9 @@ how to flash each board: `Documentation/fleet/<name>.md`. Tags are named by a 4-
 |---|---|
 | `ShelfKit-Server/shelfkit/` | the server: `app.py` (core), `webapp.py` (HTTP API, listed at the top), `static/` (web page) |
 | `ShelfKit-Server/shelfkit/inkservices/`, `inklayout/` | the app system and its screen language |
+| `ShelfKit-Server/shelfkit/integrations/` | Home Assistant and Gladys (MQTT), linked fields: `Documentation/integrations.md` |
 | `ShelfKit-Server/inkapps/` | the apps themselves |
-| `ShelfKit-Firmware/common/shelflink/` | the radio protocol shared by all tags and hubs |
+| `ShelfKit-Firmware/common/shelflink/`, `common/shelfkey/` | the radio protocol shared by all tags and hubs; a tag's lock: `Documentation/wireless-security.md` |
 | `ShelfKit-Firmware/tooling/` | build, flash and update scripts |
 | `Release/` | built firmware, not in git |
 | `Documentation/` | everything else; the index is at the end of `README.md` |
@@ -75,6 +76,8 @@ Tests are plain scripts, not pytest, and need no hardware. On Linux it is `.venv
 - Never restore `version.json` or `build-log.md` from git: tags in use carry those numbers.
 - Never send a `-full-` image over the air or through the serial bootloader. It is for a first flash only.
 - A hub and its tags must keep the same radio settings (band and profile): change them together.
+- Commands to a tag go through `App._send_frame`/`_send_batch`: those seal them when the tag is locked. The key exchange must stay
+  the same in `common/shelfkey/tagkey.c` and `shelfkit/tagkeys.py`.
 - 868/915 MHz is a setting of Europa, Callisto and Galileo. `build-all.py --band eu|us` sets the default.
 - The server parses the hub's log lines, so keep their format.
 - `ShelfKit-Server/data/` is the owner's live database, with API keys in it. Never print its settings;

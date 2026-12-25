@@ -26,6 +26,8 @@
 #include "spi.h"
 #include "img_rx.h"
 #include "eco_rx.h"
+#include "scratch.h"
+#include "tagkey.h"
 
 /* The hub can be busy with another tag's poll or a retry for a few seconds, so a
  * short gap is normal mid-transfer. 10 s aborted a half-sent image when the link
@@ -117,6 +119,7 @@ static void on_begin(void)
     expect = 0;
     zgot = 0;
     active = 1;
+    tk_img_start();
     log_puts("img panel open\r\n");
 }
 
@@ -164,6 +167,14 @@ static void on_zend(void)
         return;
     }
     r_t0 = (uint16_t)wtimer0_curtime();
+    tk_img_add();                       /* ZEND, then the file it ends: while the hub waits */
+    if (tk_locked())
+        for (off = 0; off < eco_len; off += n) {
+            n = (uint8_t)((eco_len - off > 128u) ? 128u : (eco_len - off));
+            sk_p = eco_buf + off;
+            sk_n = n;
+            sk_mac_add();
+        }
     if (eco_decode()) {
         expect = EPD_PLANE_BYTES;       /* the whole plane went to the panel */
         r_dt = (uint16_t)((uint16_t)wtimer0_curtime() - r_t0);
@@ -208,6 +219,7 @@ static void on_chunk(void)
 
     epd_stream_write(msg + SM_IMG_HDR, n);
     expect += n;
+    tk_img_add();
 }
 
 /* The waveform is over (or never started): report it, and power the panel down only
@@ -262,19 +274,29 @@ static void refresh_cb(struct wtimer_desc __xdata *desc)
     wtimer0_addabsolute(desc);
 }
 
+static void refresh_start(void)
+{
+    log_puts("img refresh\r\n");
+    r_t0 = (uint16_t)wtimer0_curtime();
+    r_seen = 0;
+    r_n = 0;
+    r_parked = 0;
+    refreshing = 1;
+    epd_refresh_begin();
+    refresh_timer.handler = refresh_cb;
+    refresh_timer.time = REFRESH_TICK;
+    wtimer0_addrelative(&refresh_timer);
+}
+
 static void on_end(void)
 {
     if (active && plane == SM_PLANE_RED && expect == EPD_PLANE_BYTES) {
-        log_puts("img refresh\r\n");
-        r_t0 = (uint16_t)wtimer0_curtime();
-        r_seen = 0;
-        r_n = 0;
-        r_parked = 0;
-        refreshing = 1;
-        epd_refresh_begin();
-        refresh_timer.handler = refresh_cb;
-        refresh_timer.time = REFRESH_TICK;
-        wtimer0_addrelative(&refresh_timer);
+        if (tk_img_ok()) {
+            refresh_start();
+        } else {
+            last_st = SM_IMG_ST_BROKEN;     /* not the picture our server sent */
+            last_ds = 0;
+        }
     } else {
         log_puts("img incomplete, plane=");
         log_dec(plane);
@@ -283,6 +305,72 @@ static void on_end(void)
         log_nl();
     }
     abort_transfer();
+}
+
+/* ── the code of a binding (tagkey.c), as four big seven-segment digits ── */
+
+#define CODE_ROW    (EPD_W / 8u)            /* bytes a row */
+#define CODE_CELL   ((CODE_ROW - 1u) / 4u)  /* a digit and the gap after it */
+#define CODE_H      64u
+#define CODE_BAR    7u                      /* rows of a horizontal bar */
+#define CODE_TOP    ((EPD_H - CODE_H) / 2u)
+#define code_row    (scratch.misc.nfc_buf)
+
+/* bit 0 = a (top), 1 = b, 2 = c, 3 = d (bottom), 4 = e, 5 = f, 6 = g (middle) */
+static const uint8_t __code seven[10] = {
+    0x3F, 0x06, 0x5B, 0x4F, 0x66, 0x6D, 0x7D, 0x07, 0x7F, 0x6F
+};
+static uint16_t __xdata c_y;
+static uint8_t __xdata c_d, c_bits, c_on;
+
+static void code_line(void)
+{
+    uint8_t i, at;
+
+    for (i = 0; i < CODE_ROW; i++)
+        code_row[i] = 0xFF;                 /* 1 = white */
+    if (c_y < CODE_TOP || c_y >= CODE_TOP + CODE_H)
+        return;
+    i = (uint8_t)(c_y - CODE_TOP);
+    if (i < CODE_BAR)
+        c_on = 0x01;
+    else if (i >= CODE_H - CODE_BAR)
+        c_on = 0x08;
+    else if (i >= (CODE_H - CODE_BAR) / 2u && i < (CODE_H + CODE_BAR) / 2u)
+        c_on = 0x40;
+    else
+        c_on = 0;
+    for (c_d = 0; c_d < 4; c_d++) {
+        c_bits = seven[tk_code[c_d]];
+        at = (uint8_t)(1u + c_d * CODE_CELL);
+        if (c_bits & c_on)
+            for (i = 0; i < CODE_CELL - 1u; i++)
+                code_row[at + i] = 0x00;
+        i = (c_y < CODE_TOP + CODE_H / 2u) ? 0x20 : 0x10;
+        if (c_bits & i)
+            code_row[at] &= 0x0F;           /* f / e: the left 4 pixels */
+        i = (c_y < CODE_TOP + CODE_H / 2u) ? 0x02 : 0x04;
+        if (c_bits & i)
+            code_row[at + CODE_CELL - 2u] &= 0xF0;
+    }
+}
+
+void img_show_code(void)
+{
+    if (refreshing)
+        return;
+    on_begin();
+    for (c_y = 0; c_y < EPD_H; c_y++) {
+        code_line();
+        epd_stream_write(code_row, (uint8_t)CODE_ROW);
+    }
+    epd_stream_begin(0x13);
+    for (c_d = 0; c_d < CODE_ROW; c_d++)
+        code_row[c_d] = 0xFF;
+    for (c_y = 0; c_y < EPD_H; c_y++)
+        epd_stream_write(code_row, (uint8_t)CODE_ROW);
+    refresh_start();
+    active = 0;
 }
 
 uint8_t img_rx_data(const uint8_t __xdata *payload, uint8_t len)

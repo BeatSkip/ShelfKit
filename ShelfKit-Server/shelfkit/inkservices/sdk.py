@@ -89,6 +89,36 @@ class Timer:
         return {"id": self.id, "minutes": self.minutes}
 
 
+SENSOR_TYPES = ("number", "text", "yesno")
+SENSOR_TEXT_MAX = 255           # what Home Assistant takes
+
+
+@dataclass
+class Sensor:
+    id: str
+    label: str
+    type: str
+    unit: str
+    fn: Callable
+
+    def read(self, tag):
+        """What the app says now: a number, a text or True/False; None = unknown."""
+        value = self.fn(tag)
+        if value is None:
+            return None
+        if self.type == "yesno":
+            return bool(value)
+        if self.type == "text":
+            return str(value)[:SENSOR_TEXT_MAX]
+        number = float(value)
+        if not math.isfinite(number):
+            raise ValueError(f"sensor {self.id!r}: {value!r} is not a number")
+        return int(number) if number.is_integer() else number
+
+    def as_dict(self) -> dict:
+        return {"id": self.id, "label": self.label, "type": self.type, "unit": self.unit}
+
+
 FIELD_TYPES = ("text", "time", "date", "number", "choice", "toggle")
 _ON, _OFF = ("true", "1", "yes", "on"), ("false", "0", "no", "off")
 
@@ -179,11 +209,27 @@ class TagContext:
     tokens: Callable | None = None          # name -> str | None; Settings > AI services
     vars: dict = field(default_factory=dict)   # the app's variables (Develop > Settings)
     secrets: Callable | None = None         # name -> str | None; the app's secrets, then API tokens
+    events: dict | None = None              # the app's declared events: id -> label (None: not checked)
+    emitted: list = field(default_factory=list)     # [(event id, details)], picked up by the host
 
     def log(self, msg: str) -> None:
         """A line in the app's log (Apps tab), stamped with the tag's id by the host."""
         self.logs.append([time.time(), str(msg)])
         del self.logs[:-LOG_KEEP]
+
+    def emit(self, event: str, **details) -> None:
+        """Tell the smart home that something happened: an event declared with app.event().
+        details are a few extra values (text, numbers, yes/no) an automation can use. For
+        buttons, texts, taps and timers; in @app.data or @app.render it does nothing, because
+        those run on every redraw. Nobody hears it unless the owner shares the app
+        (Settings > Smart home), and it is not kept for later."""
+        if self.events is not None and event not in self.events:
+            raise ValueError(f"event {event!r} is not declared: add app.event({event!r}, \"...\")")
+        for name, value in details.items():
+            if name == "event_type" or not isinstance(value, (str, int, float, bool, type(None))):
+                raise ValueError(f"emit({event!r}): {name} has to be a text, a number or yes/no")
+        self.emitted.append((event, details))
+        self.log(f"event {event}" + "".join(f" {k}={v}" for k, v in details.items()))
 
     def fetch_json(self, url: str, params: dict | None = None, timeout: float = 10.0):
         """GET a JSON web API. Use it from @app.every or a button, never from
@@ -284,6 +330,8 @@ class InkApp:
         self.controls: list[Control] = []
         self.config_fields: list[ConfigField] = []
         self.timers: list[Timer] = []
+        self.sensors: list[Sensor] = []
+        self.events: dict[str, str] = {}        # id -> label
 
     # ── declarations ───────────────────────────────────────────────────────
     def config_field(self, key: str, label: str = "", default: str | bool = "", type: str = "text",  # noqa: A002
@@ -423,6 +471,36 @@ class InkApp:
         """@app.text_input("Message"): fn(tag, text) runs when text is sent."""
         return self._add("text", label, id, placeholder)
 
+    # ── the smart home (Home Assistant, Gladys) ────────────────────────────
+    @staticmethod
+    def _name(what: str, name: str) -> str:
+        if not re.fullmatch(r"[a-z][a-z0-9_]{0,39}", name):
+            raise ValueError(f"{what} id {name!r}: use lower-case letters, digits and _, a letter first")
+        return name
+
+    def sensor(self, label: str, unit: str = "", type: str = "number", id: str | None = None):  # noqa: A002
+        """@app.sensor("Pills left", unit="pills"): fn(tag) returns a value the smart home can
+        see and use. type is "number", "text" or "yesno"; None means unknown. Like @app.data
+        it only reads: it runs again after every action, timer and redraw, and once a minute.
+        Only seen when the owner shares the app (Settings > Smart home)."""
+        if type not in SENSOR_TYPES:
+            raise ValueError(f"sensor {label!r}: type is one of {', '.join(SENSOR_TYPES)}")
+        sid = self._name("sensor", id or slug(label).replace("-", "_"))
+
+        def deco(fn: Callable) -> Callable:
+            if any(s.id == sid for s in self.sensors):
+                raise ValueError(f"sensor {sid!r} declared twice in app {self.id!r}")
+            self.sensors.append(Sensor(sid, label, type, unit, fn))
+            return fn
+        return deco
+
+    def event(self, id: str, label: str = "") -> None:  # noqa: A002
+        """app.event("pill_taken", "Pill taken"): something that can start an automation.
+        Say that it happened with tag.emit("pill_taken")."""
+        if self._name("event", id) in self.events:
+            raise ValueError(f"event {id!r} declared twice in app {self.id!r}")
+        self.events[id] = label or id.replace("_", " ").capitalize()
+
     # ── lookups ────────────────────────────────────────────────────────────
     def action(self, action_id: str) -> Control | None:
         return next((c for c in self.controls if c.id == action_id), None)
@@ -438,4 +516,6 @@ class InkApp:
                 "has_on_tap": self.on_tap_fn is not None,
                 "orientation": self.orientation,
                 "has_page": self.page_fn is not None,
+                "sensors": [s.as_dict() for s in self.sensors],
+                "events": [{"id": i, "label": label} for i, label in self.events.items()],
                 "timers": [t.as_dict() for t in self.timers]}

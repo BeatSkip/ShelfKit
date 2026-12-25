@@ -1,0 +1,118 @@
+# Smart home: Home Assistant and Gladys
+
+Two ways, which work separately. Both are set up under **Settings › Smart home**, and both are off until you do.
+
+| You want | Use | Needs |
+|---|---|---|
+| A sensor's value on a tag | **Link** a template field | Home Assistant's address and a token |
+| Tags in your smart home: battery alerts, react to a tap, set a tag from an automation | **MQTT devices** | An MQTT broker, such as Home Assistant's Mosquitto add-on |
+
+## A Home Assistant value on a tag
+
+1. In Home Assistant: your profile › Security › Long-lived access tokens › Create token. ShelfKit only reads, but a token can
+   do whatever its user can, so a separate user that is no administrator is safest.
+2. In ShelfKit: Settings › Smart home › *Values from Home Assistant on a tag*: address and token, **Test**, **Save**.
+3. Open a tag's **Template** and press **Link** under a field. Search the entity, pick its state or an attribute, choose the rounding, **Apply**.
+
+ShelfKit looks once a minute, and right after a tap. If Home Assistant is away, the tag keeps its last value; after an hour that is in the Logs.
+A linked field can't be typed in or set over MQTT until you unlink it. Another template or an app on the tag ends its links.
+
+While this is set up, anyone who can open the ShelfKit page can search your Home Assistant entities and see their values.
+
+## Tags as devices
+
+1. In ShelfKit: Settings › Smart home › *Tags in Home Assistant and Gladys*: the broker's address, user and password. **Test connection**, then **Save and connect**.
+2. **Home Assistant** needs its MQTT integration on the same broker. The tags appear by themselves under Settings › Devices.
+3. **Gladys** (4.86 or newer, according to its forum) needs its MQTT integration on the same broker. Accept each tag in the MQTT discovery tab.
+
+| | Home Assistant | Gladys |
+|---|---|---|
+| Battery, voltage, signal, temperature | yes | yes |
+| Checking in (is the tag alive?) | yes | yes |
+| Refresh button, yes/no fields | yes | yes |
+| Firmware, last check-in, what it shows, picture | yes | no |
+| Text, number, choice and date fields | yes | no: a scene with *Send an MQTT message* |
+| Tap on the tag, button on its phone page | event entity | no: a scene with *MQTT message received* |
+| A shared app: number and yes/no sensors, buttons, on/off settings | yes | yes |
+| A shared app: text sensors, texts to send, its other settings | yes | no |
+| A shared app: its events | event entity | no: a scene with *MQTT message received* |
+
+Gladys copies a tag's setup when you accept it. After giving the tag another template, add it again there.
+Taps come from Europa and Callisto, and not in battery saver mode.
+
+### Examples
+
+Home Assistant, a tap on tag `B0CD` switches a lamp (or pick the *Tapped* entity in the automation editor):
+
+```yaml
+triggers:
+  - trigger: mqtt
+    topic: shelfkit/tag/B0CD/event
+    value_template: "{{ value_json.event_type }}"
+    payload: tap
+actions:
+  - action: light.toggle
+    target: { entity_id: light.kitchen }
+```
+
+Home Assistant, several fields at once:
+
+```yaml
+actions:
+  - action: mqtt.publish
+    data:
+      topic: shelfkit/tag/B0CD/set
+      payload: '{"title": "Milk", "price": 1.29}'
+```
+
+Gladys, one field: a scene with *Send an MQTT message*, topic `shelfkit/tag/B0CD/set/title`, message `Milk`.
+
+### Apps
+
+Tick an app under **Settings › Smart home** to share it. What it offers depends on the app: sensors, events, its buttons and its settings.
+The bundled *meds* app has "Medicine due", "Times left today" and the event "Medicine taken", so a reminder or a lamp can follow the medicine box.
+In your own app: [`@app.sensor`, `app.event` and `tag.emit`](../.agents/skills/shelfkit-apps/references/sdk-and-runtime.md).
+
+## How often a tag changes
+
+Every picture costs battery. The first change from outside is drawn at once. After that a tag gets at most one picture per
+**15 minutes** (a setting), with the newest values. Exceptions: 30 seconds after a tap, `"_urgent": true` in a message, and *Update the tag right away* on
+a link. What you change in ShelfKit itself is never held back. The tag then shows it at its next check-in, up to about 5 minutes later.
+
+## Topics
+
+`shelfkit` is the prefix, a setting. `B0CD` is the tag's id.
+
+| Topic | Holds |
+|---|---|
+| `shelfkit/status` | `online` / `offline` for the server |
+| `shelfkit/tag/B0CD/availability` | `online` / `offline`; offline after two missed check-ins |
+| `shelfkit/tag/B0CD/state` | JSON: `battery` (%), `voltage`, `rssi`, `temperature`, `last_seen`, `firmware`, `screen`, `picture` (`waiting`, `sent`, `shown`, `failed`) |
+| `shelfkit/tag/B0CD/values` | JSON: the template's fields; yes/no as `ON` / `OFF` |
+| `shelfkit/tag/B0CD/image` | PNG of the picture it was last sent |
+| `shelfkit/tag/B0CD/event` | not retained: `{"event_type": "tap"}`, `{"event_type": "button", "button": "took"}` |
+| `shelfkit/tag/B0CD/set` | **in:** JSON with field names, optional `"_urgent": true` |
+| `shelfkit/tag/B0CD/set/title` | **in:** one field as plain text |
+| `shelfkit/tag/B0CD/sensors` | JSON: what the shared app on this tag measures |
+| `shelfkit/tag/B0CD/event/taken` | not retained: the app's event `taken`, `{"event_type": "taken", ...}` with the app's details |
+| `shelfkit/tag/B0CD/do/take` | **in:** press the app's button `take`, or send a text to its text field |
+| `shelfkit/tag/B0CD/refresh` | **in:** send the picture again (once a minute at most) |
+
+Field names are the template's variable names. For a shared app `values` and `set` hold its settings. Retained messages on the **in** topics are ignored. A message that can't be used is in the Logs, with the reason.
+
+A tag keeps its place in Home Assistant when you change its alias or its id. After a factory reset, or *Forget*, it is a new device.
+
+## Privacy and safety
+
+- **Apps are not shared** until you tick them: no name, picture, sensors, events, settings or buttons. **Templates are shared** until you untick them.
+- Nothing from outside can flash, update, wipe, rename or delete a tag, or change its radio. There is no code for it.
+- Anyone who can write to the broker can set your template fields. Give ShelfKit its own broker account, with write access to `shelfkit/#` and
+  `homeassistant/device/#`, and read access to `shelfkit/#` and `homeassistant/status`.
+- The password and token are plain text in ShelfKit's database. The page never gets them back, and they are not sent to a changed address.
+- TLS checks the broker's certificate, so a self-made one has to be trusted by the computer ShelfKit runs on.
+- **Remove all tags from the smart home** clears everything ShelfKit put on the broker.
+
+## In the code
+
+`ShelfKit-Server/shelfkit/integrations/` (start at `service.py`), `static/integrations.js`, `tests/integrations_test.py`. The API is listed in `integrations/web.py`.
+Why it is built this way, and what may follow (webhooks, other link sources): [the plan](plans/2026-12-25-integrations.md).

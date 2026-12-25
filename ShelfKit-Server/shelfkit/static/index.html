@@ -141,9 +141,16 @@
 
       <div class="empty-wall" id="fleet-empty" hidden>
         <div class="empty-rail"></div>
-        <p>Tags join the shelf the first time the hub hears them. A tag checks in about every
-          two minutes, so a new one can take a little while to appear.</p>
+        <p>A new tag appears below at its first check-in. That can take five minutes, or tap it with a
+          phone. With older hub firmware it joins the shelf by itself.</p>
       </div>
+
+      <details class="nearby" id="fleet-nearby" hidden>
+        <summary id="nearby-title"></summary>
+        <p class="hint">Your hubs heard these tags but don't answer them. Add a tag only if it is yours: it
+          could be your neighbour's.</p>
+        <ul id="nearby-list"></ul>
+      </details>
 
       <div class="fleet-foot">
         <button id="fleet-forget-stale" class="quiet" type="button"
@@ -806,6 +813,7 @@
         <button type="button" role="tab" data-tab="axsdb">USB debugger</button>
         <button type="button" role="tab" data-tab="gpio" id="settings-gpio-tab" hidden>Raspberry Pi GPIO</button>
         <button type="button" role="tab" data-tab="aliases">Aliases and shelves</button>
+        <button type="button" role="tab" data-tab="smarthome">Smart home</button>
         <button type="button" role="tab" data-tab="ai">AI services</button>
         <button type="button" role="tab" data-tab="develop">Develop</button>
       </div>
@@ -847,6 +855,23 @@
           <p class="hint">Sent to the hub when its port opens, after it resets, and when you save.
             The blue start-up flash and the red error blink stay on. Older hub firmware
             ignores it: flash the current shelfkit-galileo image to use this.</p>
+          <label class="check"><input id="set-own-only" type="checkbox"> Answer only my own tags</label>
+          <p class="hint">Keeps two ShelfKit systems near each other apart. New tags wait under the shelf until you
+            add them. Needs hub firmware 1.2.0-91 or newer; an older hub answers every tag.</p>
+          <div class="keys-box">
+            <h3>Recovery code for locked tags</h3>
+            <p class="hint">A locked tag only takes changes from this ShelfKit. If its database is ever lost, this
+              one code brings all your tags back. Write it down and keep it private: whoever has it can change
+              your tags.</p>
+            <p id="keys-saved" class="warning" hidden>You have locked tags, but have not written down the code yet.</p>
+            <button id="keys-show" type="button">Show recovery code</button>
+            <code id="keys-code" class="keys-code" hidden></code>
+            <details><summary>Enter a recovery code</summary>
+              <div class="row"><input id="keys-input" type="text" autocomplete="off" spellcheck="false"
+                aria-label="Recovery code"><button id="keys-use" type="button">Use this code</button></div>
+            </details>
+            <p id="keys-msg" class="hint" role="status"></p>
+          </div>
           <label>Radio band
             <select id="set-hub-band">
                 <option value="auto">Built into the hub</option>
@@ -984,6 +1009,14 @@
           <input id="aliases-file" type="file" accept=".csv,text/csv" hidden>
         </div>
         <p id="aliases-result" class="hint" role="status"></p>
+      </section>
+
+      <section class="setting-group settings ai-settings" data-tab="smarthome" aria-labelledby="set-smarthome">
+        <h2 id="set-smarthome">Smart home</h2>
+        <p class="hint">Two ways, separate from each other: your tags as devices in Home Assistant or Gladys, and
+          values from Home Assistant on your tags. The password and token are kept in this server's database (in
+          plain text, next to the rest of ShelfKit's data); this page never gets them back.</p>
+        <div id="smarthome-root" class="ai-accounts"></div>
       </section>
 
       <section class="setting-group settings ai-settings" data-tab="ai" aria-labelledby="set-ai">
@@ -1178,6 +1211,11 @@
           <p id="inspector-radio-note" class="interval-note" hidden></p>
           <p class="hint">A change here is queued at once and reaches the tag at its next check-in.</p>
         </section>
+
+        <section id="inspector-lock"><h3>Lock</h3>
+          <p id="inspector-lock-state" class="hint"></p>
+          <button id="inspector-lock-btn" type="button">Lock to this ShelfKit</button>
+        </section>
       </div>
 
       <div role="tabpanel" data-panel="service" id="ipanel-service" aria-labelledby="itab-service" hidden>
@@ -1274,6 +1312,7 @@
       </div>
     </form>
   </dialog>
+  <div id="newtag-cards" class="link-cards" role="region" aria-label="New tags and locks" aria-live="polite" hidden></div>
   <div id="toasts" class="toasts" aria-live="polite"></div>
   <script src="/app.js"></script>
   <script src="/diag.js"></script>
@@ -1283,6 +1322,8 @@
   <script src="/apps.js"></script>
   <script src="/codeedit.js"></script>
   <script src="/develop.js"></script>
+  <script src="/integrations.js"></script>
+  <script src="/locks.js"></script>
   <script src="/templates.js"></script>
 </body>
 </html>

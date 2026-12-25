@@ -325,6 +325,8 @@ def handle_post(handler, path: str) -> bool:
     action = (form.get("action") or [""])[0]
     value = (form.get("value") or [None])[0]
     result = host.run_action(tag, action, value)
+    if result.get("ok") and getattr(handler.app, "integrations", None) is not None:
+        handler.app.integrations.pressed(tag, action)
     if not result.get("ok"):
         message, kind = result.get("error") or "that did not work", "err"
     elif result.get("pushed"):

@@ -444,7 +444,7 @@ def tool_flash_serial(args: dict) -> dict:
         if fcode == 200 and isinstance(fbody, dict):
             last_info = fbody.get("flash") or {}
             if not last_info.get("active"):
-                return {"ok": bool(last_info.get("ok")), "kind": kind, "flash": last_info}
+                return {"ok": last_info.get("result") == "ok", "kind": kind, "flash": last_info}
     return {"ok": False, "error": f"flash still running after {timeout_s:.0f}s", "flash": last_info}
 
 
@@ -538,6 +538,13 @@ def tool_restart_server(args: dict) -> dict:
     }
 
 
+def tool_integrations(args: dict) -> dict:
+    code, body = _http("GET", "/api/integrations")
+    if code != 200:
+        return {"ok": False, "status": code, "error": body}
+    return body
+
+
 TOOLS: list[dict[str, Any]] = [
     {
         "name": "shelfkit_status",
@@ -597,6 +604,12 @@ TOOLS: list[dict[str, Any]] = [
             },
         },
         "handler": tool_fleet_power,
+    },
+    {
+        "name": "shelfkit_integrations",
+        "description": "The smart home connection: MQTT and Home Assistant status, which apps and templates are shared, and linked template fields with their errors. Changes nothing; never contains the password or token.",
+        "inputSchema": {"type": "object", "properties": {}},
+        "handler": tool_integrations,
     },
     {
         "name": "shelfkit_list_firmware",

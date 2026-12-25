@@ -1,7 +1,7 @@
 """HTTP routes for templates (admin side).
 
     GET  /api/templates                   {templates, tags: {hex: {template, values, stale}}, displays,
-                                           apps: {hex: app id}, ai}
+                                           apps: {hex: app id}, ai, links: {hex: {field: link}}}
     GET  /api/templates/ai?job=           an AI request: {status, step, steps, draft, summary, raw,
                                            model, effort, usage, repairs, problems, seconds, error}
     POST /api/templates/ai/stop {job}     stop a running AI request
@@ -86,7 +86,9 @@ def handle_get(handler, path: str, query: dict) -> bool:
         return True
     try:
         if path == "/api/templates":
-            handler._json({**service.listing(), "ai": ai.describe(handler.app.store)})
+            home = getattr(handler.app, "integrations", None)
+            handler._json({**service.listing(), "ai": ai.describe(handler.app.store),
+                           "links": home.links_view() if home else {}})
         elif path == "/api/templates/ai":
             handler._json(draft.view((query.get("job") or [""])[0]))
         else:

@@ -191,9 +191,7 @@ every real transfer. It also refuses an image that would not fit the window
 ### Headroom
 
 The image window is 43,006 bytes (`0x3000–0xD7FE`; the sender caps it at 43,000, `OTA_MAX_IMAGE`). The
-current application is **42,641 bytes** (1.1.0-69 with the board check), so only **351 bytes** are left. That is thin: ECO decoding,
-batched receive and the low-power work took the room that deleting the compiled-in boot logo
-(11 KB) had freed earlier. The next sizeable feature has to make room first.
+current application is **37,529 bytes** (1.2.0-92, with the key exchange), so about **5.4 KB** are left. `build-all.py` prints the figure after every build.
 
 The bootloader region is 9,216 bytes and the bootloader takes 8,819 of them, leaving 397.
 

@@ -19,6 +19,7 @@
 #include "shelfmsg.h"
 #include "shelfboard.h"
 #include "shelfota.h"
+#include "tagkey.h"
 #include "spi.h"
 #include "shelf_config.h"
 
@@ -314,6 +315,27 @@ static void on_chunk(const uint8_t __xdata *msg, uint8_t len) __reentrant
     got += n;
 }
 
+/* A locked tag wants a MAC over the image as it is in the flash now, so it also covers what
+ * came by multicast. About 1.5 s for 30 KB. */
+static uint8_t key_ok(void) __reentrant
+{
+    uint16_t off;
+    uint8_t n;
+
+    if (!tk_locked())
+        return 1;
+    tk_fw_len = total;
+    tk_fw_start();
+    for (off = 0; off < total; off = (uint16_t)(off + n)) {
+        n = (uint8_t)((total - off > 64u) ? 64u : (total - off));
+        extflash_read(OTA_IMAGE_ADDR + off, mc_frame, n);
+        sk_p = mc_frame;
+        sk_n = n;
+        sk_mac_add();
+    }
+    return tk_fw_ok();
+}
+
 static void on_end(void) __reentrant
 {
     if (mc >= 2 && !mc_verify())
@@ -342,6 +364,10 @@ static void on_end(void) __reentrant
     }
     if (bd_state != 6) {
         log_puts("fw wrong board\r\n");
+        abort_transfer();
+        return;
+    }
+    if (!key_ok()) {
         abort_transfer();
         return;
     }

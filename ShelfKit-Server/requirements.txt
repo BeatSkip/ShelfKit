@@ -1,6 +1,8 @@
 pyserial>=3.5        # both serial ports
 pillow>=10           # image conversion for the send bar (png2epd.py rules)
 
+paho-mqtt>=2.1       # MQTT: Home Assistant and Gladys (Settings > Smart home)
+
 # Optional: the Develop screen's AI services (Settings > AI services). Without them
 # the server runs as before and Settings says which one to install. Claude Code and
 # Mistral Vibe need neither: they run the program you are signed in to.

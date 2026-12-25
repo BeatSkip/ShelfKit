@@ -26,6 +26,7 @@ DEFAULTS = {
     "axsdb_path": "",         # axsdb.exe, or its folder; empty = look for it
     "show_tag_port": True,    # the optional tag debug serial pane on the Hub screen
     "hub_led": True,          # the hub's green flash per tag check-in (sent as G0/G1)
+    "own_only": True,         # hubs answer only our own tags (own_tags.py)
     "hub_radio": 0,           # the hub's radio profile (hubhost.RADIO_PROFILES, sent as F<hh>)
     "hub_band": "auto",       # eu (868 MHz) | us (915 MHz) | auto: what the hub was built with
     "public_url": "",         # where phones reach the tag pages (a reverse proxy); "" = here
@@ -42,7 +43,7 @@ RANGES = {
     "low_battery_v": (2.0, 3.2),
     "hub_radio": (0, 6),
 }
-BOOLS = ("show_tag_port", "hub_led")
+BOOLS = ("show_tag_port", "hub_led", "own_only")
 STRINGS = {"axsdb_path": 400}      # name -> longest value
 # Tag sizes on the shelf wall, as a fraction of one panel pixel per screen pixel. The page
 # draws them from the same names (SIZES in static/app.js).

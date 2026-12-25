@@ -14,7 +14,7 @@
 | **Release file** | `shelfkit-ganymede-full-latest.hex` (first flash), `shelfkit-ganymede-latest.hex` (OTA) |
 | **Flash with** | SWD (SWCLK PA01, SWDIO PA02, nRESET): Raspberry Pi Pico running `debugprobe` + pyOCD, or J-Link / Simplicity Commander. The first step is a mass-erase unlock, which removes the stock firmware for good. Later updates go over the air. See [the bring-up guide](../ganymede-bringup.md#swd-wiring-unlock-flashing). |
 | **Talks to** | Juno |
-| **Status** | Working (2026-12-15): 4-colour refresh, radio link to Juno-1, compressed images, identity record, EM2 sleep and wireless OTA verified. Sleep current not measured. |
+| **Status** | Working (2026-12-15): 4-colour refresh, radio link to Juno-1, compressed images, identity record, EM2 sleep and wireless OTA verified. Sleep current not measured. The lock ([wireless-security.md](../wireless-security.md)) is built in, but **not tried on a tag yet**. |
 | **Units** | 2, both unlocked: node id `6C87` (EUI-64 `7C:31:FA:FF:FE:51:68:29`); node id `B0CD` (EUI-64 `7C:31:FA:FF:FE:51:B4:63`), flashed with 1.1.1-70 on 2026-12-16, verified with Juno-1 on 2026-12-17: radio, compressed image, 20.0 s refresh |
 | **Skill / deep docs** | [ganymede-bringup.md](../ganymede-bringup.md); [`jupiter/ganymede` README](../../ShelfKit-Firmware/jupiter/ganymede/README.md) |
 
