@@ -1,10 +1,13 @@
 """Settings › AI services, over HTTP.
 
     GET  /api/ai                        the providers: key set?, last 4, model, enabled, default
-    POST /api/ai/account  {provider, api_key?, model?, base_url?, enabled?, default?, web_search?}
+    POST /api/ai/account  {provider, api_key?, model?, base_url?, enabled?, default?, web_search?,
+                           allow_api_key?}
     POST /api/ai/default  {provider}
     POST /api/ai/check    {provider}    a tiny request, to prove the key works
     POST /api/ai/models   {provider}    the provider's model list
+    POST /api/ai/status   {provider}    Claude Code, Mistral Vibe: installed, signed in?
+    POST /api/ai/signin   {provider}    open that program's own sign-in on this computer
     POST /api/ai/token    {name, value?, note?, remove?}   an API token apps read with
                                         tag.token(name); comes back as "…abcd" too
 
@@ -15,7 +18,7 @@ from __future__ import annotations
 
 from http import HTTPStatus
 
-from . import AIError, check, models, public, save, save_token, set_default
+from . import AIError, check, models, public, save, save_token, set_default, sign_in, sign_in_status
 
 
 def _store(handler):
@@ -44,12 +47,17 @@ def handle_post(handler, path: str, body: dict) -> bool:
     provider = str(body.get("provider") or "")
     try:
         if path == "/api/ai/account":
-            changes = {k: body[k] for k in ("api_key", "model", "base_url", "enabled", "default", "web_search") if k in body}
+            changes = {k: body[k] for k in ("api_key", "model", "base_url", "enabled", "default", "web_search",
+                                            "allow_api_key") if k in body}
             handler._json(save(store, provider, changes))
         elif path == "/api/ai/default":
             handler._json(set_default(store, provider))
         elif path == "/api/ai/check":
             handler._json({**check(store, provider), **public(store)})
+        elif path == "/api/ai/status":
+            handler._json(sign_in_status(store, provider))
+        elif path == "/api/ai/signin":
+            handler._json(sign_in(store, provider))
         elif path == "/api/ai/token":
             handler._json({"tokens": save_token(store, body.get("name"), body.get("value"),
                                                 body.get("note"), bool(body.get("remove")))})

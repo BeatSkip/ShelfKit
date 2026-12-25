@@ -126,6 +126,13 @@ def check_server(report: Report) -> None:
             report.line(OK, module, what)
         else:
             report.line(OPTIONAL, module, what, f"pip install {module}   (in .venv)")
+    for program, what, link in (
+            ("claude", "AI on your Claude plan, without a key", "https://code.claude.com/docs/en/setup"),
+            ("vibe-acp", "AI on your Mistral plan, without a key", "https://github.com/mistralai/mistral-vibe")):
+        if shutil.which(program):
+            report.line(OK, program, what)
+        else:
+            report.line(OPTIONAL, program, what, f"See {link}")
 
     if installed("PIL"):
         check_fonts(report)

@@ -944,7 +944,7 @@ def _config_view(host, store, cfg: dict) -> dict:
     acc = ai.public(store)
     return {**devconfig.public(store), "size": prompt_size(host, cfg), "ai": ai.describe(store),
             "services": [{"id": p["id"], "label": p["label"], "search": p["search"],
-                          "web_search": p["web_search"], "ready": p["has_key"] and p["enabled"]}
+                          "web_search": p["web_search"], "ready": p["ready"] and p["enabled"]}
                          for p in acc["providers"]]}
 
 

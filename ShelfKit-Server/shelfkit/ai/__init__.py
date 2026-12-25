@@ -1,6 +1,10 @@
 """AI services: the accounts the Settings screen keeps, and one way to ask any of them.
 
-Four providers, each with an API key the owner pastes into Settings › AI services:
+Two run a program on this computer that is signed in to the owner's own plan, without a key (cli.py):
+
+* Claude Code, Mistral Vibe
+
+Four have an API key the owner pastes into Settings › AI services:
 
 * Claude (Anthropic)   - the official `anthropic` SDK
 * OpenAI               - the official `openai` SDK
@@ -34,7 +38,7 @@ TOKENS_KEY = "api_tokens"             # {name: {value, note, at}}: tokens apps r
 class Provider:
     id: str
     label: str
-    sdk: str                # the Python package that talks to it
+    sdk: str                # the Python package that talks to it ("" = a program, see cli.py)
     default_model: str
     base_url: str           # "" = the SDK's own
     keys_url: str           # where the owner creates a key
@@ -45,6 +49,13 @@ class Provider:
 
 PROVIDERS = {
     p.id: p for p in (
+        Provider("claude-code", "Claude Code (your Claude plan)", "", "claude-opus-5-6", "",
+                 "https://code.claude.com/docs/en/setup",
+                 ("claude-opus-5-6", "claude-sonnet-5-6", "claude-haiku-5-5", "claude-fable-5-2"),
+                 "claude-code", "Claude Code's own web search, on your plan. The limits are asked for, "
+                 "not enforced."),
+        Provider("vibe", "Mistral Vibe (your Mistral plan)", "", "default", "",
+                 "https://github.com/mistralai/mistral-vibe", ("default",)),
         Provider("anthropic", "Claude (Anthropic)", "anthropic", "claude-opus-5-5", "",
                  "https://platform.claude.com/settings/keys",
                  ("claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-2"),
@@ -64,10 +75,18 @@ PROVIDERS = {
 # Claude models that take the server-side refusal fallback (see ask_anthropic)
 _FALLBACK_MODELS = ("claude-fable-5-2", "claude-fable-5-1", "claude-opus-5-5", "claude-opus-5",
                     "claude-sonnet-5-5")
+# Claude models that take an effort level
+EFFORT_MODELS = ("claude-opus-5", "claude-sonnet-5", "claude-fable-5", "claude-haiku-5")
 
 
 class AIError(Exception):
     """Something to show the owner: no key, a bad key, the provider said no, ..."""
+
+
+def _ready(p: Provider, acc: dict) -> bool:
+    """Whether there is something to ask with: a key, or the program (its sign-in shows on use)."""
+    from . import cli
+    return bool(acc.get("api_key")) if p.sdk else cli.program(p.id) is not None
 
 
 def sdk_available(name: str) -> bool:
@@ -96,7 +115,9 @@ def public(store) -> dict:
     for p in PROVIDERS.values():
         acc = accounts.get(p.id, {})
         out.append({
-            "id": p.id, "label": p.label, "sdk": p.sdk, "sdk_ok": sdk_available(p.sdk),
+            "id": p.id, "label": p.label, "sdk": p.sdk, "sdk_ok": not p.sdk or sdk_available(p.sdk),
+            "kind": "key" if p.sdk else "program", "ready": _ready(p, acc),
+            "allow_api_key": bool(acc.get("allow_api_key")),
             "keys_url": p.keys_url, "default_model": p.default_model,
             "default_base_url": p.base_url, "models": list(p.models),
             "has_key": bool(acc.get("api_key")), "key_hint": _mask(acc.get("api_key", "")),
@@ -106,7 +127,7 @@ def public(store) -> dict:
             "search": bool(p.search), "search_note": p.search_note,
             "web_search": bool(p.search and acc.get("web_search")),
         })
-    usable = [x["id"] for x in out if x["has_key"] and x["enabled"]]
+    usable = [x["id"] for x in out if x["ready"] and x["enabled"]]
     if default not in usable:
         default = usable[0] if usable else None
     return {"providers": out, "default": default, "tokens": tokens_public(store)}
@@ -119,6 +140,10 @@ def save(store, provider: str, changes: dict) -> dict:
     accounts = _accounts(store)
     acc = dict(accounts.get(provider, {}))
     had_key = bool(acc.get("api_key"))
+    if not PROVIDERS[provider].sdk and (changes.get("api_key") or changes.get("base_url")):
+        raise AIError(f"{PROVIDERS[provider].label} uses its own sign-in, not a key")
+    if "allow_api_key" in changes:
+        acc["allow_api_key"] = bool(changes["allow_api_key"])
     if "api_key" in changes:
         key = str(changes.get("api_key") or "").strip()
         if len(key) > 400 or any(c.isspace() for c in key):
@@ -154,6 +179,8 @@ def save(store, provider: str, changes: dict) -> dict:
 def set_default(store, provider: str) -> dict:
     if provider not in PROVIDERS:
         raise AIError(f"unknown AI service {provider!r}")
+    if not PROVIDERS[provider].sdk:
+        save(store, provider, {"enabled": True})     # there is no key to switch it on with
     store.set_setting(DEFAULT_KEY, provider)
     return public(store)
 
@@ -162,11 +189,15 @@ def _account(store, provider: str | None) -> tuple[Provider, dict]:
     if not provider:
         provider = public(store)["default"]
         if not provider:
-            raise AIError("no AI service is set up: add an API key under Settings › AI services")
+            raise AIError("no AI service is set up: choose one under Settings › AI services")
     if provider not in PROVIDERS:
         raise AIError(f"unknown AI service {provider!r}")
     p = PROVIDERS[provider]
     acc = _accounts(store).get(provider, {})
+    if not p.sdk:
+        if not _ready(p, acc):
+            raise AIError(f"{p.label} is not installed on this computer")
+        return p, acc
     if not acc.get("api_key"):
         raise AIError(f"{p.label} has no API key: add one under Settings › AI services")
     if not sdk_available(p.sdk):
@@ -234,7 +265,11 @@ def ask(store, system: str, messages: list[dict], *, provider: str | None = None
     pictures = any(isinstance(m["content"], list) for m in messages)
     search = (web_search or {"max": 5, "domains": []}) if (p.search and acc.get("web_search")) else None
     try:
-        if p.id == "anthropic":
+        if not p.sdk:
+            from . import cli
+            text, usage, model = cli.ask(p.id, p.label, acc, model, system, messages, json_mode, timeout,
+                                         search, effort, searches)
+        elif p.id == "anthropic":
             text, usage = _ask_anthropic(acc, model, system, _blocks(messages, "anthropic"), json_mode,
                                          max_tokens, timeout, search, effort, searches)
         elif search and p.search == "openai":
@@ -294,7 +329,7 @@ def _ask_anthropic(acc, model, system, messages, json_mode, max_tokens, timeout,
     # request and repair round: cache it, so later requests read it at a fraction of the price
     params = dict(model=model, max_tokens=max_tokens, messages=messages,
                   system=[{"type": "text", "text": sys_text, "cache_control": {"type": "ephemeral"}}])
-    if model.startswith(("claude-opus-5", "claude-sonnet-5", "claude-fable-5", "claude-haiku-5")):
+    if model.startswith(EFFORT_MODELS):
         params["output_config"] = {"effort": effort or "high"}     # coding work: more than the default
     if web_search:
         tool = {"type": "web_search_20260209" if model.startswith(_SEARCH_NEW) else "web_search_20250305",
@@ -452,6 +487,9 @@ def _ask_openai(p: Provider, acc, model, system, messages, json_mode, max_tokens
 def models(store, provider: str) -> list[str]:
     """The provider's own model list, for the Settings picker."""
     p, acc = _account(store, provider)
+    if not p.sdk:
+        from . import cli
+        return cli.models(p.id, p.label)
     try:
         if p.id == "anthropic":
             import anthropic
@@ -469,17 +507,32 @@ def models(store, provider: str) -> list[str]:
 def check(store, provider: str) -> dict:
     """A tiny request, to prove the key and the model work. Remembered for Settings."""
     try:
-        r = ask(store, "You check that an API key works.", [{"role": "user", "content": "Reply with OK."}],
+        r = ask(store, "You check that a connection works.", [{"role": "user", "content": "Reply with OK."}],
                 provider=provider, max_tokens=2000, timeout=60.0)
         result = {"ok": True, "text": f"Works: {r['model']} answered in {r['seconds']} s"}
     except AIError as exc:
         result = {"ok": False, "text": str(exc)}
     accounts = _accounts(store)
-    if provider in accounts:
-        accounts[provider]["check"] = result
+    if provider in accounts or not PROVIDERS[provider].sdk:
+        accounts.setdefault(provider, {})["check"] = result
         accounts[provider]["checked_at"] = time.time()
         store.set_setting(ACCOUNTS_KEY, accounts)
     return result
+
+
+def sign_in_status(store, provider: str) -> dict:
+    """The program behind a service without a key: installed, signed in?"""
+    from . import cli
+    if provider not in PROVIDERS or PROVIDERS[provider].sdk:
+        raise AIError(f"{provider!r} has no sign-in of its own")
+    return cli.status(provider, _accounts(store).get(provider, {}))
+
+
+def sign_in(store, provider: str) -> dict:
+    from . import cli
+    if provider not in PROVIDERS or PROVIDERS[provider].sdk:
+        raise AIError(f"{provider!r} has no sign-in of its own")
+    return cli.sign_in(provider)
 
 
 def parse_json(text: str) -> dict:

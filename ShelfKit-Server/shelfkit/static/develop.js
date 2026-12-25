@@ -1504,7 +1504,7 @@
   };
 
   // ── Settings › AI services ───────────────────────────────────────────────
-  const AI = { data: null, note: {} };
+  const AI = { data: null, note: {}, sign: {} };     // sign: what "Check sign-in" said
 
   window.aiSettingsShown = async () => {
     try {
@@ -1516,10 +1516,59 @@
     renderAi();
   };
 
+  const aiModelField = (p) => `<label>Model
+            <input name="model" list="ai-models-${esc(p.id)}" value="${esc(p.model)}" placeholder="${esc(p.default_model)}">
+            <datalist id="ai-models-${esc(p.id)}">${(AI.note[p.id + ":models"] || p.models).map((m) =>
+              `<option value="${esc(m)}">`).join("")}</datalist></label>`;
+  const aiSearchField = (p) => `<label class="ai-enabled" title="${esc(p.search_note)}"><input type="checkbox" name="web_search"
+          ${p.web_search ? "checked" : ""}> Web search: the agent may search the web while it works</label>
+          <p class="hint ai-search-note">${esc(p.search_note)} Limits: Settings › Develop.</p>`;
+  const aiNoteLine = (p, note) => `<p class="hint ai-note ${note && note.bad ? "dev-bad" : ""}" role="status">${esc(note ? note.text
+          : p.check ? `${p.check.text}${p.checked_at ? ` (${new Date(p.checked_at * 1000).toLocaleString()})` : ""}` : "")}</p>`;
+
+  // Claude Code and Mistral Vibe: a program on the server's computer with its own sign-in, no key
+  function programCard(p, chosen, note) {
+    const sign = AI.sign[p.id];
+    const status = !p.ready ? ["", "Not installed"]
+      : sign && !sign.signed_in ? ["bad", "Needs sign-in"]
+        : p.check && !p.check.ok ? ["bad", "Last test failed"]
+          : !p.enabled ? ["", "Off"]
+            : p.check && p.check.ok ? ["ok", "Works"]
+              : sign ? ["ok", "Signed in"] : ["", "Not checked yet"];
+    const off = p.ready ? "" : "disabled";
+    return `<form class="ai-card" data-provider="${esc(p.id)}" autocomplete="off">
+        <div class="ai-card-head">
+          <h3>${esc(p.label)}</h3>
+          <span class="pill ${status[0]}">${esc(status[1])}</span>
+          <span class="spacer"></span>
+          <label class="ai-default" title="The service the Develop and Templates screens use">
+            <input type="radio" name="ai-default" value="${esc(p.id)}" ${chosen === p.id ? "checked" : ""} ${off}> Use this one</label>
+        </div>
+        <p class="hint ai-search-note">Uses the program on this computer and the account it is signed in to, so there is
+          no key to paste. Its tools are switched off: it only answers.</p>
+        ${sign ? `<p class="hint ai-search-note ${p.ready && !sign.signed_in ? "dev-bad" : ""}">${esc(sign.text)}</p>` : ""}
+        <div class="setting-fields">${aiModelField(p)}</div>
+        <label class="ai-enabled"><input type="checkbox" name="enabled" ${p.enabled ? "checked" : ""} ${off}> Enabled</label>
+        ${p.id === "vibe" ? `<label class="ai-enabled"><input type="checkbox" name="allow_api_key"
+          ${p.allow_api_key ? "checked" : ""}> Allow Vibe's stored key: it may bill API credits instead of your plan</label>` : ""}
+        ${p.search ? aiSearchField(p) : ""}
+        <div class="row ai-actions">
+          <button type="submit" class="primary">Save</button>
+          <button type="button" data-ai="signin" ${off}>Sign in</button>
+          <button type="button" data-ai="status" ${off}>Check sign-in</button>
+          <button type="button" data-ai="check" ${off}>Test it</button>
+          <button type="button" data-ai="models" ${off}>Load models</button>
+          <a href="${esc(p.keys_url)}" target="_blank" rel="noopener noreferrer">How to install ↗</a>
+        </div>
+        ${aiNoteLine(p, note)}
+      </form>`;
+  }
+
   function renderAi() {
     const d = AI.data;
     $("ai-accounts").innerHTML = d.providers.map((p) => {
       const note = AI.note[p.id];
+      if (p.kind === "program") return programCard(p, d.default, note);
       const status = !p.sdk_ok ? ["bad", `Needs pip install ${p.sdk}`]
         : !p.has_key ? ["", "Not set up"]
           : p.check && !p.check.ok ? ["bad", "Last test failed"]
@@ -1530,25 +1579,20 @@
           <h3>${esc(p.label)}</h3>
           <span class="pill ${status[0]}">${esc(status[1])}</span>
           <span class="spacer"></span>
-          <label class="ai-default" title="The service the Develop screen's agent uses">
+          <label class="ai-default" title="The service the Develop and Templates screens use">
             <input type="radio" name="ai-default" value="${esc(p.id)}" ${d.default === p.id ? "checked" : ""}
-              ${p.has_key && p.enabled ? "" : "disabled"}> Use for Develop</label>
+              ${p.has_key && p.enabled ? "" : "disabled"}> Use this one</label>
         </div>
         <div class="setting-fields">
           <label>API key
             <input name="api_key" type="password" spellcheck="false"
               placeholder="${p.has_key ? `saved, ends ${esc(p.key_hint)}: paste to replace` : "paste the key"}"></label>
-          <label>Model
-            <input name="model" list="ai-models-${esc(p.id)}" value="${esc(p.model)}" placeholder="${esc(p.default_model)}">
-            <datalist id="ai-models-${esc(p.id)}">${(AI.note[p.id + ":models"] || p.models).map((m) =>
-              `<option value="${esc(m)}">`).join("")}</datalist></label>
+          ${aiModelField(p)}
           <label>Base URL (optional)
             <input name="base_url" value="${esc(p.base_url)}" placeholder="${esc(p.default_base_url || "the official API")}"></label>
         </div>
         <label class="ai-enabled"><input type="checkbox" name="enabled" ${p.enabled ? "checked" : ""}> Enabled</label>
-        ${p.search ? `<label class="ai-enabled" title="${esc(p.search_note)}"><input type="checkbox" name="web_search"
-          ${p.web_search ? "checked" : ""}> Web search: the agent may search the web while it works</label>
-          <p class="hint ai-search-note">${esc(p.search_note)} Limits: Settings › Develop.</p>`
+        ${p.search ? aiSearchField(p)
           : '<p class="hint ai-search-note">No web search: this API has none of its own.</p>'}
         <div class="row ai-actions">
           <button type="submit" class="primary">Save</button>
@@ -1557,8 +1601,7 @@
           ${p.has_key ? '<button type="button" data-ai="forget">Remove the key</button>' : ""}
           <a href="${esc(p.keys_url)}" target="_blank" rel="noopener noreferrer">Get a key ↗</a>
         </div>
-        <p class="hint ai-note ${note && note.bad ? "dev-bad" : ""}" role="status">${esc(note ? note.text
-          : p.check ? `${p.check.text}${p.checked_at ? ` (${new Date(p.checked_at * 1000).toLocaleString()})` : ""}` : "")}</p>
+        ${aiNoteLine(p, note)}
       </form>`;
     }).join("");
     $("ai-tokens").innerHTML = `
@@ -1592,10 +1635,14 @@
         return;
       }
       const id = f.dataset.provider;
-      const body = { provider: id, model: f.elements.model.value, base_url: f.elements.base_url.value,
-        enabled: f.elements.enabled.checked };
+      const body = { provider: id, model: f.elements.model.value, enabled: f.elements.enabled.checked };
+      if (f.elements.base_url) body.base_url = f.elements.base_url.value;
+      if (f.elements.allow_api_key) {
+        body.allow_api_key = f.elements.allow_api_key.checked;
+        delete AI.sign[id];                       // it may be allowed now
+      }
       if (f.elements.web_search) body.web_search = f.elements.web_search.checked;
-      if (f.elements.api_key.value) body.api_key = f.elements.api_key.value;
+      if (f.elements.api_key?.value) body.api_key = f.elements.api_key.value;
       try {
         AI.data = await api("/api/ai/account", body);
         AI.note[id] = { text: body.api_key ? "Saved. Test the key to be sure it works." : "Saved." };
@@ -1628,7 +1675,16 @@
           const r = await api("/api/ai/check", { provider: id });
           AI.data = r;
           AI.note[id] = { text: r.text, bad: !r.ok };
+        } else if (what === "status") {
+          AI.note[id] = { text: "Looking…" };
+          renderAi();
+          AI.sign[id] = await api("/api/ai/status", { provider: id });
+          delete AI.note[id];
+        } else if (what === "signin") {
+          AI.note[id] = { text: (await api("/api/ai/signin", { provider: id })).text };
         } else if (what === "models") {
+          AI.note[id] = { text: "Asking…" };
+          renderAi();
           const r = await api("/api/ai/models", { provider: id });
           AI.note[id + ":models"] = r.models;
           AI.note[id] = { text: `${r.models.length} models: pick one in the Model field.` };

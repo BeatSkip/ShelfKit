@@ -1234,8 +1234,8 @@ def opened(tag):
     try:
         # Settings > AI services
         r = get("/api/ai")
-        check("four AI services listed", [p["id"] for p in r["providers"]]
-              == ["anthropic", "openai", "deepseek", "mistral"] and r["default"] is None, r)
+        check("the AI services listed", [p["id"] for p in r["providers"]]
+              == ["claude-code", "vibe", "anthropic", "openai", "deepseek", "mistral"] and r["default"] is None, r)
         r = post("/api/ai/account", {"provider": "mistral", "api_key": "sk-test-abcd1234",
                                      "model": "mistral-large-latest"})
         m = next(p for p in r["providers"] if p["id"] == "mistral")
@@ -1461,7 +1461,8 @@ def opened(tag):
               and cfg["allow_network"] and cfg["allow_settings"] and cfg["repair_rounds"] == 2
               and all(cfg["parts"].values()) and cfg["size"]["chars"] > 20000, cfg)
         check("the services that can search are listed",
-              [x["id"] for x in cfg["services"] if x["search"]] == ["anthropic", "openai", "deepseek"], cfg["services"])
+              [x["id"] for x in cfg["services"] if x["search"]] == ["claude-code", "anthropic", "openai", "deepseek"],
+              cfg["services"])
         r = post("/api/dev/config", {"set": {"file_types": ["md"]}})
         check("refusing both .py and .xml is not allowed", "at least" in r.get("error", ""), r)
         r = post("/api/dev/config", {"set": {"web_domains": "https://Docs.Python.org/, open-meteo.com"}})

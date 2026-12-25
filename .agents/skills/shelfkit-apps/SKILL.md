@@ -44,6 +44,7 @@ Primary sources in the repo (read them when a detail matters, since they win ove
   - `appstore.py`: each app's own database
   - `loader.py`, `screen.py`, `canvas.py`
 - More code: `shelfkit/inklayout/` (the layout engine and skill-file generator), `shelfkit/static/apps.js` (the Apps tab), `shelfkit/static/inkapps.html` (the playground).
+- AI services: `ai/__init__.py` (`ai.ask` is the one call); Claude Code and Mistral Vibe run through their signed-in programs in `ai/cli.py`, the others use an API key.
 - Reference pictures and links in both AI chats: `ai/refs.py`, `static/airefs.js`.
 - Develop screen: `inkservices/develop.py`, `static/develop.js`. Install, update and remove: `inkservices/install.py`. New app wizard: `inkservices/scaffold.py`.
 - Example apps: `ShelfKit-Server/inkapps/{hello,pill,weather}/`.

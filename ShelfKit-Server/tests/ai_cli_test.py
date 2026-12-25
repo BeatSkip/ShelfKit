@@ -1,0 +1,196 @@
+"""AI through Claude Code and Mistral Vibe, with fake programs: no network, no plan used.
+
+    python tests/ai_cli_test.py
+"""
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import types
+from pathlib import Path
+
+if len(sys.argv) > 1 and sys.argv[1] == "--fake":         # ── the fake programs ──
+    args, mode = sys.argv[3:], os.environ.get("FAKE_MODE", "")
+    out = lambda m: print(json.dumps(m), flush=True)  # noqa: E731
+    log = lambda m: open(os.environ["FAKE_LOG"], "a", encoding="utf-8").write(json.dumps(m) + "\n")  # noqa: E731
+    env = {k: os.environ.get(k) for k in ("ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "CLAUDECODE",
+                                          "VIBE_ENABLED_TOOLS", "VIBE_MODEL", "MISTRAL_API_KEY")}
+    if mode == "hang":
+        import time
+        time.sleep(60)
+    if mode == "crash":
+        sys.exit("something broke")
+    if "vibe" not in sys.argv[2]:
+        first = json.loads(sys.stdin.readline())
+        if first["type"] == "control_request":
+            out({"type": "control_response", "response": {"response": {"models": [
+                {"value": "default", "resolvedModel": "claude-opus-5-6"},
+                {"value": "opus", "resolvedModel": "claude-opus-5-6"}, {"value": "claude-haiku-5-5"}]}}})
+            sys.exit()
+        log({"args": args, "env": env, "message": first["message"], "folder": os.listdir("."),
+             "system": Path("system.txt").read_text(encoding="utf-8")})
+        tools = args[args.index("--tools") + 1]
+        if mode != "no init":
+            out({"type": "system", "subtype": "init", "tools": ["Bash"] if mode == "tools" else [tools] if tools else [],
+                 "apiKeySource": "ANTHROPIC_API_KEY" if mode == "key" else "none",
+                 "model": "other" if mode == "model" else args[args.index("--model") + 1]})
+        if tools:
+            out({"type": "assistant", "message": {"content": [
+                {"type": "tool_use", "name": tools, "input": {"query": "shelf labels"}}]}})
+        error = {"401": 401, "429": 429}.get(mode)
+        out({"type": "result", "is_error": bool(error), "api_error_status": error, "result": "limit reached" if error
+             else '{"a": "é"}', "stop_reason": "refusal" if mode == "refusal" else "end_turn",
+             "usage": {"input_tokens": 5, "output_tokens": 2, "cache_read_input_tokens": 0}})
+        sys.exit()
+    model = "small"
+    option = lambda: [{"id": "model", "currentValue": model, "options": [{"value": "small"}, {"value": "large"}]}]  # noqa: E731
+    for line in sys.stdin:
+        m = json.loads(line)
+        if "method" not in m:
+            continue
+        log({"method": m["method"], "params": m["params"], "env": env})
+        reply = {}
+        if m["method"] == "_auth/status":
+            reply = {"authState": {"key": "os_keyring", "unknown": None}.get(mode, "cli_oidc")}
+        elif m["method"] == "session/new":
+            if mode == "signed out":
+                out({"jsonrpc": "2.0", "id": m["id"], "error": {"code": -32000, "message": "no"}})
+                continue
+            reply = {"sessionId": "s1", "configOptions": option()}
+        elif m["method"] == "session/set_config_option":
+            model = m["params"]["value"]
+            reply = {"configOptions": option()}
+        elif m["method"] == "session/prompt":
+            if mode == "tools":
+                out({"method": "session/update", "params": {"update": {"sessionUpdate": "tool_call", "title": "bash"}}})
+            for part in ('{"a":', ' 1}'):
+                out({"method": "session/update", "params": {"update": {
+                    "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": part}}}})
+            reply = {"stopReason": "end_turn", "usage": {"inputTokens": 7, "outputTokens": 3}}
+        out({"jsonrpc": "2.0", "id": m["id"], "result": reply})
+    sys.exit()
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from shelfkit import ai, store as store_mod  # noqa: E402
+from shelfkit.ai import cli  # noqa: E402
+
+FAILED: list[str] = []
+
+
+def check(name: str, ok: bool, detail=None) -> None:
+    if not ok:
+        FAILED.append(name)
+    print(f"  {'PASS' if ok else 'FAIL'} {name}" + (f"  <<< {detail}" if not ok and detail is not None else ""))
+
+
+def main() -> None:
+    tmp = Path(tempfile.mkdtemp())
+    log = tmp / "log.jsonl"
+    os.environ.update(FAKE_LOG=str(log), ANTHROPIC_API_KEY="sk-no", MISTRAL_API_KEY="no", CLAUDECODE="1",
+                      ANTHROPIC_BASE_URL="http://elsewhere", VIBE_MODEL="no")
+    fake = types.SimpleNamespace(**vars(subprocess))
+    fake.Popen = lambda argv, **kw: subprocess.Popen([sys.executable, __file__, "--fake", *argv], **kw)
+    cli.subprocess = fake
+    cli.program = lambda provider: {"claude-code": "claude", "vibe": "vibe-acp"}[provider]
+
+    def calls() -> list[dict]:
+        rows = [json.loads(x) for x in log.read_text(encoding="utf-8").splitlines()] if log.exists() else []
+        log.unlink(missing_ok=True)
+        return rows
+
+    def error(mode: str, provider: str, **kw) -> str:
+        os.environ["FAKE_MODE"] = mode
+        try:
+            ai.ask(s, "sys", [{"role": "user", "content": "hi"}], provider=provider, **kw)
+            return ""
+        except ai.AIError as exc:
+            return str(exc)
+        finally:
+            os.environ["FAKE_MODE"] = ""
+            calls()
+
+    s = store_mod.Store(tmp / "t.db")
+    check("an installed program is not used until it is chosen", ai.public(s)["default"] is None)
+    r = ai.set_default(s, "claude-code")
+    check("choosing it switches it on", r["default"] == "claude-code" and r["providers"][0]["enabled"]
+          and r["providers"][0]["kind"] == "program", r["providers"][0])
+    try:
+        ai.save(s, "claude-code", {"api_key": "sk-x"})
+        check("it takes no key", False)
+    except ai.AIError:
+        check("it takes no key", True)
+
+    print("Claude Code")
+    picture = {"type": "image", "media_type": "image/png", "data": "AAAA"}
+    long = "rules é " * 9000
+    r = ai.ask(s, long, [{"role": "user", "content": "first"}, {"role": "assistant", "content": "did it"},
+                         {"role": "user", "content": [picture, {"type": "text", "text": "like this"}]}], json_mode=True)
+    call = calls()[0]
+    args, content = call["args"], call["message"]["content"]
+    check("the answer, its model and usage", r["text"] == '{"a": "é"}' and r["model"] == "claude-opus-5-6"
+          and r["usage"]["output"] == 2, r)
+    check("a system prompt too long for a command line arrives", call["system"].startswith(long)
+          and "one JSON object" in call["system"])
+    check("no tools, settings or MCP servers", args[args.index("--tools") + 1] == ""
+          and "--setting-sources=" in args and "--strict-mcp-config" in args, args)
+    check("it runs in an empty folder", call["folder"] == ["system.txt"], call["folder"])
+    check("keys and other backends are not passed on",
+          not any(call["env"][k] for k in ("ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "CLAUDECODE")), call["env"])
+    check("the conversation and the picture go along", [b["type"] for b in content] == ["text", "image", "text"]
+          and "first" in content[0]["text"] and "did it" in content[0]["text"] and "like this" in content[2]["text"]
+          and content[1]["source"]["data"] == "AAAA", content)
+    ai.save(s, "claude-code", {"web_search": True})
+    r = ai.ask(s, "sys", [{"role": "user", "content": "hi"}], web_search={"max": 3, "domains": ["a.nl"]})
+    call = calls()[0]
+    check("web search is the only tool it gets, and is reported", r["searches"] == ["shelf labels"]
+          and call["args"][call["args"].index("--tools") + 1] == "WebSearch"
+          and "3 times" in call["system"] and "a.nl" in call["system"], (r, call))
+    check("a plain question stays plain", call["message"]["content"] == [{"type": "text", "text": "hi"}])
+    for mode, words in (("tools", "tools it should not"), ("key", "API key"), ("model", "started other"),
+                        ("no init", "not used"), ("401", "not signed in"), ("429", "limit reached"),
+                        ("refusal", "declined"), ("crash", "something broke")):
+        said = error(mode, "claude-code")
+        check(f"stopped: {mode}", words in said, said)
+    said = error("hang", "claude-code", timeout=1.0)
+    check("a run that hangs is stopped", "too long" in said, said)
+    check("the models, by their full names", ai.models(s, "claude-code") == ["claude-opus-5-6", "claude-haiku-5-5"])
+
+    print("Mistral Vibe")
+    r = ai.ask(s, "sys", [{"role": "user", "content": [picture, {"type": "text", "text": "hi"}]}], provider="vibe")
+    rows = calls()
+    prompt = rows[-1]["params"]["prompt"]
+    check("the answer, and the model Vibe itself is set to", r["text"] == '{"a": 1}' and r["model"] == "small", r)
+    check("system prompt first, then picture and text", [p["type"] for p in prompt] == ["text", "image", "text"]
+          and prompt[0]["text"] == "sys" and prompt[1]["mimeType"] == "image/png", prompt)
+    check("its tools are off and no key or setting is passed on", "no_tools" in rows[0]["env"]["VIBE_ENABLED_TOOLS"]
+          and not rows[0]["env"]["VIBE_MODEL"] and not rows[0]["env"]["MISTRAL_API_KEY"], rows[0]["env"])
+    ai.save(s, "vibe", {"model": "large"})
+    check("a chosen model is used", ai.ask(s, "s", [{"role": "user", "content": "x"}], provider="vibe")["model"] == "large")
+    calls()
+    for mode, words in (("key", "stored key"), ("unknown", "which sign-in"), ("signed out", "not signed in"),
+                        ("tools", "tool of its own"), ("crash", "something broke")):
+        said = error(mode, "vibe")
+        check(f"stopped: {mode}", words in said, said)
+    os.environ["FAKE_MODE"] = "key"
+    st = ai.sign_in_status(s, "vibe")
+    check("Settings says why a stored key is not used", not st["signed_in"] and "stored key" in st["text"], st)
+    check("and nothing was asked with it", all(c["method"] != "session/prompt" for c in calls()))
+    ai.save(s, "vibe", {"allow_api_key": True})
+    said = error("key", "vibe")
+    check("unless the owner allows it", said == "", said)
+    os.environ["FAKE_MODE"] = "key"
+    check("an allowed key counts as signed in", ai.sign_in_status(s, "vibe")["signed_in"])
+    os.environ["FAKE_MODE"] = ""
+    ai.save(s, "vibe", {"model": "huge"})
+    said = error("", "vibe")
+    check("a model it does not offer is refused", "small, large" in said, said)
+
+    cli.program = lambda provider: None
+    check("not installed is said", "not installed" in ai.describe(s, "claude-code")["error"])
+    s.close()
+
+
+main()
+print(f"\nFAILED: {', '.join(FAILED)}" if FAILED else "\nall passed")
+sys.exit(1 if FAILED else 0)

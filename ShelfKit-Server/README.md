@@ -325,8 +325,23 @@ send a form to this server's address, and this server drives serial ports and ru
 
 ### AI services
 
-Settings › **AI services** holds an account for each of **Claude (Anthropic)**, **OpenAI**, **DeepSeek** and
-**Mistral**: an API key, the model, an optional base URL, Enabled, **Test the key** (a tiny request),
+Settings › **AI services** has two kinds. **Claude Code** and **Mistral Vibe** run the program that is
+installed on this computer (`claude`, `vibe-acp`) with the account it is signed in to, so your own plan is
+used and there is no key. Press **Sign in** (on Windows it opens a window; elsewhere it says what to run),
+**Check sign-in**, pick a model and choose **Use this one**.
+
+- The program only answers. Its tools are switched off (Claude may keep its web search), its settings, MCP
+  servers and plugins are not read, and it runs in an empty temporary folder. A run that reports other tools,
+  another model or another sign-in is stopped.
+- API keys in the server's environment are not passed on. A key stored in Vibe is refused until you tick
+  **Allow Vibe's stored key**, because it may bill API credits.
+- It counts against your plan's limits, like using the program yourself. Personal plans are for your own use.
+- Vibe takes about 10 seconds to start for each request.
+
+The code is `shelfkit/ai/cli.py`.
+
+The others need an API key: **Claude (Anthropic)**, **OpenAI**, **DeepSeek** and
+**Mistral**. Each has its key, the model, an optional base URL, Enabled, **Test the key** (a tiny request),
 **Load models** (the service's own list) and which one the Develop screen uses. Claude goes through the
 official `anthropic` SDK; the other three through the `openai` SDK (DeepSeek and Mistral at their
 OpenAI-compatible endpoints). Both are optional: `pip install anthropic openai`, and the page says which
@@ -340,7 +355,8 @@ keys for the web services your apps call, shared by every app; an app reads one 
 
 ```
 GET  /api/ai                     the services (key set?, last 4, model, enabled), the default, the tokens
-POST /api/ai/account             {provider, api_key?, model?, base_url?, enabled?, default?}
+POST /api/ai/account             {provider, api_key?, model?, base_url?, enabled?, default?, allow_api_key?}
+POST /api/ai/status|signin       {provider}   Claude Code, Mistral Vibe: signed in? / open its sign-in
 POST /api/ai/default             {provider}
 POST /api/ai/check               {provider}
 POST /api/ai/models              {provider}
