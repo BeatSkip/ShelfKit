@@ -1,0 +1,47 @@
+# The browser demo at https://beatskip.github.io/ShelfKit/ (Demo/README.md).
+# Published at a release, so it is always a released ShelfKit; or by hand: Actions > Demo > Run workflow.
+name: Demo
+on:
+  release:
+    types: [released]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: demo
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+      - run: pip install -r ShelfKit-Server/requirements.txt
+      - name: The simulation, without a browser
+        run: python ShelfKit-Server/tests/demo_test.py
+      - run: python Demo/build.py
+      - name: The demo in a browser
+        run: |
+          npm install --no-save --prefix Demo playwright@1.66.1
+          npx --prefix Demo playwright install --with-deps chromium
+          python Demo/build.py --serve-only &
+          sleep 2
+          node Demo/check.cjs
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: Demo/dist
+          include-hidden-files: true
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.pages.outputs.page_url }}
+    steps:
+      - id: pages
+        uses: actions/deploy-pages@v5

@@ -1,0 +1,10 @@
+The ShelfKit demo comes with these programs, unchanged:
+
+Pyodide 314.0.8 (Python for the browser)   Mozilla Public License 2.0
+  source and licence: https://github.com/pyodide/pyodide/tree/314.0.8
+CPython 3.14 (inside Pyodide)              PSF License
+  source and licence: https://github.com/python/cpython/tree/3.14
+Pillow 12.2.0                              MIT-CMU License
+  source and licence: https://github.com/python-pillow/Pillow/tree/12.2.0
+
+ShelfKit itself: https://github.com/BeatSkip/ShelfKit

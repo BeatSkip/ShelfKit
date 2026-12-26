@@ -1,0 +1,6 @@
+# made by build.py and npm
+dist/
+.cache/
+node_modules/
+package-lock.json
+package.json

@@ -15,6 +15,9 @@ SDCC, Arm GNU Toolchain (`arm-none-eabi-gcc`), and Python's standard library.
 *The Fleet screen: every tag that checked in, at true panel size on its shelf, with its state,
 battery and the exact frame it is showing.*
 
+**Try it:** the [demo in your browser](https://beatskip.github.io/ShelfKit/), with simulated tags
+([how it works](Demo/README.md)).
+
 **What's new:** [the releases](https://github.com/BeatSkip/ShelfKit/releases) and the
 [history of every build](Documentation/version-history.md).
 
@@ -316,6 +319,7 @@ web pages are the app.
 | [wireless-security.md](Documentation/wireless-security.md) | Your own tags only: linking, locking, the recovery code, and how the key exchange works |
 | [plans/2026-12-25-security.md](Documentation/plans/2026-12-25-security.md) | The plan behind that, and what is left of it |
 | [version-history.md](Documentation/version-history.md) | **What changed in every firmware build**, with its git commits, and which builds are in each release |
+| [Demo/README.md](Demo/README.md) | The browser demo: building, checking and publishing it |
 | [wireless-link.md](Documentation/wireless-link.md) | Radio protocol, frame format, retries, image transfer |
 | [partial-refresh.md](Documentation/partial-refresh.md) | Europa's 2 s refresh: when the server uses it, the waveform and how it was measured |
 | [ota-update.md](Documentation/ota-update.md) | How an over-the-air update is stored, verified and applied |

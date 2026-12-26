@@ -1,0 +1,23 @@
+/* The demo's own parts, in the colours of style.css */
+.demo-bar { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: center; justify-content: center;
+  padding: 6px 12px; background: #1f2124; color: #f2f2ec; font-size: 13px; }
+.demo-bar a { color: inherit; }
+.demo-cover { position: fixed; inset: 0; z-index: 1000; display: grid; place-content: center; gap: 8px;
+  padding: 24px; text-align: center; background: #ecebe3; color: #1f2124; }
+.demo-cover p { margin: 0; }
+.demo-small { font-size: 13px; opacity: .75; }
+.demo-cover.failed .demo-small { display: none; }
+.demo-shelf { position: sticky; bottom: 0; z-index: 20; background: #1f2124; color: #f2f2ec; }
+.demo-shelf summary { padding: 8px 16px; cursor: pointer; font-weight: 600; }
+.demo-tags { display: flex; gap: 16px; padding: 4px 16px 14px; overflow-x: auto; }
+.demo-tag { display: grid; grid-template-columns: 1fr auto; gap: 2px 8px; align-items: center; font-size: 13px; }
+.demo-tag canvas { grid-column: 1 / -1; width: 222px; height: auto; border: 5px solid #f7f7f3; border-radius: 4px;
+  image-rendering: pixelated; }
+.demo-tag span { grid-column: 1; opacity: .8; font-variant-numeric: tabular-nums; }
+.demo-tag button { grid-column: 2; grid-row: 2 / span 2; }
+.demo-tag canvas.flash { animation: demo-flash 2.4s steps(1); }
+@keyframes demo-flash {
+  0%, 30%, 60% { filter: invert(1); }
+  15%, 45%, 75% { filter: none; }
+  85% { filter: sepia(.4); }
+}
