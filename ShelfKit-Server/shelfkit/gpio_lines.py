@@ -91,15 +91,100 @@ def find_chip(name: str | None = None) -> str:
     return chips[0]
 
 
+def header_chip() -> str | None:
+    """/dev/gpiochipN of the Raspberry Pi's header, or None when no chip has a Pi's label."""
+    for chip in sorted(glob.glob("/dev/gpiochip*")):
+        if _chip_label(chip) in _RPI_LABELS:
+            return chip
+    return None
+
+
+def _binding():
+    try:
+        import gpiod
+    except ImportError:
+        raise GpioError("GPIO lines need libgpiod's Python binding: "
+                        "sudo apt install python3-libgpiod  (or pip install gpiod)") from None
+    return gpiod
+
+
+class IoLine:
+    """One line that can change direction, through gpiod v2 or v1 (the AX8052 debug wire,
+    axsdb_tool/gpio_transport.py). It starts as an input without a pull."""
+
+    def __init__(self, chip: str, pin: int, consumer: str) -> None:
+        gpiod = self._gpiod = _binding()
+        self.chip, self.pin, self._consumer = chip, pin, consumer
+        self._v2 = hasattr(gpiod, "request_lines")
+        self._req = self._line = None
+        try:
+            if self._v2:
+                self._req = gpiod.request_lines(chip, consumer=consumer,
+                                                config={pin: self._settings("off", None)})
+            else:
+                self._line = gpiod.Chip(chip).get_line(pin)
+                self._request_v1(None, "off")
+        except PermissionError:
+            raise GpioError(f"no access to {chip}: add the user to the 'gpio' group "
+                            f"(sudo usermod -aG gpio $USER) and log in again") from None
+        except OSError as exc:
+            raise GpioError(f"GPIO{pin} on {chip}: {exc}") from None
+
+    def _settings(self, bias: str, level):
+        from gpiod.line import Bias, Direction, Value
+        bias = {"off": Bias.DISABLED, "up": Bias.PULL_UP, "down": Bias.PULL_DOWN}[bias]
+        if level is None:
+            return self._gpiod.LineSettings(direction=Direction.INPUT, bias=bias)
+        return self._gpiod.LineSettings(direction=Direction.OUTPUT, bias=bias,
+                                        output_value=Value.ACTIVE if level else Value.INACTIVE)
+
+    def _request_v1(self, level, bias: str) -> None:
+        gpiod = self._gpiod
+        flag = {"off": "DISABLE", "up": "PULL_UP", "down": "PULL_DOWN"}[bias]
+        kw = {"consumer": self._consumer, "flags": getattr(gpiod, f"LINE_REQ_FLAG_BIAS_{flag}", 0)}
+        if level is None:
+            self._line.request(type=gpiod.LINE_REQ_DIR_IN, **kw)
+        else:
+            self._line.request(type=gpiod.LINE_REQ_DIR_OUT, default_val=int(level), **kw)
+
+    def _configure(self, level, bias: str) -> None:
+        if self._v2:
+            self._req.reconfigure_lines({self.pin: self._settings(bias, level)})
+        else:
+            self._line.release()
+            self._request_v1(level, bias)
+
+    def output(self, level: int) -> None:
+        self._configure(int(level), "off")
+
+    def input(self, bias: str = "off") -> None:
+        self._configure(None, bias)
+
+    def set(self, level: int) -> None:
+        if self._v2:
+            from gpiod.line import Value
+            self._req.set_value(self.pin, Value.ACTIVE if level else Value.INACTIVE)
+        else:
+            self._line.set_value(int(level))
+
+    def get(self) -> int:
+        if self._v2:
+            from gpiod.line import Value
+            return int(self._req.get_value(self.pin) == Value.ACTIVE)
+        return int(self._line.get_value())
+
+    def close(self) -> None:
+        try:
+            (self._req if self._v2 else self._line).release()
+        except (OSError, AttributeError, ValueError):
+            pass
+
+
 class _Line:
     """One output line held for the life of the process, through gpiod v2 or v1."""
 
     def __init__(self, chip: str, pin: int, active_high: bool, consumer: str) -> None:
-        try:
-            import gpiod
-        except ImportError:
-            raise GpioError("GPIO lines need libgpiod's Python binding: "
-                            "sudo apt install python3-libgpiod  (or pip install gpiod)") from None
+        gpiod = _binding()
         self.chip, self.pin, self.active_high = chip, pin, active_high
         released = 0 if active_high else 1          # the level that does nothing
         try:

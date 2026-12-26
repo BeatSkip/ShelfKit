@@ -182,6 +182,9 @@ python ShelfKit-Firmware/tooling/axsdb.py --port COM16 flash --full image.hex
 python ShelfKit-Firmware/tooling/axsdb.py --port COM16 verify --full image.hex
 ```
 
+On a Raspberry Pi the same commands work [without the adapter](#without-the-adapter-raspberry-pi-gpio):
+`--gpio` in place of `--port`.
+
 The default debug key is eight `FF` bytes; use `--key <16 hex digits>` for a different normal key.
 Memory operations require a successful debug unlock and a halted CPU. Flash operations additionally
 use the documented `NVKEY=0x41`, then `NVKEY=0x78` sequence and poll `NVBUSY`/`NVUNLOCK`.
@@ -198,6 +201,62 @@ leave stale bytes in HEX gaps. Without `--full`, sparse HEX data merges with cur
 Code reads use the vendor's PC-relative `MOVC A,@A+PC` (`0x83`) sequence and restore PC, ACC, and
 CODECONFIG afterward.
 
+## Without the adapter: Raspberry Pi GPIO
+
+A Raspberry Pi can drive the debug wire from its own 40-pin header, so a Pi that runs ShelfKit can
+debug and flash AX8052 boards with no RP2350. **It has never run on a real Raspberry Pi with a real
+target.** It is tested against a simulated target on simulated lines only.
+
+| AX8052 / function | BCM | Header pin | Power-on pull of the Pi | Direction and notes |
+|---|---|---|---|---|
+| `DBG_CLK` | GPIO19 | 35 | down | Output |
+| `DBG_DATA` | GPIO26 | 37 | down | Bidirectional, released for target replies |
+| `RESET_N` | GPIO5 | 29 | up | Output, active low. Optional (`--pin-reset none`) |
+| `DBG_EN` | GPIO13 | 33 | down | Output |
+| 2k2 data pull-up | GPIO16 | 36 | down | 2k2 resistor from this pin to `DBG_DATA`; driven high or released |
+| `PB3` | GPIO6 | 31 | up | Open drain: driven low for the boot pulse, else released |
+| Target ground | GND | 39 | | Must be common |
+
+The AX8052 and the Pi both use 3.3 V: no level shifter. Power the target from its own supply.
+Keep the wires short. Other free pins work (`--pin-clk`, `--pin-data`, ...; BCM numbers). GPIO0, 1,
+14 and 15 are refused (HAT EEPROM and the Pi's UART), and so are pins that
+[Settings > Raspberry Pi GPIO](../../../ShelfKit-Server/README.md#reset-and-boot-on-raspberry-pi-gpio-pins)
+gives a hub.
+
+```bash
+python ShelfKit-Firmware/tooling/axsdb.py build-gpio               # once, and after an update
+python ShelfKit-Firmware/tooling/axsdb.py --gpio info
+python ShelfKit-Firmware/tooling/axsdb.py --gpio flash --full image.hex
+python ShelfKit-Firmware/tooling/axsdb.py --gpio --pin-reset none verify --full image.hex
+```
+
+`build-gpio` compiles `axsdb_tool/gpio_wire.c` with `cc` (no other packages) to
+`axsdb_tool/build/axsdb_wire.so`. Without it the same wire runs in Python through libgpiod
+(`python3-libgpiod`), many times slower. The user needs the `gpio` group, not root.
+
+**How it works.** `client.py`, the unlock, the page-by-page flash and the calibration protection are
+the ones the RP2350 uses (over its ASCII-protocol path, not the v2 firmware operations). Only the
+wire is different: both paths use the kernel's GPIO character device (Linux 5.10+), which is the same
+on a Pi 0-4 and a Pi 5 and needs no chip registers. `--gpio-chip` names another chip; on a machine
+that isn't a Raspberry Pi it must be given.
+
+**Speed (estimates, not measured on a Pi).** A full flash is about 80 million wire clocks: every byte
+is read three times (preflight, page verify, final readback) and takes about 340 clocks each time. At
+200-600 kHz, which is what one kernel call per edge should give, that is **roughly 2 to 7 minutes**
+on a Pi 3, 4 or 5, and longer on a Pi Zero or 1. Without the helper it is **half an hour to hours**.
+The RP2350 does it in 2.5 s.
+
+**Timing is the open question.** The wire is synchronous to our clock, and every command is sent with
+its reply in one call, but Linux can pause a program between any two edges, and the clock is far
+slower and less even than the adapter's (which goes down to 234 kHz). Whether the AX8052 accepts
+that is **not known**. There is no extra retry: an error stops the run, and flashing again recovers.
+`--gpio-khz` caps the clock if long wires need it.
+
+**Pins on exit.** After an error, Ctrl+C, SIGTERM or a dropped terminal: `DBG_CLK`, `DBG_DATA`, `PB3`
+and the pull-up are released, `DBG_EN` is driven low and `RESET_N` high, then both are left as inputs
+with a pull-down and a pull-up. After `kill -9` or a crash of the helper nothing runs; the kernel then
+takes the lines back, and their state depends on its driver.
+
 ## Server flashing
 
 The ShelfKit server Flash screen offers **RP2350 AXSDB** (`method="rp2350"`), using this same
@@ -207,6 +266,11 @@ The runner preflights all pages, erases/programs/verifies each 1 KiB page, perfo
 readback through `0xFBFF`, compares the calibration page, and resets/runs the target. Full images
 are preferred; partial images require explicit confirmation, and calibration input is always
 rejected.
+
+On a Raspberry Pi the screen also has **Raspberry Pi GPIO** (`method="gpio"`): the same runner over
+the header pins above, with no port to pick. `shelfkit-server.py --axsdb-pins
+clk=19,data=26,dbg_en=13,reset=5,pull=16,pb3=6` moves the wires (`reset=none` if it isn't wired).
+Build the helper first (`axsdb.py build-gpio`).
 
 ## Hardware verification
 
@@ -227,7 +291,11 @@ The host suites use fake transports/targets and need no hardware:
 
 ```bash
 for test in ShelfKit-Firmware/tests/axsdb_*_test.py; do python "$test" || exit 1; done
+python ShelfKit-Server/tests/axsdb_gpio_test.py      # the GPIO transport, on a simulated target
 ```
+
+The GPIO test compiles the C helper and runs it against the same target only on Linux with a C
+compiler (on Windows: run it in WSL). Real kernel GPIO lines are not part of it.
 
 They cover framing and split replies, normal unlock rejection, register save/restore, flash unlock
 failure before erase, busy polling, CODECONFIG handling, calibration protection, Intel HEX

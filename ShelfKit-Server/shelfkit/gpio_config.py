@@ -60,6 +60,22 @@ class GpioConfig:
         for pane in self.app.panes.values():
             self.apply(pane)
 
+    def claimed(self) -> dict[int, str]:
+        """GPIO number -> "hub reset": saved for a pane, or held for one (command line too)."""
+        used: dict[int, str] = {}
+        for name, entry in self.pins.items():
+            if name in self.locked:
+                continue
+            for role in ("reset", "boot"):
+                number = str(entry.get(role) or "").split(":")[0]
+                if number.strip().isdigit():
+                    used[int(number)] = f"{name} {role}"
+        for pane in self.app.panes.values():
+            active = gpio_lines.mapped(pane.spec.port)
+            for line_name, line in (active.lines.items() if active else ()):
+                used[line.pin] = f"{pane.spec.name} {'reset' if line_name == 'rts' else 'boot'}"
+        return used
+
     # ── the Settings tab ───────────────────────────────────────────────────
     def info(self) -> dict:
         panes = []

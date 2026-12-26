@@ -144,6 +144,23 @@ def check_server(report: Report) -> None:
         else:
             report.line(OPTIONAL, "gpiod", "only for --gpio-reset / --gpio-boot on a Raspberry Pi",
                         ".venv/bin/python -m pip install gpiod")
+        check_gpio_helper(report)
+
+
+def check_gpio_helper(report: Report) -> None:
+    """The fast GPIO path of the AXSDB, only on a Raspberry Pi."""
+    sys.path[:0] = [str(HERE), str(SERVER)]
+    from shelfkit import gpio_lines
+    if not gpio_lines.pi_model():
+        return
+    from axsdb_tool import gpio_transport
+    what = "flashing AX8052 boards from the Pi's pins (axsdb.py --gpio)"
+    lib, why = gpio_transport.load_helper()
+    if lib is not None:
+        report.line(OK, "GPIO helper", what)
+    else:
+        report.line(OPTIONAL, "GPIO helper", what, f"{why}",
+                    [[sys.executable, str(HERE / "axsdb.py"), "build-gpio"]])
 
 
 def check_fonts(report: Report) -> None:
