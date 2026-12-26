@@ -11,7 +11,7 @@
 | **Power** | USB; the target keeps its own supply |
 | **Firmware** | `ShelfKit-Firmware/telescopes/axsdb` (build-all `axsdb`) |
 | **Release file** | `shelfkit-axsdb-latest.uf2` |
-| **Flash with** | RP2350 BOOTSEL or a 1200-baud touch, then `picotool load -v -x Release/shelfkit-axsdb-latest.uf2`; AX8052 targets through `python ShelfKit-Firmware/tooling/axsdb.py --port COMx ...` or the server Flash method **RP2350 AXSDB** (`rp2350`) |
+| **Flash with** | RP2350 BOOTSEL or a 1200-baud touch, then `picotool load -v -x Release/shelfkit-axsdb-latest.uf2`; AX8052 targets through `python ShelfKit-Firmware/tooling/axsdb.py --port COMx ...` or the server Flash method **RP2350 AXSDB** (`rp2350`). Without the adapter, from a Raspberry Pi's pins: `axsdb.py --gpio` or the method **Raspberry Pi GPIO** (`gpio`) |
 | **USB identity** | `CAFE:4014`, product `ShelfKit AXSDB (RP2350)`, serial = RP2350 unique ID |
 | **Talks to** | AX8052 debug targets; the PC over USB CDC |
 | **Status** | **Verified:** RP2350 firmware 1.1.1-80 (protocol v2) on COM16; full 63-page Europa erase + 17,901-word program + 64,512-byte verify in 2.52 s (calibration unchanged, target running) |
@@ -37,6 +37,16 @@ Default RP2350 wiring; every assignment can be overridden at build time in
 
 The adapter does not power the target or measure its supply. Use the target's normal supply and
 observe its logic-level requirements.
+
+## Without the adapter (Raspberry Pi GPIO)
+
+A Raspberry Pi can be the adapter itself, on header pins 29-39 by default (BCM 19 clock, 26 data,
+13 `DBG_EN`, 5 `RESET_N`, 16 pull-up through 2k2, 6 `PB3`). Same Python client, same protection of
+the calibration page. Wiring table, commands, speed estimates and limits:
+[Without the adapter](../../ShelfKit-Firmware/telescopes/axsdb/README.md#without-the-adapter-raspberry-pi-gpio).
+
+**Status: never run on a real Raspberry Pi with a real target.** Tested on a simulated target only.
+Whether the AX8052 accepts Linux's slow, uneven clock is not known.
 
 ## Flashing
 
@@ -98,5 +108,6 @@ flashes and checks each board by itself; see
 ## Sources
 
 - `ShelfKit-Firmware/telescopes/axsdb/` — RP2350 firmware and pin defaults.
-- `ShelfKit-Firmware/tooling/axsdb_tool/` — host protocol, client, image and serial transport.
+- `ShelfKit-Firmware/tooling/axsdb_tool/` — host protocol, client, image, serial and GPIO transport
+  (`gpio_transport.py`, `gpio_wire.c`).
 - onsemi AND9349/D — AX8052 registers, normal flash unlock and page/word commands.

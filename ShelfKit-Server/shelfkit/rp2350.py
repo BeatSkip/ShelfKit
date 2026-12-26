@@ -1,4 +1,5 @@
-"""Flash an AX8052 through the ShelfKit RP2350 AXSDB adapter.
+"""Flash an AX8052 with the ShelfKit AXSDB client: through the RP2350 adapter, or from the
+Raspberry Pi's own GPIO pins (axsdb_gpio.py).
 
 The firmware-side client stays in ShelfKit-Firmware/tooling. This module adds the
 server's progress, cancellation, and always-disconnect lifecycle around it.
@@ -22,8 +23,12 @@ def _load_tooling():
     return client_mod, image_mod, protocol_mod, SerialTransport
 
 
-def run_flash(flasher, port: str, file: Path, *, loader=_load_tooling) -> tuple[str, str | None]:
-    """Run one normal-unlock, page-based flash and return ``(result, error)``."""
+def run_flash(flasher, port: str, file: Path, *, loader=_load_tooling, open_transport=None,
+              adapter: str = "RP2350") -> tuple[str, str | None]:
+    """Run one normal-unlock, page-based flash and return ``(result, error)``.
+
+    ``open_transport()`` makes the transport; without it that is the RP2350's serial port.
+    ``port`` and ``adapter`` only name the way in, for the messages."""
     transport = None
     client = None
     try:
@@ -31,12 +36,14 @@ def run_flash(flasher, port: str, file: Path, *, loader=_load_tooling) -> tuple[
         file = Path(file)
         sparse = image_mod.parse_intel_hex(file.read_text(encoding="ascii"))
         if any(address >= p.CALIBRATION_PAGE for address in sparse):
-            return "failed", "The RP2350 server flasher never writes the calibration page"
+            return "failed", f"The {adapter} server flasher never writes the calibration page"
         dense = {address: sparse.get(address, 0xFF) for address in range(p.CALIBRATION_PAGE)}
         expected = bytes(dense[address] for address in range(p.CALIBRATION_PAGE))
         pages = image_mod.dirty_pages(dense)
 
-        transport = transport_class(port, timeout=5.0)
+        transport = open_transport() if open_transport else transport_class(port, timeout=5.0)
+        if getattr(transport, "note", None):
+            flasher._say(transport.note)
         client = client_mod.AxdbgClient(transport, timeout=5.0)
         flasher._advance("connect")
         version = client.connect()

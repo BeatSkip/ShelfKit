@@ -3554,11 +3554,13 @@ const METHOD_LABEL = {
   debugger: "USB debugger",
   serial: "serial bootloader",
   rp2350: "RP2350 AXSDB",
+  gpio: "Raspberry Pi GPIO",
 };
 const METHOD_TEXT = {
   debugger: "Uses the vendor AXSDB debugger on USB. Works on a blank or broken chip.",
   serial: "Uses the chip's built-in bootloader over a serial adapter, with no debugger.",
   rp2350: "Uses the RP2350 AXSDB for normal page erase, programming, and full readback verification.",
+  gpio: "The same steps as the RP2350, with the target wired to this Raspberry Pi's header.",
 };
 function flashUsesPort(method) {
   return method === "serial" || method === "rp2350";
@@ -3603,6 +3605,7 @@ function renderFlash() {
   if (!flashData || (signature !== flashFetchedFor && !flashFetching)) refreshFlash();
 
   // the form
+  $("flash-method-gpio").hidden = !flash.gpio;        // only on a Raspberry Pi
   const method = flashMethod;
   setRadio(ui.flashMethod, method);
   setText(ui.flashMethodHint, METHOD_TEXT[method]);
@@ -3729,6 +3732,17 @@ function renderFlash() {
       warning = "Normal page erase/program with full readback verification; the calibration page is preserved.";
       if (paneInfo) warning += ` ${portText(paneInfo.port)} is closed while flashing, then reopened.`;
       if (!isAxsdb(flashPort)) warning += ` Confirm that ${portText(flashPort)} is the RP2350 AXSDB (CAFE:4014).`;
+    }
+  } else if (method === "gpio") {
+    if (!flash.gpio || flash.gpio.problem) {
+      warning = flash.gpio?.problem || "GPIO flashing works on a Raspberry Pi only.";
+      blocked = true;
+    } else if (partial) {
+      warning = `${KIND_TEXT[kind][0].toUpperCase()}${KIND_TEXT[kind].slice(1)} only. The GPIO full flash erases every application page through 0xFBFF, so the bootloader is lost unless the file has it.`;
+      blocked = !ui.flashPartial.checked;
+    } else {
+      warning = `Wiring: ${flash.gpio.pins}.`;
+      if (!flash.gpio.helper) warning += " The GPIO helper isn't built (axsdb.py build-gpio), so this would take very long.";
     }
   } else if (!flashPort) {
     warning = "No serial port to flash through. Plug in the adapter.";

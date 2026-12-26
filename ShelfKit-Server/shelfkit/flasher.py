@@ -1,6 +1,7 @@
-"""Flash a tag or hub from the web page: vendor debugger, RP2350 AXSDB, or serial bootloader.
+"""Flash a tag or hub from the web page: vendor debugger, AXSDB (RP2350 adapter or the Pi's
+GPIO pins), or serial bootloader.
 
-Three methods, one status view. All run in a background thread and report the same four
+Four methods, one status view. All run in a background thread and report the same four
 steps, so the page shows them the same way:
 
     connect  ->  erase  ->  program  ->  run
@@ -21,6 +22,9 @@ rp2350     Uses the normal-unlock Python client in ShelfKit-Firmware/tooling/axs
            It preflights every page, erases/programs/verifies each 1 KiB page, compares the
            full application readback, preserves calibration, then resets and runs the target.
            There is no bulk/secure erase or lock bypass. A partial image needs allow_partial.
+
+gpio       The same client and steps as rp2350, with the debug wire on a Raspberry Pi's own
+           header pins (axsdb_gpio.py). Offered on a Pi only.
 
 serial     The same protocol as ShelfKit-Firmware/tooling/axsem-flasher.py (kept as the
            command-line tool): hold BOOT (DTR) through a reset (RTS) to enter the mask-ROM
@@ -43,7 +47,7 @@ import time
 from dataclasses import replace
 from pathlib import Path
 
-from . import serial_link
+from . import axsdb_gpio, serial_link
 
 BOOTLOADER_BAUD = 38400
 AXSDB_TIMEOUT_S = 180            # a stuck debugger must not hold the page forever
@@ -60,7 +64,9 @@ LABELS = {
     "rp2350": {"connect": "Connect and preflight", "erase": "Erase, write and verify pages",
                "program": "Verify the full image", "run": "Start the program"},
 }
-METHOD_NAMES = {"debugger": "debugger", "serial": "serial bootloader", "rp2350": "RP2350 AXSDB"}
+LABELS["gpio"] = LABELS["rp2350"]
+METHOD_NAMES = {"debugger": "debugger", "serial": "serial bootloader", "rp2350": "RP2350 AXSDB",
+                "gpio": "Raspberry Pi GPIO pins"}
 
 RE_SERIAL = re.compile(r"^\s*Programming\s+Serial\s+(\S+)", re.I)
 RE_ERASE = re.compile(r"^\s*Bulk\s+erase", re.I)
@@ -234,6 +240,7 @@ class Flasher:
         exe, detected = resolve_axsdb(self.app.prefs.get("axsdb_path", ""))
         out["axsdb"] = {"path": self.app.prefs.get("axsdb_path", ""), "exe": exe,
                         "found": exe is not None, "detected": detected}
+        out["gpio"] = axsdb_gpio.info(self.app)        # None except on a Raspberry Pi
         return out
 
     # ── recording ─────────────────────────────────────────────────────────
@@ -270,8 +277,12 @@ class Flasher:
         """Start a flash. A serial flash goes through `port` when given (any serial port:
         a hub's or debug port's own, or one no pane uses), else through pane `pane_key`."""
         app = self.app
-        if method not in ("debugger", "serial", "rp2350"):
+        if method not in ("debugger", "serial", "rp2350", "gpio"):
             return {"ok": False, "error": "Choose the USB debugger, RP2350 AXSDB, or serial bootloader."}
+        if method == "gpio":
+            problem = axsdb_gpio.problem(app)
+            if problem:
+                return {"ok": False, "error": problem}
         file = Path(str(path or ""))
         if file.suffix.lower() != ".hex" or not file.is_file():
             return {"ok": False, "error": "Pick a .hex file that exists."}
@@ -296,9 +307,10 @@ class Flasher:
                         "error": f"{file.name} has no bootloader in it, and the debugger erases "
                                  "the whole chip first. Flash a *-full-* image, or confirm "
                                  "that you want the bootloader gone."}
-        if method == "rp2350" and kind != "full" and not allow_partial:
+        if method in ("rp2350", "gpio") and kind != "full" and not allow_partial:
+            adapter = "RP2350" if method == "rp2350" else "GPIO"
             return {"ok": False, "needs_confirm": True,
-                    "error": f"{file.name} has no bootloader in it, and the RP2350 full flash "
+                    "error": f"{file.name} has no bootloader in it, and the {adapter} full flash "
                              "erases every application page through 0xFBFF. Flash a *-full-* "
                              "image, or confirm that you want the bootloader gone."}
         pane = None
@@ -352,8 +364,8 @@ class Flasher:
         self._say(f"Flashing {file.name} with the {METHOD_NAMES[method]}")
         app._event("flash", None, f"{file.name} via {method}")
         runner = {"debugger": self._run_debugger, "serial": self._run_serial,
-                  "rp2350": self._run_rp2350}[method]
-        args = (exe, file) if method == "debugger" else (pane, spec, file)
+                  "rp2350": self._run_rp2350, "gpio": self._run_gpio}[method]
+        args = {"debugger": (exe, file), "gpio": (file,)}.get(method, (pane, spec, file))
         threading.Thread(target=self._guard, args=(runner, *args), name="flash",
                          daemon=True).start()
         return {"ok": True}
@@ -471,6 +483,10 @@ class Flasher:
                 pane.worker.open()
                 self._say(f"Reopened {pane.spec.port}")
                 app.note(pane.key, "# reopened after flashing")
+
+    # ── the Raspberry Pi's GPIO pins ──────────────────────────────────────
+    def _run_gpio(self, file: Path) -> tuple[str, str | None]:
+        return axsdb_gpio.run(self, file)
 
     # ── the serial bootloader ─────────────────────────────────────────────
     def _run_serial(self, pane, spec, file: Path) -> tuple[str, str | None]:

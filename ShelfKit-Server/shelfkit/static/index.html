@@ -634,7 +634,7 @@
       <div class="screen-head">
         <h1 id="flash-title">Flash</h1>
         <p class="screen-note">Put firmware on a tag or the hub, with the USB debugger, the
-          RP2350 AXSDB, or the serial bootloader.</p>
+          RP2350 AXSDB (or a Raspberry Pi's own pins), or the serial bootloader.</p>
       </div>
 
       <div class="flash">
@@ -644,6 +644,7 @@
             <div class="segmented radios" id="flash-method">
               <label><input type="radio" name="flash-method" value="debugger"><span>USB debugger</span></label>
               <label><input type="radio" name="flash-method" value="rp2350"><span>RP2350 AXSDB</span></label>
+              <label id="flash-method-gpio" hidden><input type="radio" name="flash-method" value="gpio"><span>Raspberry Pi GPIO</span></label>
               <label><input type="radio" name="flash-method" value="serial"><span>Serial bootloader</span></label>
             </div>
             <p class="hint" id="flash-method-hint"></p>

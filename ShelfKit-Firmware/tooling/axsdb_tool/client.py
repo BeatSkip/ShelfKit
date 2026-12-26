@@ -26,7 +26,9 @@ class FlashError(DebugError):
 
 
 class Transport(TypingProtocol):
-    """The small interface implemented by the RP2350 serial transport and fakes."""
+    """The small interface implemented by the RP2350 serial transport, the GPIO transport and
+    fakes. A transport with ``has_exchange`` (GPIO) also has ``exchange()``, which the client
+    then uses to send a command and take its reply in one call."""
 
     def send(self, data: bytes) -> None:
         """Send one complete target command as 16-clock host frames."""
@@ -68,6 +70,7 @@ class AxdbgClient:
         self._connected = False
         self._halted = False
         self._fast = False
+        self._exchanges = False
         self.version = b""
 
     def _require_connected(self) -> None:
@@ -80,7 +83,7 @@ class AxdbgClient:
             raise DebugError("the CPU is running; halt it before memory or flash access")
 
     def _exchange(self, command: bytes, clocks: int) -> list[int]:
-        if self._fast:
+        if self._exchanges:
             return list(
                 self.transport.exchange(
                     bytes(command), expected_replies=0xFF, timeout_clocks=max(clocks, 128)
@@ -96,7 +99,7 @@ class AxdbgClient:
         return values
 
     def _command(self, command: bytes, *, replies: int = 1, clocks: int = 32) -> list[int]:
-        if self._fast:
+        if self._exchanges:
             values = list(
                 self.transport.exchange(
                     bytes(command), expected_replies=replies, timeout_clocks=max(clocks, 128)
@@ -138,6 +141,7 @@ class AxdbgClient:
         self.disconnect()
         probe_fast = getattr(self.transport, "probe_fast", None)
         self._fast = bool(probe_fast()) if callable(probe_fast) else False
+        self._exchanges = self._fast or getattr(self.transport, "has_exchange", False) is True
         try:
             base = p.PIN_RST_N | p.PIN_DBG_EN | p.PIN_DATA_PULL
             self.transport.set_pins(base)  # PB3 low: wake a deep-sleeping target.
@@ -379,7 +383,10 @@ class AxdbgClient:
             saved_acc = self.read_sfr(p.ACC)
             saved_codeconfig = self.read_sfr(p.CODECONFIG)
             try:
-                self.write_sfr(p.CODECONFIG, saved_codeconfig & 0xF0)
+                clear = saved_codeconfig & 0xF0
+                if self._exchanges:     # GPIO: also drop the code cache, as the RP2350 does
+                    clear |= 0x10
+                self.write_sfr(p.CODECONFIG, clear)
                 out = bytearray()
                 for current in range(address, address + length):
                     self.write_sfr(p.ACC, 0)

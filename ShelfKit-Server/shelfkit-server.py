@@ -61,7 +61,7 @@ except ImportError:  # pragma: no cover - environment check
         "pyserial is required:  pip install -r ShelfKit-Server/requirements.txt"
     )
 
-from shelfkit import gpio_lines, supervisor, webapp  # noqa: E402 - after the sys.path fix above
+from shelfkit import axsdb_gpio, gpio_lines, supervisor, webapp  # noqa: E402 - after the sys.path fix above
 from shelfkit.app import App, build_specs  # noqa: E402
 from shelfkit.serial_link import DEFAULT_BAUD, available_ports  # noqa: E402
 from shelfkit.store import Store  # noqa: E402
@@ -109,6 +109,9 @@ def main(argv: list[str] | None = None) -> int:
         help="run directly without the restart supervisor (POST /api/admin/restart disabled)",
     )
     gpio_lines.add_arguments(ap, panes=True)
+    ap.add_argument("--axsdb-pins", default="", metavar="NAME=PIN,...",
+                    help="Raspberry Pi GPIO pins the Flash screen debugs AX8052 boards on, e.g. "
+                         "clk=19,data=26,reset=none (names: clk, data, dbg_en, reset, pull, pb3)")
     args = ap.parse_args(argv)
 
     if args.list:
@@ -117,6 +120,10 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if len(args.ports) > 2:
         ap.error("this tool opens exactly two ports")
+    try:
+        axsdb_gpio.check_pins(args.axsdb_pins)
+    except ValueError as exc:
+        ap.error(f"--axsdb-pins: {exc}")
 
     # By default run under the tiny restart supervisor so local tooling / MCP can
     # trigger a clean restart (COM ports + SQLite closed first, then respawned in this console).
@@ -151,6 +158,8 @@ def main(argv: list[str] | None = None) -> int:
         display["title"] = args.hub_display_title
     app = App(specs, auto_open, store=store, display_opts=display or None,
               gpio_locked={s.name for s in specs if gpio_lines.mapped(s.port)})
+    app.axsdb_pins = args.axsdb_pins
+    axsdb_gpio.install_exit_handlers()     # a Pi: a kill during a GPIO flash leaves the pins safe
     app.restore_queue()                    # what was still waiting when the server stopped
     inkhost = app.start_inkservices()      # InkServices apps in inkapps/ (needs the store)
     if inkhost is not None:
