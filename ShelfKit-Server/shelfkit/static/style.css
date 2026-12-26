@@ -1088,7 +1088,7 @@ tr.failed .state-word, tr.failed .detail { color: var(--red); font-weight: 500; 
   body.inspecting main { padding-right: var(--gutter); }
 }
 @media (max-width: 860px) {
-  .shell { grid-template-columns: minmax(0, 1fr); }
+  .shell { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto 1fr; }
   .sidebar { height: auto; flex-direction: row; flex-wrap: wrap; align-items: center; padding: 6px 12px; border-right: 0; border-bottom: 1px solid var(--rule-soft); }
   .nav { order: 5; width: 100%; flex-direction: row; margin-top: 0; overflow-x: auto; scrollbar-width: none; }
   .nav a { flex: none; }
