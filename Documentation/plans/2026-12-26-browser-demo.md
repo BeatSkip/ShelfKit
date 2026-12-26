@@ -1,8 +1,8 @@
 # Plan: a ShelfKit demo in the browser
 
-**Status:** step 1 built and online, 2026-12-26, at https://beatskip.github.io/ShelfKit/. Building it yourself: [Demo/README.md](../../Demo/README.md).
+**Status:** built and online, 2026-12-26; only trying it on real phones is left. It is at https://beatskip.github.io/ShelfKit/. Building it yourself: [Demo/README.md](../../Demo/README.md).
 
-| Step 1 in | First start | Second start | App on a tag, phone page |
+| Works in | First start | Second start | App on a tag, phone page |
 |---|---|---|---|
 | Chromium 160 | 5.8 s | 4.3 s | yes; also after the service worker was stopped |
 | Firefox 162 | 6.3 s | 5.8 s | yes |
@@ -111,12 +111,12 @@ A bar at the top: *"Demo: simulated tags, everything stays in this browser"*, wi
 | Europa 2.6" "Kitchen" | temperature template | partial refresh, variables |
 | Europa "Medicine" | meds app | a tap that changes the screen |
 | Europa "Pills" | pill app | locked to this ShelfKit |
-| Europa "Desk" | slogan app | app settings |
+| Europa "Desk" | weather app | live data, app settings |
 | Europa "Hallway" | hello app | battery almost empty |
 | Europa "Shed" | an old picture | not heard for two days, a command waiting |
 | Europa, older firmware | service label | a firmware update that really goes through |
 | Callisto 2.2", 2x | price template | the US band, another size |
-| Ganymede 7.4", 2x | weather app; a big template | four colours |
+| Ganymede 7.4", 2x | week menu; meeting room | four colours |
 | Europa, unknown | its start screen | the *Link / Not mine* card, then locking |
 
 Three hubs: Galileo EU, Galileo US and Juno. Two shelves with names. Thirty days of made-up battery and
@@ -162,11 +162,13 @@ Each ends with something that works.
 1. **It runs in a browser.** Worker, service worker, the real page, one hub, two Europas. Check Chrome,
    Firefox, Safari and a phone. *This is where the plan can still fail; go on only when start time and
    Safari are acceptable.* **Done, except on real phones.**
-2. **Tags that behave.** All models, battery, firmware updates, partial refresh, locking, the stray tag.
-3. **The shelf.** Tap, take away, check in now, speed, refresh animation, the phone frame.
-4. **Standard setup and persistence.** Example data, saving, reset, backup, one tab at a time.
-5. **Finish.** Notices for what is off, loading screen, small screens, keyboard use, trimming the download.
-6. **Publish.** Workflow, Pages switched on, link in the README and the repository's *Website* field.
+2. **Tags that behave.** All models, battery, firmware updates, partial refresh, locking, the stray tag. **Done.**
+3. **The shelf.** Tap, take away, check in now, speed, refresh animation, the phone frame. **Done.**
+4. **Standard setup and persistence.** Example data, saving, reset, backup, one tab at a time. **Done.**
+   The weather app is on the Desk tag (it is made for 2.6"), and a week menu on one Ganymede.
+5. **Finish.** Notices for what is off, loading screen, small screens, keyboard use, trimming the download. **Done**;
+   the first download is 9 MB.
+6. **Publish.** Workflow, Pages switched on, link in the README and the repository's *Website* field. **Done.**
 
 ## Checks
 

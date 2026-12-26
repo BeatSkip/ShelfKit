@@ -68,15 +68,17 @@ def page(name: str) -> str:
     return re.sub(r'(href|src)="/(?!/)', r'\1="./', html)
 
 
-def index() -> str:
+def index(version: str) -> str:
+    """The first page. Its links carry the version, so a new demo never mixes with files a browser kept."""
     html = page("index.html")
     scripts = re.findall(r'^\s*<script src="(\./[^"]+)"></script>\n', html, re.M)
     if not scripts:
         raise SystemExit("index.html has no script tags any more: look at Demo/build.py")
     html = re.sub(r'^\s*<script src="\./[^"]+"></script>\n', "", html, flags=re.M)
-    html = html.replace("</head>", '  <link rel="stylesheet" href="./demo.css">\n</head>', 1)
-    start = f"<script src=\"./demo.js\" data-scripts='{json.dumps(scripts)}'></script>"
-    return html.replace("</body>", f"  {start}\n</body>", 1)
+    html = html.replace('"./style.css"', f'"./style.css?v={version}"')
+    html = html.replace("</head>", f'  <link rel="stylesheet" href="./demo.css?v={version}">\n</head>', 1)
+    links = json.dumps([f"{src}?v={version}" for src in scripts])
+    return html.replace("</body>", f"  <script src=\"./demo.js?v={version}\" data-scripts='{links}'></script>\n</body>", 1)
 
 
 def build() -> None:
@@ -88,10 +90,12 @@ def build() -> None:
             shutil.copy(file, DIST / file.name)
     for file in (HERE / "web").iterdir():
         shutil.copy(file, DIST / file.name)
-    (DIST / "index.html").write_text(index(), encoding="utf8", newline="\n")
     (DIST / "inkapps.html").write_text(page("inkapps.html"), encoding="utf8", newline="\n")
     (DIST / ".nojekyll").touch()
     server_zip(DIST / "shelfkit.zip")
+    files = sorted(f for f in DIST.iterdir() if f.is_file())
+    version = hashlib.sha256(b"".join(f.read_bytes() for f in files)).hexdigest()[:10]
+    (DIST / "index.html").write_text(index(version), encoding="utf8", newline="\n")
     pyodide(DIST / "pyodide")
     size = sum(f.stat().st_size for f in DIST.rglob("*") if f.is_file())
     print(f"built {DIST} ({size / 1e6:.1f} MB)")

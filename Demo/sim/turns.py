@@ -1,11 +1,14 @@
 """Threads for a Python that has none (Pyodide in a browser).
 
-install() replaces Thread, Timer, Event, Condition and time.sleep. A started thread waits in a
+install() replaces Thread, Timer, Event, Lock, Condition and time.sleep. A started thread waits in a
 list until somebody waits: every sleep() and wait() first lets the others run. So all code
 runs on one stack, one piece at a time, and nothing has to know about it.
 
 Waiting takes no real time either, or a transfer would freeze the page for seconds. The clock is
 moved ahead instead, and then held still until real time has caught up: borrowed and paid back.
+
+past() starts the clock some time ago instead, and it then only moves by waiting: the standard setup
+lives its last two days that way, before anybody looks. now() goes back to real time.
 
 What this cannot do: two threads that wait for each other. The one below on the stack only goes on
 when the one above is done, so the upper one waits until its timeout. Loops that never end must not
@@ -18,8 +21,17 @@ import threading
 import time
 import traceback
 
-_wall, _mono = time.time, time.monotonic
+_wall, _start = time.time, time.monotonic
+
+
+def _mono() -> float:
+    """In a browser this clock starts at zero, and past() would make it negative: the server takes
+    0 for "never". So it starts a year on."""
+    return _start() + 365 * 86400
+
+
 _ahead = 0.0                # the virtual clock, in time.monotonic() seconds
+_past = False               # past() to now(): real time does not pull the clock along
 _waiting: list = []         # (when, what to call)
 before: list = []           # called on every turn: the hubs hand over what they said
 endless: tuple = ()         # names of threads that never end, and are not started
@@ -28,20 +40,32 @@ errors: list[str] = []
 
 def monotonic() -> float:
     global _ahead
-    _ahead = max(_ahead, _mono())
+    if not _past:
+        _ahead = max(_ahead, _mono())
     return _ahead
 
 
 def wall() -> float:
-    return _wall() + max(0.0, _ahead - _mono())
+    return _wall() + monotonic() - _mono()
+
+
+def past(seconds: float) -> None:
+    """It is this long ago now."""
+    global _ahead, _past
+    _ahead, _past = _mono() - seconds, True
+
+
+def now() -> None:
+    global _past
+    _past = False
 
 
 def turn() -> None:
     """Let everybody whose time has come run."""
     for call in before:
         call()
-    now = monotonic()
-    for item in sorted((i for i in _waiting if i[0] <= now), key=lambda i: i[0]):
+    due = monotonic()
+    for item in sorted((i for i in _waiting if i[0] <= due), key=lambda i: i[0]):
         if item in _waiting:            # not taken by a turn inside this one
             _waiting.remove(item)
             item[1]()
@@ -127,6 +151,34 @@ class Event:
         return self._set
 
 
+class Lock:
+    """Taken means: by somebody lower on this same stack, who can't go on before we are done. So
+    waiting for it is no use, and without a timeout it would never end."""
+
+    def __init__(self) -> None:
+        self._taken = False
+
+    def acquire(self, blocking: bool = True, timeout: float = -1) -> bool:
+        if self._taken:
+            if blocking and timeout < 0:
+                raise RuntimeError("a lock is held across a wait: this would never end")
+            return False
+        self._taken = True
+        return True
+
+    def release(self) -> None:
+        self._taken = False
+
+    def locked(self) -> bool:
+        return self._taken
+
+    def __enter__(self) -> bool:
+        return self.acquire()
+
+    def __exit__(self, *_exc) -> None:
+        self.release()
+
+
 class Condition:
     def __init__(self, lock=None) -> None:
         self._lock = lock or threading.RLock()
@@ -153,4 +205,4 @@ def install(never_ending: tuple) -> None:
     endless = never_ending
     time.time, time.monotonic, time.sleep = wall, monotonic, sleep
     threading.Thread, threading.Timer = Thread, Timer
-    threading.Event, threading.Condition = Event, Condition
+    threading.Event, threading.Lock, threading.Condition = Event, Lock, Condition

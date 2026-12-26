@@ -7,4 +7,8 @@ CPython 3.14 (inside Pyodide)              PSF License
 Pillow 12.2.0                              MIT-CMU License
   source and licence: https://github.com/python-pillow/Pillow/tree/12.2.0
 
+Weather data by Open-Meteo.com (https://open-meteo.com), CC BY 4.0
+  Asked for by your own browser, for the place that is set on a tag with the weather app. Nothing else
+  in the demo leaves your browser.
+
 ShelfKit itself: https://github.com/BeatSkip/ShelfKit
