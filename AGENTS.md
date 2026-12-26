@@ -50,6 +50,7 @@ how to flash each board: `Documentation/fleet/<name>.md`. Tags are named by a 4-
 | `ShelfKit-Server/inkapps/` | the apps themselves |
 | `ShelfKit-Firmware/common/shelflink/`, `common/shelfkey/` | the radio protocol shared by all tags and hubs; a tag's lock: `Documentation/wireless-security.md` |
 | `ShelfKit-Firmware/tooling/` | build, flash and update scripts |
+| `Demo/` | the demo in the browser, with simulated tags and hubs: `Demo/README.md` |
 | `Release/` | built firmware, not in git |
 | `Documentation/` | everything else; the index is at the end of `README.md` |
 

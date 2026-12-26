@@ -2,13 +2,14 @@
 
 **Status:** built and online, 2026-12-26; only trying it on real phones is left. It is at https://beatskip.github.io/ShelfKit/. Building it yourself: [Demo/README.md](../../Demo/README.md).
 
-| Works in | First start | Second start | App on a tag, phone page |
-|---|---|---|---|
-| Chromium 160 | 5.8 s | 4.3 s | yes; also after the service worker was stopped |
-| Firefox 162 | 6.3 s | 5.8 s | yes |
-| WebKit 27.2 (Playwright's, on Windows) | 5.9 s | 4.2 s | yes |
+| The published site, on a PC | First visit, with download | Next visit |
+|---|---|---|
+| Chromium 160 | 15 s | 5 s |
+| Firefox 162 | 14 s | 6 s |
+| WebKit 27.2 (Playwright's, on Windows) | 17 s | 6 s |
 
-On a PC, with the files on the same PC, so without download time. The server answers in about 4 ms.
+Measured with nine demos starting at once on that PC; one alone started in about 7 s from local files.
+`Demo/check.cjs` passes in all three.
 **Still to try:** a real iPhone and Android phone over a mobile connection (the browser's own slow-down does not
 reach the worker Python runs in), and how much GitHub Pages compresses: the site is 16.9 MB unpacked.
 
