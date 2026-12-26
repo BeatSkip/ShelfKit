@@ -360,6 +360,8 @@ class Pane:
         # Disabled on the Hubs screen: keeps its port and settings, but the port stays closed,
         # also across restarts, until it is enabled again.
         self.disabled = False
+        # The port went away by itself (the PC slept, the cable came out): keep trying to open it.
+        self.reconnect = False
         self.label: str | None = None       # the user's own name for this hub ("Living room")
         self.band: str | None = None        # this hub's own "eu" | "us"; None = as in Settings
         self.profile: int | None = None     # ... and its own radio profile (the channel)
@@ -2269,6 +2271,7 @@ class App:
         pane = self.panes.get(key)
         if pane is None:
             return
+        pane.reconnect = False               # closed on purpose: it stays closed
         pane.worker.close()
         with self.lock:
             self.status = f"{pane.spec.name}: closed"
@@ -2672,7 +2675,13 @@ class App:
 
     def _heartbeat_due(self, key: str) -> None:
         pane = self.panes.get(key)
-        if pane is None or not pane.worker.is_open or not self._heartbeat_target(key):
+        if pane is None or not self._heartbeat_target(key):
+            return
+        if pane.worker.is_open and pane.worker.lost:
+            pane.reconnect = True
+        if pane.reconnect:
+            self._reconnect(key)
+        if not pane.worker.is_open:
             return
         hb = pane.heartbeat
         quiet = time.time() - max(pane.last_at or 0.0, hb.get("at") or 0.0)
@@ -2680,6 +2689,27 @@ class App:
         if (quiet >= HEARTBEAT_QUIET_S or failing or hb.get("state") is None) \
                 and not self._hub_busy(key):
             self.heartbeat(key, "hub was quiet" if hb.get("state") else "first check")
+
+    def _reconnect(self, key: str) -> None:
+        """Open a port that went away by itself again, and reset the hub when it then stays silent:
+        one that lost its power with the PC may come up in the wrong state. Called every
+        HEARTBEAT_TICK_S until the port opens."""
+        pane = self.panes[key]
+        if pane.disabled or pane.removed:
+            pane.reconnect = False
+        if not pane.reconnect or self._hub_busy(key) or self.hub_connect["active"]:
+            return
+        if pane.worker.lost:                 # the old handle stays dead, also when the port is back
+            self.note(key, f"# {pane.spec.port} was lost ({pane.worker.error or 'no reason given'}), "
+                           "trying to open it again")
+            self._event("hub", None, f"lost the connection to the hub on {pane.spec.port}")
+            pane.worker.close()
+        if not pane.worker.is_open:
+            self.open_pane(key)
+        if pane.worker.is_open:
+            pane.reconnect = False
+            text = self._connect_hub(key)[1]
+            self.note(key, f"# {pane.spec.port} is open again. {text}")
 
     def clear_pane(self, key: str) -> None:
         pane = self.panes.get(key)

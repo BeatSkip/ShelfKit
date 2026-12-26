@@ -12,6 +12,7 @@
  *   V            -> the banner again (capabilities)
  *   Q<hhhh>      -> pre-arm tag hhhh: its next poll reply says "data follows"
  *   L<hh>        -> ask every tag to wait hh*10 s before the next poll
+ *   O<0|1>, O<hhhh> -> only answer the host's own tags, see cmd_own()
  *   G<0|1>       -> green activity flashes off / on
  *   S<addr:4><payload><chk:2>                 one reliable DATA frame
  *   B<addr:4><count:2>(<len:2><payload>)...<chk:2>   up to 16 frames back to back
@@ -38,14 +39,14 @@ static uint32_t now_ms(void)
 
 /* ── logging a received frame (format shared with the 8051 hubs) ──────── */
 
-static void log_rx(struct hub *h, const struct sl_rx *rx)
+static void log_rx(struct hub *h, const struct sl_rx *rx, bool other)
 {
     const uint8_t *p = rx->payload;
     char buf[400];
     int n;
 
     n = snprintf(buf, sizeof(buf), "%s src=%04x seq=%02x rssi=%d%s%s",
-                 rx->type == SL_T_POLL ? "POLL" : "DATA", rx->src, rx->seq, rx->rssi,
+                 other ? "OTHER" : rx->type == SL_T_POLL ? "POLL" : "DATA", rx->src, rx->seq, rx->rssi,
                  (rx->flags & SL_F_RETRY) ? " retry" : "", rx->dup ? " dup" : "");
     if (rx->type == SL_T_DATA && rx->len > 0 && p[0] == SM_OP_FLASH_DATA) {
         uint8_t i;
@@ -226,7 +227,7 @@ static void cmd_batch(struct hub *h)
 void hub_banner(struct hub *h)
 {
     /* no "radio=<digits>": that key is the Axsem radio profile to the server */
-    OUT("*** ShelfKit hub, node %04x net %02x dump=1 batch=1 show=0 board=%02x led=%u chip=%s "
+    OUT("*** ShelfKit hub, node %04x net %02x dump=1 batch=1 show=0 board=%02x own=1 led=%u chip=%s "
         "ch=%u mcu=rp2350 fw=%u.%u.%u-%u\r\n",
         SHELF_NODE_ID, SHELF_NET_ID, SHELF_BOARD_ID, h->led_on, h->radio->name, h->radio->channel,
         SHELF_FW_MAJOR, SHELF_FW_MINOR, SHELF_FW_PATCH, SHELF_FW_BUILD);
@@ -262,6 +263,52 @@ static void cmd_prearm(struct hub *h)
     OUT(i == HUB_PREARM_SLOTS ? "ERR full\r\n" : "OK data\r\n");
 }
 
+/* Only answer the tags the host says are its own, so two systems can live side by side. Lost at
+ * a reset; the host sends the list again when it sees the banner.
+ *   O0 / O1   -> answer everybody (and forget the list) / only the list: "OK own 0|1"
+ *   O<hhhh>   -> put that tag on the list: "OK own+", or "ERR full"
+ * A poll from another tag is not answered and logged as "OTHER src=..." instead of "POLL". */
+static bool own_known(const struct hub *h, uint16_t who)
+{
+    unsigned i;
+
+    for (i = 0; i < h->own_n; i++)
+        if (h->own[i] == who)
+            return true;
+    return false;
+}
+
+static void cmd_own(struct hub *h)
+{
+    uint16_t who = 0;
+    unsigned i;
+
+    if (h->line_len == 2 && (h->line[1] == '0' || h->line[1] == '1')) {
+        h->own_only = h->line[1] == '1';
+        if (!h->own_only)
+            h->own_n = 0;
+        OUT(h->own_only ? "OK own 1\r\n" : "OK own 0\r\n");
+        return;
+    }
+    for (i = 1; i < 5; i++) {
+        int digit = h->line_len == 5 ? hexval(h->line[i]) : -1;
+
+        if (digit < 0) {
+            OUT("ERR hex\r\n");
+            return;
+        }
+        who = (uint16_t)((who << 4) | digit);
+    }
+    if (!own_known(h, who)) {
+        if (h->own_n == HUB_OWN_SLOTS) {
+            OUT("ERR full\r\n");
+            return;
+        }
+        h->own[h->own_n++] = who;
+    }
+    OUT("OK own+\r\n");
+}
+
 static void host_line(struct hub *h)
 {
     if (h->line_overflow) {
@@ -276,6 +323,9 @@ static void host_line(struct hub *h)
             break;
         case 'Q':
             cmd_prearm(h);
+            break;
+        case 'O':
+            cmd_own(h);
             break;
         case 'L': {
             int hi = h->line_len >= 3 ? hexval(h->line[1]) : -1;
@@ -362,6 +412,11 @@ static void on_rx(struct link *l, const struct sl_rx *rx)
 {
     struct hub *h = l->user;
 
+    if (h->own_only && !own_known(h, rx->src)) {
+        if (rx->type == SL_T_POLL)
+            log_rx(h, rx, true);    /* somebody else's tag: tell the host, not the air */
+        return;
+    }
     if (rx->type == SL_T_POLL) {
         unsigned i;
 
@@ -383,7 +438,7 @@ static void on_rx(struct link *l, const struct sl_rx *rx)
         OUT("RSP %04x cmd=%02x\r\n", rx->src, h->rsp[SM_RSP_CMD]);
         h->last_poll_ms = now_ms();
     }
-    log_rx(h, rx);
+    log_rx(h, rx, false);
 }
 
 /* ── public ───────────────────────────────────────────────────────────── */

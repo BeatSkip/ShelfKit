@@ -1052,6 +1052,92 @@ def test_debug_port_is_not_a_hub() -> None:
     close(app)
 
 
+class AsleepHub(FakeHub):
+    """Its port breaks when the PC sleeps, as Windows does it: the old handle stays dead."""
+
+    def __init__(self, banner) -> None:
+        super().__init__(banner)
+        self.dead = self.away = self.silent = False
+        self.opened = 0
+
+    def __setattr__(self, name, value) -> None:
+        super().__setattr__(name, value)
+        if name == "rts" and value:
+            self.silent = False
+
+    def write(self, data) -> int:
+        return len(data) if self.silent else super().write(data)
+
+    def open(self) -> None:
+        if self.away:
+            raise OSError("could not open port")
+        self.opened += 1
+        self.dead = False
+        super().open()
+
+    @property
+    def in_waiting(self) -> int:
+        if self.dead:
+            raise OSError(22, "ClearCommError failed")
+        return len(self.buf)
+
+
+def test_lost_port(tmp: Path) -> None:
+    print("a port that goes away by itself")
+    PORTS.clear()
+    hub = PORTS["COM_A"] = AsleepHub(GALILEO)
+    store = Store(tmp / "lost.db")
+    app = App([PortSpec("A", "COM_A")], auto_open=True, store=store)
+    hub.say(GALILEO)
+    pane = app.panes["a"]
+    wait_for(lambda: pane.heartbeat["state"] == "ok")
+    app._heartbeat_due("a")
+    check("a healthy port is left alone", hub.opened == 1 and not pane.reconnect)
+
+    hub.away = hub.dead = True
+    wait_for(lambda: pane.worker.lost)
+    app.sending = True
+    app._heartbeat_due("a")
+    check("not while something is being sent", pane.worker.is_open and hub.opened == 1)
+    app.sending = False
+    for _ in range(3):
+        app._heartbeat_due("a")
+    check("still gone: it keeps trying", pane.reconnect and not pane.worker.is_open)
+    check("and says so once", sum("was lost" in line[3] for line in pane.log) == 1)
+    hub.away = False
+    app._heartbeat_due("a")
+    check("back: opened again", pane.worker.is_open and hub.opened == 2 and not pane.reconnect)
+    check("and it answers", wait_for(lambda: pane.heartbeat["state"] == "ok"), pane.heartbeat)
+
+    hub.dead = True
+    hub.silent = True                       # came up in the wrong state
+    wait_for(lambda: pane.worker.lost)
+    with mock.patch.object(app_mod, "HEARTBEAT_TIMEOUT_S", 0.1), mock.patch.object(app_mod, "CONNECT_BOOT_S", 0.3):
+        app._heartbeat_due("a")
+    check("a hub that stays silent is reset", not hub.silent and pane.heartbeat["state"] == "ok", pane.heartbeat)
+    opened = hub.opened
+
+    hub.away = hub.dead = True
+    wait_for(lambda: pane.worker.lost)
+    app._heartbeat_due("a")
+    app.close_pane("a")
+    hub.away = False
+    app._heartbeat_due("a")
+    check("closed by hand: it stays closed", not pane.worker.is_open and hub.opened == opened)
+    app.open_pane("a")
+    wait_for(lambda: pane.heartbeat["state"] == "ok")
+    hub.away = hub.dead = True
+    wait_for(lambda: pane.worker.lost)
+    app._heartbeat_due("a")
+    app.set_hub_enabled("a", False)
+    hub.away = False
+    app._heartbeat_due("a")
+    check("and so does a disabled hub", not pane.worker.is_open and hub.opened == opened + 1)
+    close(app)
+    time.sleep(app_mod.HEARTBEAT_OPEN_DELAY_S + 0.2)    # the check that open_pane() planned
+    store.close()
+
+
 def test_connect_all(tmp: Path) -> None:
     print("connect all")
     store = Store(tmp / "connect.db")
@@ -1120,7 +1206,7 @@ def main() -> int:
                      lambda: test_promote(tmp), lambda: test_band(tmp),
                      lambda: test_restart_reopens_open_panes(tmp),
                      lambda: test_order_and_disable(tmp), test_debug_port_is_not_a_hub,
-                     lambda: test_connect_all(tmp)):
+                     lambda: test_lost_port(tmp), lambda: test_connect_all(tmp)):
             test()
     print("\n" + ("ALL PASS" if not FAILED else "FAILED: " + ", ".join(FAILED)))
     return 1 if FAILED else 0

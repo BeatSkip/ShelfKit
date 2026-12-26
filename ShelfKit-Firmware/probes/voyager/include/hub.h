@@ -13,6 +13,7 @@
 #include "shelfmsg.h"
 
 #define HUB_PREARM_SLOTS    32  /* keep equal to PREARM_SLOTS in ShelfKit-Server shelfkit/app.py */
+#define HUB_OWN_SLOTS       128 /* keep equal to OWN_SLOTS in ShelfKit-Server shelfkit/own_tags.py */
 #define HUB_BLK_MAX_FRAMES  16
 #define HUB_BLK_MAX_BYTES   (3 + HUB_BLK_MAX_FRAMES * (1 + SL_MAX_PAYLOAD) + 1)
 #define HUB_LINE_MAX        (1 + 2 * HUB_BLK_MAX_BYTES + 2)
@@ -27,6 +28,9 @@ struct hub {
     uint8_t delay_hint;
     uint8_t led_on;             /* G0 / G1 */
     uint16_t prearmed[HUB_PREARM_SLOTS];
+    uint16_t own[HUB_OWN_SLOTS];    /* O<hhhh>: the host's own tags */
+    unsigned own_n;
+    bool own_only;              /* O1: answer only those */
     uint16_t armed_src;
     uint8_t armed_seq;
     uint32_t last_poll_ms;      /* for the activity LED */

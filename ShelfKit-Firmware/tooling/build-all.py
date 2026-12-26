@@ -90,6 +90,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -519,8 +520,16 @@ def build_pico_target(folder: str, out_dir: Path, version: str | None,
     configure = [tools["cmake"], "-S", str(root), "-B", str(work), "-G", "Ninja",
                  f"-DCMAKE_MAKE_PROGRAM={tools['ninja']}", f"-DPICO_SDK_PATH={tools['sdk']}",
                  *(stamp or []), f"-DHUB_DEFINES={';'.join(extra or [])}"]
+    if not os.environ.get("PICO_TOOLCHAIN_PATH"):      # CMake only looks on PATH
+        configure.append(f"-DPICO_TOOLCHAIN_PATH={Path(find_arm('gcc')).parent}")
     if tools["picotool"]:
         configure.append(f"-Dpicotool_DIR={tools['picotool']}")
+    cache = work / "CMakeCache.txt"
+    if cache.is_file():                                 # made while the project was in another folder
+        made = re.search(r"^CMAKE_HOME_DIRECTORY:INTERNAL=(.*)$", cache.read_text(encoding="utf-8", errors="replace"), re.M)
+        if not made or Path(made[1]).resolve() != root.resolve():
+            print("  the build folder is from another place, starting it again")
+            shutil.rmtree(work)
     run(configure, "cmake configure")
     run([tools["ninja"], "-C", str(work)], "ninja")
     elfs = [p for p in work.glob("*.elf")]

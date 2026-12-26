@@ -153,7 +153,8 @@ across restarts, until you press **Enable**. Its port, name, radio and GPIO pins
 counts as a problem in the sidebar, and its tags go through another hub that hears them. It is refused
 while a transfer runs. **Open** does nothing on a disabled hub.
 
-**Connect all** opens every enabled hub at once and sends each a heartbeat. A hub that doesn't answer is
+A hub whose port goes away by itself (the PC slept, the cable came out) is opened again within about 10 s of coming
+back, and reset when it doesn't answer; one you closed or disabled stays closed. **Connect all** opens every enabled hub at once and sends each a heartbeat. A hub that doesn't answer is
 reset (the 100 ms RTS pulse, one hub at a time) and asked again; if it is still silent its port is closed
 and opened once more, because USB sticks such as Juno have no reset line on their port. The table shows
 per hub how it went. A hub that is busy with a transfer or a flash is left alone, and debug ports are

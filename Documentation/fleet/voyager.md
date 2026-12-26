@@ -14,7 +14,7 @@
 | **Release file** | `shelfkit-voyager-latest.uf2` (`.hex` beside it for the version check) |
 | **Flash with** | hold BOOTSEL while plugging in (or open either port at 1200 baud), then copy the `.uf2` onto the `RP2350` drive |
 | **Talks to** | Io (full hub, USB port 1); Europa (listens only, port 2, profiles 3/4) |
-| **Status** | Built, not run (2026-12-14) |
+| **Status** | Built, not run (2026-12-26). Since 1.3.0-94 it answers only the server's own tags when told to (`O`, `own=1`), as Galileo and Juno do |
 | **Units** | Voyager (one, not wired yet) |
 | **Skill / deep docs** | [`probes/voyager/README.md`](../../ShelfKit-Firmware/probes/voyager/README.md): wiring, the sniffer commands, the capture design |
 
