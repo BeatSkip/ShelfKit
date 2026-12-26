@@ -11,4 +11,5 @@ Weather data by Open-Meteo.com (https://open-meteo.com), CC BY 4.0
   Asked for by your own browser, for the place that is set on a tag with the weather app. Nothing else
   in the demo leaves your browser.
 
-ShelfKit itself: https://github.com/BeatSkip/ShelfKit
+ShelfKit itself                            MIT License
+  source and licence: https://github.com/BeatSkip/ShelfKit

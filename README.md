@@ -335,11 +335,8 @@ web pages are the app.
 
 ## Notes
 
-- **License:** the code in each `src/` has no license declared yet. The Axsem SDK under
-  `ShelfKit-Firmware/platform/ax8052/sdk/` and `platform/ax8052/lib/` keeps its original terms
-  (compiler headers are GPL with a linking exception, the rest is vendor-licensed), and the
-  Silicon Labs RAIL library under `ShelfKit-Firmware/platform/efr32xg22/rail/` keeps its Silicon
-  Labs MSLA terms.
+- **Licence:** ShelfKit's own code is under the [MIT licence](LICENSE). The chip makers' SDKs, libraries and datasheets
+  in this repository are not: [THIRD-PARTY.md](THIRD-PARTY.md) lists them with their terms.
 - The screenshots are the running app with simulated serial data and a stand-in AI service, since
   a screenshot can't include a physical tag. The tag screens in them are the real output of the
   apps.
