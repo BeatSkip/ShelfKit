@@ -3550,6 +3550,10 @@ const KIND_TEXT = {
   bootloader: "bootloader only",
   hub: "hub application",
 };
+const kindOnly = (kind) => {
+  const text = KIND_TEXT[kind].replace(/ only$/, "");
+  return `${text[0].toUpperCase()}${text.slice(1)} only`;
+};
 const METHOD_LABEL = {
   debugger: "USB debugger",
   serial: "serial bootloader",
@@ -3716,7 +3720,7 @@ function renderFlash() {
       warning = "AXSDB wasn't found. Set its location in Settings.";
       blocked = true;
     } else if (partial) {
-      warning = `${KIND_TEXT[kind][0].toUpperCase()}${KIND_TEXT[kind].slice(1)} only. The debugger erases the whole chip first, so the bootloader is lost unless the file has it.`;
+      warning = `${kindOnly(kind)}. The debugger erases the whole chip first, so the bootloader is lost unless the file has it.`;
       blocked = !ui.flashPartial.checked;
     } else if (file) {
       warning = "The debugger erases the whole chip first.";
@@ -3726,7 +3730,7 @@ function renderFlash() {
       warning = "No serial port to flash through. Plug in the RP2350 AXSDB.";
       blocked = true;
     } else if (partial) {
-      warning = `${KIND_TEXT[kind][0].toUpperCase()}${KIND_TEXT[kind].slice(1)} only. The RP2350 full flash erases every application page through 0xFBFF, so the bootloader is lost unless the file has it.`;
+      warning = `${kindOnly(kind)}. The RP2350 full flash erases every application page through 0xFBFF, so the bootloader is lost unless the file has it.`;
       blocked = !ui.flashPartial.checked;
     } else {
       warning = "Normal page erase/program with full readback verification; the calibration page is preserved.";
@@ -3738,7 +3742,7 @@ function renderFlash() {
       warning = flash.gpio?.problem || "GPIO flashing works on a Raspberry Pi only.";
       blocked = true;
     } else if (partial) {
-      warning = `${KIND_TEXT[kind][0].toUpperCase()}${KIND_TEXT[kind].slice(1)} only. The GPIO full flash erases every application page through 0xFBFF, so the bootloader is lost unless the file has it.`;
+      warning = `${kindOnly(kind)}. The GPIO full flash erases every application page through 0xFBFF, so the bootloader is lost unless the file has it.`;
       blocked = !ui.flashPartial.checked;
     } else {
       warning = `Wiring: ${flash.gpio.pins}.`;
