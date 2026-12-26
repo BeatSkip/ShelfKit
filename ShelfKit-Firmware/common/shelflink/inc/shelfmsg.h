@@ -49,6 +49,7 @@
 #define SM_IMG_ST_TIMEOUT   2       /* ... did not finish in time */
 #define SM_IMG_ST_SIZE      3       /* refused: made for another screen size (Ganymede, 1.1.1-72) */
 #define SM_IMG_ST_BROKEN    4       /* dropped: chunks missing or damaged (Ganymede, 1.1.1-72) */
+#define SM_IMG_ST_BASE      5       /* partial refresh refused: the glass shows something else (1.3.0-93) */
 #define SM_POLL_IMG_DS_LO   16      /* how long that refresh took, in 0.1 s */
 #define SM_POLL_IMG_DS_HI   17
 /* From 1.1.0-63 (len SM_POLL_EXT3_LEN): the stored radio profile and settings. */
@@ -99,6 +100,16 @@
 #define SM_OP_IMG_BEGIN     1
 #define SM_OP_IMG_CHUNK     2
 #define SM_OP_IMG_END       3
+/* BEGIN alone starts a full refresh. From 1.3.0-93 a Europa also takes a PARTIAL one, about
+ * 2 s instead of 15: [BEGIN, SM_IMG_PARTIAL, crc lo, crc hi]. Plane 0 is then the black/white
+ * plane now on the glass, plane 1 the new one, and only pixels that differ are driven; red
+ * stays as it is, crc is the CRC-CCITT (LSB first, from FFFF) of its plane. The tag knows the
+ * checksums of what it shows: when either differs it draws nothing and says SM_IMG_ST_BASE in
+ * an extended poll at its next check-in, and the server sends the whole picture. On a locked
+ * tag the MAC of END covers this BEGIN, as [length, frame], before the planes. Older firmware
+ * ignores the extra bytes and would show plane 1 in red: never send it there. */
+#define SM_IMG_PARTIAL      1
+#define SM_IMG_PARTIAL_LEN  4
 
 #define SM_PLANE_BW         0
 #define SM_PLANE_RED        1

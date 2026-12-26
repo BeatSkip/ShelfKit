@@ -205,8 +205,9 @@ class TagKeys:
         for frame in frames:
             frame = bytes(frame)
             op = frame[0] if frame else 0
-            if op == OP_IMG_BEGIN:
-                self.sent[addr] = {"image": bytearray(), "file": bytearray()}
+            if op == OP_IMG_BEGIN:          # a partial refresh is covered too (SM_IMG_PARTIAL)
+                self.sent[addr] = {"image": bytearray(bytes([len(frame)]) + frame if len(frame) > 1 else b""),
+                                   "file": bytearray()}
             tx = self.sent.get(addr)
             if tx is None or "image" not in tx:
                 continue
@@ -475,6 +476,12 @@ def restore_picture(app, addr: int, folder: Path) -> bool:
         return bool(app.inkhost.refresh(hex_id, force=True))
     if app.templates is not None and app.store is not None and app.store.tag_template(hex_id):
         return bool(app.templates.redraw(hex_id, force=True))
+    return resend_picture(app, addr, folder)
+
+
+def resend_picture(app, addr: int, folder: Path) -> bool:
+    """Queue the stored picture a tag was last sent, pixel for pixel."""
+    hex_id = f"{addr:04X}"
     push = app.tag_push.get(addr)
     png = app.bitmap_png(push[2], "device") if push and push[2] else None
     if png is None:

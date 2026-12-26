@@ -28,6 +28,7 @@ uint32_t img_rx_panel_ticks(void);
 
 /** How the last refresh since boot ended (EPD_BUSY_*, 0xFF = none yet) and its length in
  *  0.1 s, for the extended poll. */
+extern uint8_t __xdata img_report;     /* a partial refresh failed: say so at the next poll */
 uint8_t img_rx_last_status(void);
 uint16_t img_rx_last_ds(void);
 /* battery under load (main.c / img_rx.c, sent in the hourly poll, shelfmsg.h EXT4) */

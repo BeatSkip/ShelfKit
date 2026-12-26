@@ -284,6 +284,7 @@ const ui = {
   setAxsdb: $("set-axsdb"),
   setPublicUrl: $("set-public-url"),
   setHubLed: $("set-hub-led"),
+  setPartial: $("set-partial"),
   setOwnOnly: $("set-own-only"),
   setAxsdbState: $("set-axsdb-state"),
 
@@ -3922,6 +3923,7 @@ function loadSettingsForm() {
   ui.setAxsdb.value = prefs.axsdb_path || "";
   ui.setPublicUrl.value = prefs.public_url || "";
   ui.setHubLed.checked = prefs.hub_led !== false;
+  ui.setPartial.checked = prefs.partial_refresh !== false;
   ui.setOwnOnly.checked = prefs.own_only !== false;
   ui.setHubBand.value = prefs.hub_band || "auto";
   fillHubProfiles();
@@ -3982,6 +3984,7 @@ function settingsFromForm() {
   out.axsdb_path = ui.setAxsdb.value.trim();
   out.public_url = ui.setPublicUrl.value.trim();
   out.hub_led = ui.setHubLed.checked;
+  out.partial_refresh = ui.setPartial.checked;
   out.own_only = ui.setOwnOnly.checked;
   out.hub_band = ui.setHubBand.value;
   out.hub_radio = Number(ui.setHubRadio.value);

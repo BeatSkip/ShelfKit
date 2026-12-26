@@ -22,6 +22,14 @@ A release has its own version, which is not the firmware's. Each file in it carr
 
 ## Builds
 
+### 1.3.0
+
+2026-12-26. Quick, partial screen updates on Europa.
+
+| Build | Date | For | What changed | Made on | In git |
+|---|---|---|---|---|---|
+| **93** | 2026-12-26 | Europa | **Europa: partial refresh.** A small change in black and white takes about 2 s instead of 15, without flashing; the server decides when ([partial-refresh.md](partial-refresh.md)). Tried on one unlocked tag with a test build of the same source; on a locked tag only in simulation. | [`500ed80`](https://github.com/BeatSkip/ShelfKit/commit/500ed80) | the commit "ShelfKit 1.3.0" |
+
 ### 1.2.0
 
 2026-12-23 to 2026-12-25. Radio band as a setting, bulk flashing, and tags that can be locked to their owner.
@@ -127,6 +135,7 @@ Every commit on `main` since the counter started, newest first, with the number 
 
 | Commit | Date | Build | What it says |
 |---|---|---|---|
+| [`500ed80`](https://github.com/BeatSkip/ShelfKit/commit/500ed80) | 2026-12-26 | 1.2.0-92 | Webhooks, links to MQTT topics and web addresses, and a queue that survives a restart |
 | [`a262679`](https://github.com/BeatSkip/ShelfKit/commit/a262679) | 2026-12-25 | 1.2.0-92 | ShelfKit 1.2.0: Home Assistant and Gladys, tags locked to their owner, reliable transfers with several hubs |
 | [`44daf93`](https://github.com/BeatSkip/ShelfKit/commit/44daf93) | 2026-12-25 | 1.2.0-90 | Templates UI: inline rename, AI activity trace and Stop; add Google Antigravity |
 | [`be1a597`](https://github.com/BeatSkip/ShelfKit/commit/be1a597) | 2026-12-25 | 1.2.0-90 | AI chats: model picker with favourites and search; one Enabled switch per service |

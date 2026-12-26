@@ -40,6 +40,7 @@
  *   EPD_OUT(b)                a transport byte (0 = ink) as this controller wants it
  *   panel_init()              everything between the reset and the first plane
  *   panel_before_refresh()    last steps before 0x12; returns BUSY's idle level
+ * and may define EPD_HAS_PARTIAL: those two then also do a partial refresh (epd_partial).
  * The last two only under EPD_PANEL_CODE (epd.c). The server's side of a panel is its
  * preset in ShelfKit-Server/shelfkit/displays.py. */
 #define SHELF_PANEL_GDEW026Z39  1       /* Vusion 2.6" BWR (Europa), the default */
@@ -62,11 +63,16 @@
 #define EPD_PLANE_BYTES  ((uint16_t)(((uint32_t)EPD_W * EPD_H + 7u) / 8u))
 
 /* ── API ──────────────────────────────────────────────────────────────── */
+/* Set before epd_open(): 1 = a partial refresh, see SM_IMG_PARTIAL. Plane 0x10 then takes the
+ * black/white picture on the glass and 0x13 the new one. Only with EPD_HAS_PARTIAL. */
+extern uint8_t __xdata epd_partial;
+
 /* Everything needed to open the IL0373 panel (OTP LUT) for streaming. */
 void epd_open(void);
 
 /* Stream a plane in pieces: epd_stream_begin(0x10 or 0x13) selects the plane,
  * then any number of epd_stream_write() calls append bytes to it. */
+extern uint16_t __xdata epd_crc;        /* CRC-CCITT of all bytes written; the caller resets it */
 void epd_stream_begin(uint8_t cmd);
 void epd_stream_write(const uint8_t __xdata *data, uint8_t len);
 

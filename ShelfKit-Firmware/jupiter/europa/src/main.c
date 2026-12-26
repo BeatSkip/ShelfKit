@@ -600,6 +600,10 @@ static void poll_cb(struct wtimer_desc __xdata *desc)
     poll_len = SM_POLL_LEN;
     if ((uint16_t)(up - diag_up) >= SHELF_DIAG_EVERY_S)
         nfc_info = 1;                       /* the hourly battery report */
+    if (img_report) {
+        img_report = 0;
+        nfc_info = 1;
+    }
     if (nfc_info) {
         diag_up = up;
         /* only for the first poll after a reset and a poll the user started with a tap:

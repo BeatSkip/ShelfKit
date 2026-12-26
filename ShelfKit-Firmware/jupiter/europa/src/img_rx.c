@@ -14,6 +14,7 @@
  */
 
 #include <libmf.h>
+#include <libmfcrc.h>
 #include <libmfwtimer.h>
 #include "epd.h"
 #include "flash.h"
@@ -60,6 +61,16 @@ static struct wtimer_desc __xdata refresh_timer;
 static uint32_t __xdata panel_ticks;    /* time spent in refresh waveforms, for the power estimate */
 static uint8_t __xdata last_st = 0xFF;  /* the last refresh, for the extended poll */
 static uint16_t __xdata last_ds;
+uint8_t __xdata img_report;
+
+/* What the glass shows, as the checksums of its two planes, so a partial refresh is only done
+ * over the picture it was made for (SM_IMG_PARTIAL). Unknown after a reset, while a waveform
+ * runs, after one that did not finish and under the code of a binding. */
+static uint8_t __xdata glass_ok;
+static uint16_t __xdata glass_bw, glass_red;
+static uint8_t __xdata next_ok;         /* next_* are on the glass once this refresh is done */
+static uint16_t __xdata next_bw, next_red;
+static uint16_t __xdata part_red;       /* the red plane the server thinks is there */
 
 static void panel_off(void)
 {
@@ -104,7 +115,9 @@ static void on_begin(void)
 {
     if (refreshing)
         return;                 /* the panel is busy with the last image */
-    log_puts("img begin\r\n");
+    log_puts(epd_partial ? "img begin partial\r\n" : "img begin\r\n");
+    next_ok = 0;
+    epd_crc = 0xFFFF;
     /* Green = "an image is starting". One short flash: the white LED used to be
      * held on for the whole transfer (minutes), which warmed the panel and
      * showed up on the frame. */
@@ -137,6 +150,8 @@ static uint8_t to_plane(void)
     if (plane != SM_PLANE_BW || msg[1] != SM_PLANE_RED || expect != EPD_PLANE_BYTES)
         return 0;
     epd_stream_begin(0x13);
+    next_bw = epd_crc;
+    epd_crc = 0xFFFF;
     plane = SM_PLANE_RED;
     expect = 0;
     zgot = 0;
@@ -240,8 +255,14 @@ static void refresh_done(uint8_t st)
     last_st = st;
     last_ds = (uint16_t)(r_dt / (SHELFHW_TICKS_PER_S / 10u));
     refreshing = 0;
-    if (st == EPD_BUSY_DONE)
+    if (st == EPD_BUSY_DONE) {
+        glass_ok = next_ok;
+        glass_bw = next_bw;
+        glass_red = next_red;
         panel_off();
+    } else if (epd_partial) {
+        img_report = 1;                 /* the server sends the whole picture */
+    }
 }
 
 static void refresh_cb(struct wtimer_desc __xdata *desc)
@@ -281,6 +302,7 @@ static void refresh_start(void)
     r_seen = 0;
     r_n = 0;
     r_parked = 0;
+    glass_ok = 0;
     refreshing = 1;
     epd_refresh_begin();
     refresh_timer.handler = refresh_cb;
@@ -291,11 +313,22 @@ static void refresh_start(void)
 static void on_end(void)
 {
     if (active && plane == SM_PLANE_RED && expect == EPD_PLANE_BYTES) {
-        if (tk_img_ok()) {
-            refresh_start();
-        } else {
+        next_red = epd_crc;
+        if (!tk_img_ok()) {
             last_st = SM_IMG_ST_BROKEN;     /* not the picture our server sent */
             last_ds = 0;
+        } else if (epd_partial && (!glass_ok || next_bw != glass_bw || part_red != glass_red)) {
+            log_puts("img partial: not over this picture\r\n");
+            last_st = SM_IMG_ST_BASE;
+            last_ds = 0;
+            img_report = 1;
+        } else {
+            if (epd_partial) {          /* plane 1 was the new black/white one */
+                next_bw = next_red;
+                next_red = part_red;
+            }
+            next_ok = 1;
+            refresh_start();
         }
     } else {
         log_puts("img incomplete, plane=");
@@ -359,6 +392,7 @@ void img_show_code(void)
 {
     if (refreshing)
         return;
+    epd_partial = 0;
     on_begin();
     for (c_y = 0; c_y < EPD_H; c_y++) {
         code_line();
@@ -382,7 +416,18 @@ uint8_t img_rx_data(const uint8_t __xdata *payload, uint8_t len)
 
     switch (payload[0]) {
     case SM_OP_IMG_BEGIN:
+        if (refreshing)
+            break;                      /* the panel is busy with the last image */
+        epd_partial = 0;
+#ifdef EPD_HAS_PARTIAL
+        if (len == SM_IMG_PARTIAL_LEN && payload[1] == SM_IMG_PARTIAL) {
+            epd_partial = 1;
+            part_red = (uint16_t)payload[2] | ((uint16_t)payload[3] << 8);
+        }
+#endif
         on_begin();
+        if (len > 1)
+            tk_img_add();
         break;
     case SM_OP_IMG_CHUNK:
         if (len <= SM_IMG_HDR)

@@ -180,7 +180,7 @@ address).
 | Develop | In-browser editor, virtual tag and phone page, checkpoints, app variables and secrets, and an AI agent (your Claude or Mistral plan through their command line programs, or an API key for Claude, OpenAI, DeepSeek, Mistral) that proposes changes you review |
 | Storage | One SQLite file: tags, aliases, shelf positions, last frames, battery history, power measurements, settings and the event log |
 | Tag power | Radio in deep sleep, MCU sleeping, panel rail off between polls. **The figures are datasheet models, not measurements.** See [power](ShelfKit-Firmware/jupiter/europa/README.md#power) and [the deep dive](Documentation/power-deepdive.md) |
-| Honest gaps | The command queue is in memory, so a restart forgets pending pushes. There is no auth, so keep the admin page on localhost. Tag firmware doesn't yet put its own ID into the NFC link (below). Apps run in the server process. No partial refresh yet. Power still needs metering on a real tag |
+| Honest gaps | There is no auth, so keep the admin page on localhost. Tag firmware doesn't yet put its own ID into the NFC link (below). Apps run in the server process. Partial refresh only on Europa, black and white ([how](Documentation/partial-refresh.md)). Power still needs metering on a real tag |
 
 ## Getting started
 
@@ -294,7 +294,7 @@ gh release create v1.2.0 <files> --title "ShelfKit 1.2.0" --notes-file notes.md
   commute, calendar, chores, a message board.
 - **Safer apps from git**: each app in its own process, and an advisory AI review before an app is
   enabled.
-- **Firmware**: poll faster for a minute after a tap, partial refresh, faster transfers to Ganymede,
+- **Firmware**: poll faster for a minute after a tap, partial refresh on Callisto and in red, faster transfers to Ganymede,
   and drivers for the G1 and SoluM tags.
 - **Wireless security**: an own network number, and proven check-ins and taps
   ([plan](Documentation/plans/2026-12-25-security.md)).
@@ -317,6 +317,7 @@ web pages are the app.
 | [plans/2026-12-25-security.md](Documentation/plans/2026-12-25-security.md) | The plan behind that, and what is left of it |
 | [version-history.md](Documentation/version-history.md) | **What changed in every firmware build**, with its git commits, and which builds are in each release |
 | [wireless-link.md](Documentation/wireless-link.md) | Radio protocol, frame format, retries, image transfer |
+| [partial-refresh.md](Documentation/partial-refresh.md) | Europa's 2 s refresh: when the server uses it, the waveform and how it was measured |
 | [ota-update.md](Documentation/ota-update.md) | How an over-the-air update is stored, verified and applied |
 | [tag-identity.md](Documentation/tag-identity.md) | The identity record and flash sector map |
 | [power-deepdive.md](Documentation/power-deepdive.md) | The CR2450 budget and power options |

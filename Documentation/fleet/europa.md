@@ -33,7 +33,8 @@ Between polls it sleeps, with the radio in the AX5043's deep sleep and the MCU i
 The receiver closes right after a "nothing queued" reply, so the server pre-arms the hub
 before a push. An image arrives in chunks (raw, or ECO-compressed planes) straight into the
 panel controller, with no frame buffer in RAM; then comes a ~15 s full refresh and deep
-sleep. The node id lives in SPI flash; OTA updates go through the bootloader.
+sleep. From 1.3.0-93 a small change in black and white takes ~2 s instead
+([partial-refresh.md](../partial-refresh.md)). The node id lives in SPI flash; OTA updates go through the bootloader.
 
 ## Gotchas
 

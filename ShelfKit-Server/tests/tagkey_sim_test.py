@@ -115,6 +115,14 @@ def main() -> int:
     say("... a chunk from somebody else", pic[1][:-1] + b"\x01", 1, 3)
     say("... END is refused", seal(key, nonce, 8, bytes([IMG_END]) + end), 1, 3)
     say("... a sealed END without the MAC is refused", seal(key, nonce, 9, bytes([IMG_END])), 1, 3)
+    part = bytes([IMG_BEGIN, 1, 0x34, 0x12])            # a partial refresh: BEGIN counts too
+    end = tc.tag_mac(key, 2, b"".join(bytes([len(m)]) + m for m in [part, *pic]))
+    for at, begin, ran, what in ((10, part, 3, "a partial picture"), (11, bytes([IMG_BEGIN]), 1, "... made a full one"),
+                                 (12, bytes([IMG_BEGIN, 1, 0x35, 0x12]), 1, "... with another checksum")):
+        say(f"{what}: BEGIN", begin, 1, 3)
+        for m in pic:
+            say("... chunk", m, 1, 3)
+        say("... END" + (" is refused" if ran == 1 else ""), seal(key, nonce, at, bytes([IMG_END]) + end), ran, 3)
     fresh, want = info(3, key)
     say("a new nonce", INFO, 0, 3, want)
     say("... ends the old one", seal(key, nonce, 20, bytes([WIPE])), 0, 3)
@@ -167,7 +175,7 @@ void main(void) {
         } else {
             tk_m = msg;
             result = tk_rx();
-            if (result && tk_m[0] == SM_OP_IMG_BEGIN) tk_img_start();
+            if (result && tk_m[0] == SM_OP_IMG_BEGIN) { tk_img_start(); if (tk_len > 1) tk_img_add(); }
             if (result && tk_m[0] == SM_OP_IMG_CHUNK) tk_img_add();
             if (result && tk_m[0] == SM_OP_IMG_END && tk_locked() && tk_img_ok()) result = 3;
         }

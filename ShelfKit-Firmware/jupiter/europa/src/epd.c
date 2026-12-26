@@ -25,6 +25,7 @@
  * 0x12 = refresh. Bit value 0 = ink, 1 = white in both planes.
  */
 
+#include <libmfcrc.h>
 #include "epd.h"
 #include "spi.h"
 #include "board.h"
@@ -84,6 +85,9 @@ static uint8_t epd_cmd_wait(uint8_t cmd, uint16_t start_ms, uint16_t done_ms)
     return EPD_BUSY_DONE;
 }
 
+uint8_t __xdata epd_partial;
+uint16_t __xdata epd_crc;
+
 /* ── this target's panel (SHELF_PANEL, see epd.h) ─────────────────────── */
 
 #define EPD_PANEL_CODE
@@ -124,6 +128,7 @@ void epd_stream_begin(uint8_t cmd)
 
 void epd_stream_write(const uint8_t __xdata *data, uint8_t len)
 {
+    epd_crc = crc_ccitt(data, len, epd_crc);
     spi_select(SPI_DEV_EPD);
     while (len--)
         spi_transfer(EPD_OUT(*data++));

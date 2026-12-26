@@ -9,7 +9,7 @@ and the code. When a doc and the code disagree, the code (and `shelf_config.h`) 
 
 - SES-imagotag Vusion 2.6" BWR label, variant UU340. CR2450 coin cell (nominal 620 mAh).
 - **AX8052F143** with the radio crystal at 26 MHz and a 32.768 kHz crystal on PA3/PA4.
-- Good Display **GDEW026Z39** e-paper panel: 296×152, black/white/red, IL0373 controller, SPI, OTP waveform. It is driven rotated, 152 wide × 296 tall, as two 5,624-byte planes, streamed (it doesn't fit in XRAM).
+- Good Display **GDEW026Z39** e-paper panel: 296×152, black/white/red, IL0373 controller, SPI, OTP waveform. It is driven rotated, 152 wide × 296 tall, as two 5,624-byte planes, streamed (it doesn't fit in XRAM). From 1.3.0-93 also a ~2 s partial refresh with our own waveform; its table format was measured, not documented: `Documentation/partial-refresh.md`.
 - **NFC**: FM11NT081DS. It only works in SPI mode 1, and its field-detect (FD) output is configured in its EEPROM.
 - **SPI NOR flash** (AT25XE011-class, about 128 KiB):
   - sector 0: the OTA header ("SKFW")

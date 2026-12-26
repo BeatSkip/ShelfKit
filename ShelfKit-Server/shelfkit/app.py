@@ -28,7 +28,8 @@ from .flasher import Flasher, axsdb_problem, resolve_axsdb, same_port
 from .gpio_config import GpioConfig
 from .hub_display import PANELS as HUB_PANELS, HubDisplay
 from .own_tags import OwnTags
-from .tagkeys import TagKeys, restore_picture
+from .partial import Frames, PartialRefresh
+from .tagkeys import TagKeys, resend_picture, restore_picture
 from .serial_link import DEFAULT_BAUD, PortSpec, SerialWorker, available_ports
 
 MAX_LOG_LINES = 5000
@@ -152,7 +153,8 @@ RE_POLL_UP = re.compile(r"\bup=(\d+)s\b")
 # result 1 = done, 0 = the panel never reacted, 2 = still busy when the wait ran out
 RE_POLL_IMG = re.compile(r"\bimg=(\d+)/(\d+)\b")
 REFRESH_RESULT = {0: "panel did not react", 1: "done", 2: "timed out",
-                  3: "refused, made for another screen size", 4: "broken off, not all of it arrived"}
+                  3: "refused, made for another screen size", 4: "broken off, not all of it arrived",
+                  5: "partial, refused: it showed another picture"}
 # ... and why the picture of the last push is not on the glass, for the Fleet screen
 NOT_SHOWN = {
     0: "The tag's panel did not react, so it still shows the old picture.",
@@ -442,6 +444,7 @@ class App:
         self._air: deque = deque()              # (when, seconds, pane key) a hub transmitted
         self.progress = ""
         self.tags: dict[int, int] = {}
+        self.partial = PartialRefresh(self)     # what each tag's glass shows, for a quick refresh
         self.own = OwnTags(self)            # which tags the hubs answer, and who else is around
         # How a pushed image is fitted and dithered when its job does not say
         self.fit = "cover"
@@ -1161,6 +1164,8 @@ class App:
                     }
                     fw_store = None if hourly else (f"{addr:04X}", self.tag_fw[addr])
                     img = RE_POLL_IMG.search(text)
+                    if " dup" not in text:
+                        self.partial.reported(addr, int(img.group(1)) if img else None)
                     refresh = ""
                     if img:
                         result = int(img.group(1))
@@ -3377,6 +3382,7 @@ class App:
                 self.tag_seen.pop(addr, None)
                 self.tag_push.pop(addr, None)
                 self.tag_shown.pop(addr, None)
+                self.partial.forget(addr)
                 self.tag_meta.pop(addr, None)
                 self.tag_hub.pop(addr, None)
                 self._tag_hub_at.pop(addr, None)
@@ -4021,6 +4027,7 @@ class App:
                           self.tag_hub, self._tag_hub_at, self._tag_levels):
                 if old in table:
                     table[new] = table.pop(old)
+            self.partial.renamed(old, new)
             for job in self.queue:              # what still waits for it is for its new id
                 if job["addr"] == old and job["state"] == "pending":
                     job["addr"] = new
@@ -4031,8 +4038,17 @@ class App:
         self.tagkeys.renamed(old, new)
         self.own.sync_soon()                    # the old id is no longer ours
 
+    def send_last_again(self, addr: int) -> bool:
+        """The last picture it was sent, pixel for pixel."""
+        try:
+            return resend_picture(self, addr, REPO_ROOT / "ShelfKit-Server" / "data" / "service")
+        except Exception as exc:  # noqa: BLE001 - runs on a thread of its own
+            self.note(self.hub_key_for(addr), f"# {addr:04X}: its picture could not be sent again: {exc}")
+            return False
+
     def show_again(self, addr: int) -> bool:
         """Put back what a tag showed before the code of its lock."""
+        self.partial.forget(addr)
         try:
             return restore_picture(self, addr, REPO_ROOT / "ShelfKit-Server" / "data" / "service")
         except Exception as exc:  # noqa: BLE001 - the tag is locked, that is what counts
@@ -4290,7 +4306,7 @@ class App:
             job["in_session"] = True
         self._job_started(job)
         addr = job["addr"]
-        frames = self._frames_for(addr, job["params"]["staged"][0], key)
+        frames = self._frames_for(addr, self.partial.plan(addr, job["params"]["staged"][0], key), key)
         if not frames:
             self._session_fail(job, "no frames")
             return None
@@ -4362,6 +4378,7 @@ class App:
             job["error"] = None
             job.pop("in_session", None)
             self.tag_push[addr] = (name, time.time(), render_key)
+        self.partial.done(addr)
         self._job_log(job, result="done", error=None, ended_at=time.time())
         self.note(key, f"# {addr:04X} has the image, its panel is refreshing")
         if self.store is not None:
@@ -4705,8 +4722,7 @@ class App:
         from . import preview
 
         rendered = preview.render(Path(path), fit, dither, display)
-        return (list(hubhost.image_messages(rendered.bw, rendered.red,
-                                            compress=rendered.compress)), rendered)
+        return Frames(rendered.bw, rendered.red, rendered.compress), rendered
 
     def enqueue(self, kind: str, addr: int, label: str, _row: dict | None = None, **params) -> dict:
         """`_row`: the stored job this one goes on with, see restore_queue()."""
@@ -5408,7 +5424,6 @@ class App:
 
             if staged is not None:
                 frames, render_key = staged
-                frames = list(frames)
                 self.note(key, f"# {path.name}: pre-rendered, {len(frames)} frames")
             else:
                 try:
@@ -5422,8 +5437,7 @@ class App:
                     f"{f', rotation {rendered.angle} deg' if rendered.angle else ''}"
                     f" -> {rendered.fitted[0]}x{rendered.fitted[1]}, {fit}, {dither}",
                 )
-                frames = list(hubhost.image_messages(rendered.bw, rendered.red,
-                                                     compress=rendered.compress))
+                frames = Frames(rendered.bw, rendered.red, rendered.compress)
                 render_key = rendered.key
 
             if not self._ping_hub(key, cancel):
@@ -5436,7 +5450,7 @@ class App:
             # whole listen window and stays in burst polling. A frame that fails re-arms
             # (_send_frame / _send_batch), and so does a deferred job.
             step = self._step_for(key)
-            frames = self._frames_for(addr, frames, key)
+            frames = self._frames_for(addr, self.partial.plan(addr, frames, key), key)
             self.note(
                 key,
                 f"# {len(frames)} DATA frames to send"
@@ -5536,6 +5550,7 @@ class App:
             # can be sent to it or learned from it until its next poll, so the queue
             # moves on to the next tag instead of waiting the refresh out here.
             ok = True
+            self.partial.done(addr)
             self.note(key, f"# {addr:04X} has the image, its panel is refreshing")
         except Exception as exc:  # noqa: BLE001 - never leave the bar stuck on Cancel
             self.note(key, f"# send error: {exc}")
