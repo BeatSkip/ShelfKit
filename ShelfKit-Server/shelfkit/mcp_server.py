@@ -607,7 +607,7 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "shelfkit_integrations",
-        "description": "The smart home connection: MQTT and Home Assistant status, which apps and templates are shared, and linked template fields with their errors. Changes nothing; never contains the password or token.",
+        "description": "The smart home connection: MQTT and Home Assistant status, which apps and templates are shared, webhooks, and linked template fields with their errors. Changes nothing; never contains a password, token or secret.",
         "inputSchema": {"type": "object", "properties": {}},
         "handler": tool_integrations,
     },

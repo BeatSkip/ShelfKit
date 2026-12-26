@@ -12,7 +12,7 @@
 
 **Tech Stack:** C11, Pico SDK 2.x (RP2350), TinyUSB; Python 3 host tool with `unittest`.
 
-**Spec:** the Design section below. Status: design agreed 2026-12-21, nothing implemented.
+**Spec:** the Design section below. Status: design agreed 2026-12-21, replaced by bulk mode, see the top.
 
 ## Design
 

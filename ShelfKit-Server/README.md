@@ -622,6 +622,10 @@ POST /api/tags/<hex>/assign  ->  {"ok": true, "queued": 7, ...}     (pending)
   it the tag closes the window after a 250 ms grace, which is most of the power it
   saves.
 - `POST /api/queue/cancel` drops every pending command and stops the one in flight.
+- **The queue survives a restart** (`restore_queue()`), also a transfer that was cut off: it starts again. Not queued again: a
+  flash read, a multicast update, and a factory reset or new id that was already running, as it may have happened. The event log says so.
+  A lock starts over with a new code.
+- An update that stops says why, in the queue and the log: the tag restarted (battery) or gave up because too little arrived (signal).
 - The Queue screen shows each command with its kind, target, state, detail and age.
 
 ### Reading a tag's flash

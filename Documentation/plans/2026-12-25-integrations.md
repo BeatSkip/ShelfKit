@@ -1,8 +1,8 @@
 # Smart home integrations: design and plan (2026-12-25)
 
 **Status:** built in 1.2.0 (2026-12-25): step 1 (devices over MQTT), the Home Assistant part of step 3 (links), and step 4 (shared apps with
-their sensors, events, buttons and settings). How to use it: [integrations.md](../integrations.md). Not built: webhooks (step 2), links to an
-MQTT topic or web address, links for app settings. For [issue #4](https://github.com/BeatSkip/ShelfKit/issues/4).
+their sensors, events, buttons and settings). Built after it (2026-12-26): step 2 (webhooks) and the rest of step 3 (links to an MQTT topic or web
+address), and a queue that survives a restart. How to use it: [integrations.md](../integrations.md). Not built: links for app settings. For [issue #4](https://github.com/BeatSkip/ShelfKit/issues/4).
 
 **Goal:** tags show what happens in the house, and the house reacts to tags, without writing Python.
 Covers MQTT, Home Assistant, Gladys and webhooks.

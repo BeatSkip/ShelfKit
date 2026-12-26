@@ -15,6 +15,9 @@ SDCC, Arm GNU Toolchain (`arm-none-eabi-gcc`), and Python's standard library.
 *The Fleet screen: every tag that checked in, at true panel size on its shelf, with its state,
 battery and the exact frame it is showing.*
 
+**What's new:** [the releases](https://github.com/BeatSkip/ShelfKit/releases) and the
+[history of every build](Documentation/version-history.md).
+
 ## What it can do
 
 - **Push any image to any tag.** Pick a picture, choose fit and dither, see exactly what the glass
@@ -35,8 +38,8 @@ battery and the exact frame it is showing.*
   Mistral, with your own key) proposes files you can diff, try on the virtual tag, then accept or
   reject. Every save keeps a checkpoint to go back to.
 - **Join your smart home.** Over MQTT every tag shows up in Home Assistant and Gladys as a device: battery, signal, tap
-  events, a refresh button and the fields of its label. Or press **Link** next to a field to keep a Home Assistant
-  value on a tag, without an automation ([how](Documentation/integrations.md)).
+  events, a refresh button and the fields of its label. Or press **Link** next to a field to keep a value from Home
+  Assistant, an MQTT topic or a web address on a tag. Webhooks connect anything else ([how](Documentation/integrations.md)).
 - **Keep your tags yours.** Hubs answer only the tags on your shelf, and a tag can be locked to your ShelfKit with a key
   exchange, so a neighbour's system can't change it ([how](Documentation/wireless-security.md)).
 - **Look after the fleet.** Over-the-air firmware updates (16-bit for AX8052, 24-bit with CRC-32
@@ -170,7 +173,7 @@ address).
 | Hub firmware | **Galileo** (AX8052, 868 MHz) and **Juno** (CC2531 USB stick, 2.4 GHz IEEE 802.15.4 ch 25) working on hardware: relays polls, images, batches and flash read-backs over the same serial command channel |
 | OTA updates | **Working on hardware for both Europa and Ganymede.** SPI-flash staging with CRC & `SKBD` board-ID verification, real chip reset, flashed by each board's bootloader ([design](Documentation/ota-update.md), [Ganymede bring-up](Documentation/ganymede-bringup.md)) |
 | Server | Fleet, Queue, Logs, Diagnostics, Templates (label layouts with variables, drafted by AI and filled in per tag), Apps, Develop, Flash, Hubs and Settings screens; a tag inspector reachable from anywhere |
-| Smart home | Tags as devices in Home Assistant and Gladys over MQTT, apps with their sensors, events, buttons and settings, and template fields that follow a Home Assistant value |
+| Smart home | Tags as devices in Home Assistant and Gladys over MQTT, apps with their sensors, events, buttons and settings, and template fields that follow a value in Home Assistant, on an MQTT topic or at a web address, and webhooks both ways |
 | Yours only | Hubs answer your own tags, new ones are offered on a card, and a tag can be locked to your ShelfKit with a key exchange |
 | InkServices | App SDK, per-app SQLite stores, timers, NFC-tap hooks, phone pages at `/tag/<ID>`, duplicate-push suppression; pill, weather, meds (medicine reminders), slogan and hello apps |
 | InkLayout | Layout language, renderer with overflow warnings, playground, model skill file, CLI (`python -m shelfkit.inklayout render`) |
@@ -251,11 +254,8 @@ phone:
    the port is the admin page, which can flash chips and drive serial ports.
 2. Enter the proxy's address under **Settings › Address phones use**. The Apps screen then shows
    each tag's exact link.
-3. Write `https://<your-proxy>/tag/<ID>` to the tag with any NFC writer app.
-
-> Today's tag firmware rewrites the NFC chip at boot. Build with `SHELF_NFC_NDEF_SYNC 0` until
-> it learns to keep your link and fill in its own ID. That is the next firmware step, and it keeps
-> one shared binary for every tag.
+3. Press **Write NFC links** on the Fleet screen. Each tag gets its own link at its next check-in (firmware 1.1.0-54
+   or later).
 
 ### 4. Scripting
 
@@ -292,11 +292,13 @@ gh release create v1.2.0 <files> --title "ShelfKit 1.2.0" --notes-file notes.md
 
 - **More apps from the [InkServices idea list](Documentation/InkServices.md)**: waste collection,
   commute, calendar, chores, a message board.
-- **Install apps from git**, each in its own process, with an advisory AI review before an app is
+- **Safer apps from git**: each app in its own process, and an advisory AI review before an app is
   enabled.
-- **Firmware**: keep the NFC link and fill in the tag's ID, poll faster for a minute after a tap,
-  partial refresh, and more panel sizes than 152×296.
-- **Integrations**: webhooks, more link sources, and a persistent job queue.
+- **Firmware**: poll faster for a minute after a tap, partial refresh, faster transfers to Ganymede,
+  and drivers for the G1 and SoluM tags.
+- **Wireless security**: an own network number, and proven check-ins and taps
+  ([plan](Documentation/plans/2026-12-25-security.md)).
+- **Integrations**: app settings that follow a value, like template fields do.
 
 Deliberately out of scope: multi-user accounts, a drag-and-drop editor and a native mobile app. The
 web pages are the app.
@@ -310,9 +312,10 @@ web pages are the app.
 | [InkLayout.md](Documentation/InkLayout.md) | The layout language, renderer, skill file and status |
 | [plans/2026-11-11-inkservices.md](Documentation/plans/2026-11-11-inkservices.md) | The implementation plan, progress and roadmap |
 | [plans/2026-12-25-screen-sets.md](Documentation/plans/2026-12-25-screen-sets.md) | Future: several tags as one view of an app, the next taking what doesn't fit on the first |
-| [integrations.md](Documentation/integrations.md) | Home Assistant and Gladys: setup, examples, MQTT topics |
+| [integrations.md](Documentation/integrations.md) | Home Assistant, Gladys, MQTT and webhooks: setup, examples, topics |
 | [wireless-security.md](Documentation/wireless-security.md) | Your own tags only: linking, locking, the recovery code, and how the key exchange works |
 | [plans/2026-12-25-security.md](Documentation/plans/2026-12-25-security.md) | The plan behind that, and what is left of it |
+| [version-history.md](Documentation/version-history.md) | **What changed in every firmware build**, with its git commits, and which builds are in each release |
 | [wireless-link.md](Documentation/wireless-link.md) | Radio protocol, frame format, retries, image transfer |
 | [ota-update.md](Documentation/ota-update.md) | How an over-the-air update is stored, verified and applied |
 | [tag-identity.md](Documentation/tag-identity.md) | The identity record and flash sector map |

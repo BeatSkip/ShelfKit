@@ -66,7 +66,7 @@ Label layouts with variables, filled in per tag (`shelfkit/templates/`). They ar
 | `POST /api/tags/add` | `{id, lock}` | a tag nearby becomes ours, and is locked if it can be; `/api/tags/ignore` `{id}`: not ours |
 | `POST /api/tags/<id>/lock`, `/lock/code` `{match}`, `/unlock` | | the lock, `Documentation/wireless-security.md` |
 | `GET/POST /api/keys/recovery` | `{code}` | the recovery code; only on the server's own computer |
-| `GET/POST /api/integrations*` | see `integrations/web.py` | Settings › Smart home, and linking a field to Home Assistant |
+| `GET/POST /api/integrations*` | see `integrations/web.py` | Settings › Smart home, linking a field to Home Assistant, an MQTT topic or a web address, and webhooks. `POST /hook/<token>` sets fields from outside |
 | `POST /api/templates/update` | `{id}` | Redraws the stale tags |
 | `POST /api/templates/release`, `/delete` | `{tag}`, `{id}` | The tags keep their picture |
 | `POST /api/templates/ai`, `GET /api/templates/ai?job=` | `{prompt, display, orientation?, name?, layout?, variables?, history?, images?}` | An AI draft; nothing is saved. Links in the prompt are read; `notes` in the job lists the ones that could not be |

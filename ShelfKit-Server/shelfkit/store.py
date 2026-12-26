@@ -20,7 +20,7 @@ import threading
 import time
 from pathlib import Path
 
-SCHEMA_VERSION = 16
+SCHEMA_VERSION = 17
 MAX_EVENTS = 5000      # keep the newest N; the Logs screen never shows more
 MAX_BITMAPS = 64       # content store ceiling (each row ~15 KB of blobs)
 
@@ -178,7 +178,8 @@ CREATE TABLE IF NOT EXISTS jobs (       -- every queued command, for push timing
     ended_at       REAL,
     result         TEXT NOT NULL,      -- pending | running | done | failed | replaced | cancelled
     tries          INTEGER NOT NULL DEFAULT 0,
-    error          TEXT
+    error          TEXT,
+    params         TEXT                -- JSON: what a restarted server needs to queue it again
 );
 CREATE INDEX IF NOT EXISTS jobs_tag_at ON jobs(hex_id, queued_at);
 """
@@ -231,6 +232,10 @@ class Store:
                 added.append("hub_pane TEXT")
             if version <= 14:
                 added.append("uid TEXT")
+            if version <= 16:
+                columns = {row[1] for row in self._db.execute("PRAGMA table_info(jobs)")}
+                if columns and "params" not in columns:
+                    self._db.execute("ALTER TABLE jobs ADD COLUMN params TEXT")
             for column in added:
                 if column.split()[0] not in have:
                     self._db.execute(f"ALTER TABLE tags ADD COLUMN {column}")
@@ -434,6 +439,8 @@ class Store:
             self._db.execute(
                 "UPDATE fw_reports SET hex_id=? WHERE hex_id=?", (new_hex, old_hex)
             )
+            self._db.execute("UPDATE jobs SET hex_id=? WHERE hex_id=? AND result='pending'",
+                             (new_hex, old_hex))
             owned = self._db.execute(
                 "SELECT 1 FROM app_bindings WHERE hex_id=:new UNION "
                 "SELECT 1 FROM tag_templates WHERE hex_id=:new", {"new": new_hex}).fetchone()
@@ -480,6 +487,7 @@ class Store:
                 self._db.execute("DELETE FROM fw_reports WHERE hex_id=?", (hex_id,))
                 self._db.execute("DELETE FROM app_bindings WHERE hex_id=?", (hex_id,))
                 self._db.execute("DELETE FROM tag_templates WHERE hex_id=?", (hex_id,))
+                self._db.execute("UPDATE jobs SET params=NULL WHERE hex_id=?", (hex_id,))   # not queued again
             self._prune_links()
             self._db.commit()
         return removed
@@ -746,14 +754,24 @@ class Store:
     # ── queued commands, kept for Diagnostics ──────────────────────────────
     JOB_FIELDS = ("first_start_at", "last_start_at", "ended_at", "result", "tries", "error")
 
-    def add_job(self, hex_id: str, kind: str, label: str, at: float | None = None) -> int:
+    def add_job(self, hex_id: str, kind: str, label: str, at: float | None = None,
+                params: dict | None = None) -> int:
         when = time.time() if at is None else at
         with self._lock:
             cursor = self._db.execute(
-                "INSERT INTO jobs(hex_id, kind, label, queued_at, result) VALUES(?,?,?,?,?)",
-                (hex_id, kind, label, when, "pending"))
+                "INSERT INTO jobs(hex_id, kind, label, queued_at, result, params) VALUES(?,?,?,?,?,?)",
+                (hex_id, kind, label, when, "pending", json.dumps(params or {})))
             self._db.commit()
             return int(cursor.lastrowid)
+
+    def unfinished_jobs(self) -> list[dict]:
+        """What was queued or running when the server stopped, oldest first. Jobs from before
+        schema 17 have no params and stay history."""
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT * FROM jobs WHERE result IN ('pending', 'running') AND params IS NOT NULL "
+                "ORDER BY id").fetchall()
+        return [{**dict(row), "params": json.loads(row["params"])} for row in rows]
 
     def update_job(self, job_id: int, **fields) -> None:
         sets = {k: v for k, v in fields.items() if k in self.JOB_FIELDS}

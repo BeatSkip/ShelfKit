@@ -26,7 +26,7 @@ sys.path.insert(0, str(SERVER))
 
 from shelfkit import store as store_mod, webapp  # noqa: E402
 from shelfkit.app import App  # noqa: E402
-from shelfkit.integrations import discovery, homeassistant  # noqa: E402
+from shelfkit.integrations import discovery, homeassistant, service as service_mod, sources, webhooks  # noqa: E402
 from shelfkit.integrations.homeassistant import SourceError, value_for  # noqa: E402
 from shelfkit.integrations.pacer import Pacer  # noqa: E402
 from shelfkit.integrations.service import IntegrationError, Integrations  # noqa: E402
@@ -69,6 +69,8 @@ class Broker:
         self.cfg, self.topics, self.on_up, self.on_message = cfg, topics, on_up, on_message
         self.up, self.error, self.stopped = False, None, False
         self.retained: dict[str, object] = {}
+        self.followed: set[str] = set()
+        self.says: dict[str, bytes] = {}     # what a topic answers when somebody listens
         self.log: list[tuple[str, object, bool]] = []
         Broker.made.append(self)
 
@@ -85,6 +87,14 @@ class Broker:
         elif retain:
             self.retained[topic] = payload
         return True
+
+    def follow(self, topic) -> None:
+        self.followed.add(topic)
+        if self.up and topic in self.says:
+            self.on_message(topic, self.says[topic], True)
+
+    def unfollow(self, topic) -> None:
+        self.followed.discard(topic)
 
     def stop(self) -> None:
         self.up, self.stopped = False, True
@@ -626,6 +636,181 @@ def test_links(tmp: Path) -> None:
     b.store.close()
 
 
+def test_other_links(tmp: Path) -> None:
+    print("a field that follows an MQTT topic or a web address")
+    value = {"state": {"temp": 21.44, "open": True}, "list": [{"n": "a"}, {"n": None}]}
+    check("every value of a message can be chosen", [(c["path"], c["value"]) for c in sources.choices(value)]
+          == [(["state", "temp"], "21.44"), (["state", "open"], "True"), (["list", 0, "n"], "a"), (["list", 1, "n"], "")])
+    check("a path by hand", sources.pick(value, sources.clean_path("list.0.n")) == "a")
+    for path in ("state", "nope", "list.7", "state.temp.x"):
+        check(f"not a value: {path}", refused(sources.pick, value, sources.clean_path(path)) is not None)
+    for bad in ("", "a/+/b", "#", "shelfkit/tag/0101/values"):
+        check(f"refused topic {bad!r}", refused(sources.clean_topic, bad, "shelfkit") is not None)
+    for bad in ("", "ftp://x/y", "file:///etc/passwd", "http://me:pw@host/", "http://a b/"):
+        check(f"refused address {bad!r}", refused(sources.clean_link_url, bad) is not None)
+
+    b = Bench(tmp)
+    b.tag("0101")
+    t = b.template(["0101"])
+    b.deliver("0101")
+    topic = {"kind": "mqtt", "topic": "zigbee2mqtt/window", "path": ["contact"], "name": "open", "template": t["id"]}
+    check("not without a broker", "broker" in (refused(b.home.add_link, ["0101"], topic) or ""))
+    mq = b.connect()
+    mq.says["zigbee2mqtt/window"] = b'{"contact": false, "battery": 80}'
+    seen = b.home.explore(topic)
+    check("the picker lists what the topic says", [c["label"] for c in seen["choices"]] == ["contact", "battery"], seen)
+    check("a look before linking", b.home.look(topic)["value"] is False)
+    old, service_mod.PEEK_S = service_mod.PEEK_S, 0.05
+    quiet = {**topic, "topic": "zigbee2mqtt/quiet", "path": "temp", "name": "temp", "round": 0}
+    check("a silent topic is no error", b.home.explore(quiet)["silent"] and b.home.look(quiet)["value"] is None)
+    service_mod.PEEK_S = old
+    b.home.add_link(["0101"], topic)
+    b.home.add_link(["0101"], quiet)
+    b.home.follow_links(ha=False)
+    check("waiting for a first message", "first message" in b.home.links_view()["0101"]["temp"]["error"])
+    b.home.link_state[("0101", "temp")]["since"] -= 9000
+    b.home.follow_links(ha=False)
+    check("... is never reported as a fault", not [e for e in b.app.events(0) if "not updating" in str(e)])
+    mq.on_message("zigbee2mqtt/window", b'{"contact": true}', False)
+    mq.on_message("zigbee2mqtt/quiet", b'{"temp": 18.6}', False)
+    b.home.follow_links(ha=False)
+    b.run()
+    check("values arrive and are drawn", b.value("0101", "open") is True and b.value("0101", "temp") == 19
+          and len(b.jobs("0101")) == 2)
+    check("Home Assistant is not asked for it", b.asked == 0)
+    check("its set is refused, by name", "zigbee2mqtt/window" in (refused(b.home.set_values, "0101", {"open": False}, "MQTT") or ""))
+    mq.on_message("zigbee2mqtt/window", b"\xff\xfe", False)
+    b.home.follow_links(ha=False)
+    check("rubbish keeps the last value", b.value("0101", "open") is True and "text" in b.home.links_view()["0101"]["open"]["error"])
+    b.home.remove_link(["0101"], "open")
+    b.home._peeks.clear()
+    b.run()
+    check("an unlinked topic is let go", mq.followed == {"zigbee2mqtt/quiet"}, mq.followed)
+    b.home.save_mqtt({"host": "other", "password": "x"})
+    check("a new connection listens to the linked topics", Broker.made[-1].followed == {"zigbee2mqtt/quiet"})
+
+    asked = []
+
+    def fetch(url, token):
+        asked.append((url, token))
+        return {"price": 1.5, "name": "Milk"}
+
+    b.home.fetch_url = fetch
+    web = {"kind": "url", "url": "example.com/p.json?id=1#x", "token": "s3cret", "every_min": 60}
+    b.home.add_link(["0101"], {**web, "path": ["name"], "name": "title"})
+    b.home.add_link(["0101"], {**web, "path": ["price"], "name": "temp"})
+    for _ in range(3):
+        b.home.follow_links()
+    check("a web address is read once for all its links", asked == [("https://example.com/p.json?id=1", "s3cret")], asked)
+    check("both values are there", b.value("0101", "title") == "Milk" and b.value("0101", "temp") == 1.5)
+    check("the token never comes out", "s3cret" not in json.dumps(b.home.view())
+          and b.home.links_view()["0101"]["title"]["has_token"] is True)
+    key = ("https://example.com/p.json?id=1", "s3cret")
+    b.home._urls[key] = (b.home._urls[key][0] - 3600, *b.home._urls[key][1:])
+    b.home.follow_links(ha=False)
+    check("and again after its hour", len(asked) == 2)
+    check("a pace of its own choosing is refused", refused(b.home.add_link, ["0101"], {**web, "every_min": 1, "name": "title"}) is not None)
+    b.store.close()
+
+
+def test_webhooks(tmp: Path) -> None:
+    print("webhooks")
+    b = Bench(tmp)
+    b.tag("0101", alias="Kitchen")
+    b.tag("0102")
+    t = b.template(["0101", "0102"])
+    sent: list[tuple[str, dict]] = []
+    b.home.sender.put = lambda hook, body: sent.append((hook["name"], json.loads(body))) or True
+
+    def drain() -> list:
+        while b.home._inbox:
+            b.home._handle(*b.home._inbox.popleft())
+        b.home.watch_tags()
+        out = [(n, m["event"], m["tag"]["id"]) for n, m in sent]
+        sent.clear()
+        return out
+
+    for bad in ({"name": "", "url": "http://x", "events": ["tap"]}, {"name": "a", "url": "nope://x", "events": ["tap"]},
+                {"name": "a", "url": "http://x", "events": ["wipe"]}, {"name": "a", "url": "http://x", "events": ["tap"], "tags": ["9999"]}):
+        check(f"refused: {bad}", refused(b.home.add_hook_out, bad) is not None)
+    new = b.home.add_hook_out({"name": "all", "url": "http://x/1", "events": list(webhooks.EVENTS)})
+    b.home.add_hook_out({"name": "one", "url": "http://x/2", "events": ["tap"], "tags": ["0102"]})
+    check("nothing happened yet", drain() == [])
+    b.home.tapped("0101")
+    b.home.tapped("0102")
+    check("a tap goes to who wants it", drain() == [("all", "tap", "0101"), ("all", "tap", "0102"), ("one", "tap", "0102")])
+    b.app.tag_seen[0x101] -= 90000
+    check("silent, once", drain() == [("all", "silent", "0101")] and drain() == [])
+    b.app.tag_seen[0x101] = time.time()
+    check("and back", drain() == [("all", "back", "0101")])
+    facts = b.app.tag_facts
+
+    def with_volts(volts):
+        b.app.tag_facts = lambda: {h: {**f, "volts": volts if h == "0101" else None} for h, f in facts().items()}
+        return drain()
+
+    check("a low battery, once, and only again after it was better",
+          [len(with_volts(v)) for v in (2.9, 2.48, 2.51, 2.49, 2.9, 2.4)] == [0, 1, 0, 0, 0, 1])
+    b.app.tag_facts = facts
+    b.deliver("0101")
+    drain()
+    b.app.tag_shown[0x101] = (None, time.time() + 1)
+    check("a picture on the glass", drain() == [("all", "picture_shown", "0101")])
+    b.home.pressed("0101", "x")
+    check("no button of an app that is not shared", drain() == [])
+    text = json.dumps(b.home.view())
+    check("secrets are shown once", new["secret"] not in text and "secret" not in text)
+    b.app._rename_tag(0x102, 0x202)
+    b.home.tapped("0202")
+    check("a webhook follows its tag to a new id", ("one", "tap", "0202") in drain()
+          and b.home.view()["hooks_out"][1]["tags"] == ["0202"])
+
+    print("webhooks in")
+    path = b.home.add_hook_in({"name": "shop", "tags": ["0101"]})["path"]
+    token = path.removeprefix("/hook/")
+    check("the token is not kept", token not in json.dumps(b.home.cfg) and token not in json.dumps(b.home.view()))
+    check("a wrong token is nobody", b.home.hook("x" * 32, {}) is None and b.home.hook("", {}) is None)
+    out = b.home.hook(token, {"tags": ["0101"], "values": {"title": "Milk", "temp": 3}})
+    check("it sets fields", out == {"ok": True, "tags": {"0101": {"ok": True, "changed": True}}}
+          and b.value("0101", "title") == "Milk", out)
+    check("without tags: its own", b.home.hook(token, {"values": {"title": "Tea"}})["ok"] and b.value("0101", "title") == "Tea")
+    out = b.home.hook(token, {"tags": ["0101", "0202"], "values": {"title": "Eggs"}})
+    check("not another tag", out["ok"] is False and out["tags"]["0101"]["ok"] and not out["tags"]["0202"]["ok"]
+          and b.value("0202", "title") != "Eggs")
+    check("a wrong field is told", "nope" in str(b.home.hook(token, {"values": {"nope": 1}})))
+    for bad in ({}, {"tags": ["0101"]}, {"values": [1]}, {"tags": 5, "values": {"title": "x"}}):
+        check(f"nothing to do: {bad}", refused(b.home.hook, token, bad) is not None)
+    b.home.save_options({"hide_templates": [t["id"]]})
+    check("not a template that is not shared", b.home.hook(token, {"values": {"title": "x"}})["ok"] is False)
+    b.home.remove_hook(b.home.view()["hooks_in"][0]["id"])
+    check("a removed one is nobody", b.home.hook(token, {"values": {"title": "x"}}) is None)
+    b.store.close()
+
+
+def test_delivery(_tmp: Path) -> None:
+    print("delivering webhooks")
+    tries, done, told = [], [], threading.Event()
+
+    def send(url, _secret, _body):
+        tries.append(url)
+        n = tries.count(url)
+        return {"flaky": (None if n == 3 else "error 500", True), "wrong": ("error 404", False)}.get(url, ("down", True))
+
+    def finished(hook_id, error):
+        done.append((hook_id, error))
+        if len(done) == 3:
+            told.set()
+
+    sender = webhooks.Sender(finished, send, retry_s=(0.05, 0.05))
+    for name in ("flaky", "wrong", "dead"):
+        sender.put({"id": name, "url": name, "secret": "s"}, b"{}")
+    told.wait(5)
+    check("three tries, and none for a wrong address", sorted(done) == [("dead", "down"), ("flaky", None), ("wrong", "error 404")]
+          and [tries.count(n) for n in ("flaky", "wrong", "dead")] == [3, 1, 3], (done, tries))
+    sender.close()
+    check("closed takes nothing", sender.put({"id": "x", "url": "x", "secret": "s"}, b"") is False)
+
+
 def test_restart(tmp: Path) -> None:
     print("after a restart")
     b = Bench(tmp)
@@ -665,10 +850,18 @@ def test_secrets(tmp: Path) -> None:
 def test_http(tmp: Path) -> None:
     print("over HTTP, with threads and a stand-in Home Assistant")
     seen: list[str | None] = []
+    posted: list[tuple] = []
 
     class Ha(BaseHTTPRequestHandler):
         def log_message(self, *args) -> None:
             pass
+
+        def do_POST(self) -> None:  # noqa: N802
+            raw = self.rfile.read(int(self.headers["Content-Length"]))
+            posted.append((self.path, self.headers.get("X-ShelfKit-Signature"), raw))
+            self.send_response(200 if self.path == "/in" else 404)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
 
         def do_GET(self) -> None:  # noqa: N802
             seen.append(self.headers.get("Authorization"))
@@ -733,6 +926,30 @@ def test_http(tmp: Path) -> None:
     check("the value arrives by itself", until(lambda: b.value("0101", "temp") == 18))
     check("the popout knows the link", call("/api/templates")[1]["links"]["0101"]["temp"]["entity"] == "sensor.kitchen")
     check("unlink", call("/api/integrations/unlink", link)[1]["links"] == {})
+    seen.clear()
+    web = {"tags": ["0101"], "template": t["id"], "name": "temp", "kind": "url", "url": ha_url + "/x", "token": "good"}
+    got = call("/api/integrations/explore", web)[1]
+    check("a web address can be explored", {"path": [0, "state"], "label": "0.state", "value": "18"} in got["choices"], got)
+    check("its token does not follow a redirect", "302" in call("/api/integrations/explore", {**web, "url": ha_url + "/moved/api/states"})[1]["error"]
+          and len(seen) == 2)
+    check("and linked", call("/api/integrations/link", {**web, "path": [0, "state"]})[0] == 200
+          and until(lambda: b.store.tag_template("0101")["values"]["temp"]["source"].startswith("Web:")))
+    call("/api/integrations/unlink", web)
+    new = call("/api/integrations/hooks/out", {"name": "n", "url": ha_url + "/in", "events": ["tap"]})[1]["new"]
+    check("a test is delivered", call("/api/integrations/hooks/test", {"id": new["id"]})[1]["ok"] is True)
+    home.tapped("0101")
+    check("so is a tap, signed", until(lambda: len(posted) == 2) and json.loads(posted[1][2])["event"] == "tap"
+          and posted[1][1] == webhooks.signature(new["secret"], posted[1][2]), posted)
+    lost = call("/api/integrations/hooks/out", {"name": "m", "url": ha_url + "/gone", "events": ["silent"]})[1]["new"]
+    check("a wrong address is told", "404" in call("/api/integrations/hooks/test", {"id": lost["id"]})[1]["text"])
+    path = call("/api/integrations/hooks/in", {"name": "in"})[1]["new"]["path"]
+    check("a webhook in", call(path, {"tags": ["0101"], "values": {"title": "Hi"}})[0] == 200 and b.value("0101", "title") == "Hi")
+    check("an unknown one is a 404", call("/hook/abc", {"tags": ["0101"], "values": {"title": "Hi"}})[0] == 404)
+    try:
+        big = call(path, {"tags": ["0101"], "values": {"title": "x" * 70000}})[0]
+    except (urllib.error.URLError, ConnectionError):
+        big = 413                                # cut off before the answer was read
+    check("a large body is refused", big == 413, big)
     check("nonsense is refused", call("/api/integrations/nope", {})[0] == 404
           and call("/api/integrations/link", {"tags": ["0101"], "name": "temp"})[0] == 400)
     check("the page's script is served", urllib.request.urlopen(base + "/integrations.js").status == 200)
@@ -749,6 +966,7 @@ def test_http(tmp: Path) -> None:
 
 def main() -> int:
     tests = [test_store, test_discovery, test_forgotten_while_away, test_set, test_events, test_apps, test_links,
+             test_other_links, test_webhooks, test_delivery,
              test_restart, test_secrets, test_http]
     test_pacer()
     test_values()

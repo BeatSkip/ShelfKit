@@ -476,7 +476,9 @@ class App:
         # Outbound commands wait here until their tag polls (see enqueue())
         self.queue: list[dict] = []
         self._jobs = itertools.count(1)
+        self.closing = False                   # the server stops: what runs now is not a failure
         self.transfer_result: bool | None = None
+        self.transfer_error: str | None = None  # why it failed, when that is known
         # The DTR (BOOT) level that makes the board run its firmware rather than
         # the serial bootloader. The documented mapping is "released", but the
         # only authority is the board itself: pulse_reset() watches what comes up
@@ -2997,6 +2999,7 @@ class App:
         # sector, ~0.7 s for 60 KB and ~2.7 s for the full 240 KB window
         settle = max(FLASH_ERASE_SETTLE_S, firmware.erase_s(image) + 0.2)
         ok = False
+        up_before = self._tap_up.get(addr)
         try:
             if not self._ping_hub(key, cancel):
                 self.note(key, "# hub did not answer P - right port, hub flashed?")
@@ -3029,9 +3032,9 @@ class App:
                 with self.lock:
                     polled = self.tag_seen.get(addr, 0.0) > started + FLASH_POLL_GRACE_S
                 if polled:
-                    self.note(key, f"# {addr:04X} polled at frame {index + 1}/{total}: it "
-                                   "restarted or dropped the update, so the rest would be thrown "
-                                   "away. Stopped - check its battery")
+                    self.transfer_error = self._why_polled(addr, up_before)
+                    self.note(key, f"# {addr:04X} polled at frame {index + 1}/{total}, so the rest "
+                                   f"would be thrown away. Stopped: {self.transfer_error}")
                     return
                 sent_ok = (self._send_frame(key, addr, group[0], cancel) if len(group) == 1
                            else self._send_batch(key, addr, group, cancel))
@@ -3039,6 +3042,7 @@ class App:
                     if cancel.is_set():
                         self.note(key, f"# cancelled at frame {index + 1}/{total}")
                     else:
+                        self.transfer_error = f"it stopped answering at frame {index + 1}/{total} ({self.last_answer})"
                         self.note(key, f"# gave up at frame {index + 1}/{total} "
                                        f"(last hub answer: {self.last_answer})")
                     return
@@ -3069,6 +3073,19 @@ class App:
             if ok and not more:
                 self._unarm(addr)               # drop any pre-arm a retry left behind
             self._event("ok" if ok else "fail", f"{addr:04X}", name)
+
+    def _why_polled(self, addr: int, before: tuple[int, float] | None) -> str:
+        """Why a tag checked in halfway its update. Its uptime tells a restart (a weak battery)
+        from an update it gave up because too little of it arrived."""
+        with self.lock:
+            now, rssi = self._tap_up.get(addr), (self.tag_meta.get(addr) or {}).get("rssi")
+        heard = f" ({rssi} dBm)" if rssi is not None else ""
+        if before is None or now is None or now[1] <= before[1]:
+            return f"it restarted or gave the update up. Check its battery and its signal{heard}"
+        expected = (before[0] + now[1] - before[1]) % 65536         # the tag sends 16 bits
+        if min((now[0] - expected) % 65536, (expected - now[0]) % 65536) <= 60:
+            return f"it gave the update up, too little of it arrived. Weak signal{heard}: move it or a hub closer"
+        return "it restarted. Check its battery"
 
     # ── multicast firmware update (1.1.0-63, shelfmsg.h SM_OP_MC_*) ──────────
     MC_GROUP = 1
@@ -4004,6 +4021,9 @@ class App:
                           self.tag_hub, self._tag_hub_at, self._tag_levels):
                 if old in table:
                     table[new] = table.pop(old)
+            for job in self.queue:              # what still waits for it is for its new id
+                if job["addr"] == old and job["state"] == "pending":
+                    job["addr"] = new
         if self.store is not None:
             self.store.rename_tag(f"{old:04X}", f"{new:04X}")
         if self.inkhost is not None:            # the tag's app data follows it
@@ -4688,7 +4708,8 @@ class App:
         return (list(hubhost.image_messages(rendered.bw, rendered.red,
                                             compress=rendered.compress)), rendered)
 
-    def enqueue(self, kind: str, addr: int, label: str, **params) -> dict:
+    def enqueue(self, kind: str, addr: int, label: str, _row: dict | None = None, **params) -> dict:
+        """`_row`: the stored job this one goes on with, see restore_queue()."""
         with self.lock:
             if kind in ("image", "service"):
                 try:
@@ -4747,7 +4768,8 @@ class App:
             if replaced:
                 self.queue = [j for j in self.queue if not any(j is r for r in replaced)]
             job = {"id": next(self._jobs), "kind": kind, "addr": addr,
-                   "label": label, "params": params, "created": time.time(),
+                   "label": label, "params": params,
+                   "created": _row["queued_at"] if _row else time.time(),
                    "state": "pending", "error": None,
                    # A delivery that fails is retried at that tag's next poll instead of
                    # holding the worker (and every other tag) for the whole retry window.
@@ -4755,16 +4777,95 @@ class App:
             self.queue.append(job)
             self.status = f"queued: {label} for {addr:04X}"
         for old in replaced:
-            self._job_log(old, result="replaced", ended_at=job["created"])
+            self._job_log(old, result="replaced", ended_at=time.time())
+        if _row:
+            job["db"], job["started"] = _row["id"], _row["first_start_at"]
+            self._job_log(job, result="pending")
+            self._prearm(addr)
+            return {"ok": True, "queued": job["id"], "addr": f"{addr:04X}",
+                    "label": label, "state": "pending"}
         if self.store is not None:
             try:
-                job["db"] = self.store.add_job(f"{addr:04X}", kind, label, job["created"])
+                job["db"] = self.store.add_job(f"{addr:04X}", kind, label, job["created"],
+                                               self._job_params(params))
             except Exception:  # noqa: BLE001 - the history must not block a push
                 pass
         self._prearm(addr)
         self._event("queue", f"{addr:04X}", label)
         return {"ok": True, "queued": job["id"], "addr": f"{addr:04X}",
                 "label": label, "state": "pending"}
+
+    # ── the queue after a restart ──────────────────────────────────────────
+    NOT_AGAIN = {"read": "read it again", "mcjoin": "start the multicast update again",
+                 "mcrepair": "start the multicast update again"}    # they need what was in memory
+    ONCE = ("wipe", "id")       # never repeated when it may have happened already
+
+    @staticmethod
+    def _job_params(params: dict) -> dict:
+        """What enqueue() needs to make the job again. The frames are made from the picture."""
+        out = {k: v for k, v in params.items() if k not in ("staged", "staged_note")}
+        if params.get("staged"):
+            out["render"] = params["staged"][1]
+        return out
+
+    def restore_queue(self) -> int:
+        """Queue again what still waited, or was being sent, when the server stopped. Call it
+        before the apps and templates start: a newer screen then replaces the old one."""
+        if self.store is None:
+            return 0
+        restored, dropped = 0, 0
+        for row in self.store.unfinished_jobs():
+            addr, kind, params = int(row["hex_id"], 16), row["kind"], row["params"]
+            why = None
+            try:
+                if kind in self.NOT_AGAIN:
+                    why = f"the server restarted: {self.NOT_AGAIN[kind]}"
+                elif kind in self.ONCE and row["result"] == "running":
+                    why = "the server stopped while this ran: look at the tag before you try again"
+                elif kind == "lock":            # the key exchange starts over, with a new code
+                    result = self.tagkeys.queue(addr, bool(params.get("show", True)))
+                    why = result.get("error") or "replaced"
+                else:
+                    why = self._restore_job(row, addr, kind, params)
+            except Exception as exc:  # noqa: BLE001 - one bad row must not stop the start
+                why = f"could not be queued again: {exc}"
+            if why in (None, "replaced"):
+                restored += 1
+            else:
+                dropped += 1
+                self._event("fail", row["hex_id"], f"{row['label']}: {why}"[:200])
+            if why is not None:
+                self.store.update_job(row["id"], result="replaced" if why == "replaced" else "failed",
+                                      error=None if why == "replaced" else why[:200], ended_at=time.time())
+        if restored:
+            self._event("queue", None, f"{restored} command(s) from before the restart")
+        return restored
+
+    def _restore_job(self, row: dict, addr: int, kind: str, params: dict) -> str | None:
+        """Put one stored job back under its own row. -> why not, or None."""
+        render = params.pop("render", None)
+        if kind == "image":
+            from . import preview
+            path = Path(params.get("path") or "")
+            same = False
+            if path.is_file():
+                try:
+                    same = preview.render(path, params.get("fit") or self.fit, params.get("dither") or self.dither,
+                                          self._display_of(addr)).key == render
+                except Exception:  # noqa: BLE001 - not a picture any more
+                    pass
+            if not same:                        # the file is gone or shows something else by now
+                png = self.bitmap_png(render, "device") if render else None
+                if png is None:
+                    return "its picture is gone: send it again"
+                folder = self.store.path.parent / "restored"
+                folder.mkdir(parents=True, exist_ok=True)
+                # the same name: it says which template or app the picture is of
+                path = folder / (path.name or f"{addr:04X}.png")
+                path.write_bytes(png)
+                params.update(path=str(path), fit="stretch", dither="threshold")
+        result = self.enqueue(kind, addr, row["label"], _row=row, **params)
+        return None if result.get("ok") else str(result.get("error"))
 
     RE_IMG_ANSWER = re.compile(r"^(OK img|ERR \w+)")
 
@@ -5034,7 +5135,7 @@ class App:
 
     def _job_log(self, job: dict, **fields) -> None:
         """Keep a queued command's progress in the database (Diagnostics: push timing)."""
-        if self.store is None or not job.get("db"):
+        if self.store is None or not job.get("db") or self.closing:
             return
         try:
             self.store.update_job(job["db"], **fields)
@@ -5112,7 +5213,7 @@ class App:
         try:
             if kind in self.LONG_JOBS:      # (a short one may run beside a long one's end)
                 with self.lock:
-                    self.transfer_result = None
+                    self.transfer_result = self.transfer_error = None
             if kind == "image":
                 if not self.send(addr, image_path=params.get("path"),
                                  fit=params.get("fit"), dither=params.get("dither"),
@@ -5183,7 +5284,7 @@ class App:
         if outcome is not None:
             ok = bool(outcome)
         if not ok and error is None:
-            error = "did not complete"
+            error = (self.transfer_error if kind in self.LONG_JOBS else None) or "did not complete"
         slept = not ok and kind != "lock" and self._slept(job)
         if slept or not ok and kind != "lock" and job.get("tries", 0) < self.JOB_TRIES:
             with self.lock:
@@ -5361,6 +5462,7 @@ class App:
                 if cancel.is_set():
                     self.note(key, f"# cancelled at frame 1/{len(frames)}")
                 else:
+                    self.transfer_error = f"it stopped answering at frame 1/{len(frames)} ({self.last_answer})"
                     self.note(key, f"# gave up at frame 1/{len(frames)} "
                                    f"(last hub answer: {self.last_answer})")
                 return
@@ -5414,6 +5516,7 @@ class App:
                     if current is main:
                         main_ok = False
                         if not cancel.is_set():
+                            self.transfer_error = f"it stopped answering at frame {before + 1}/{len(frames)} ({self.last_answer})"
                             self.note(key, f"# gave up at frame {before + 1}/{len(frames)} "
                                            f"(last hub answer: {self.last_answer})")
                     else:

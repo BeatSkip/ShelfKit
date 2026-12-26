@@ -69,6 +69,7 @@ class Connection:
                  on_up: Callable[[], None], on_message: Callable[[str, bytes, bool], None]) -> None:
         self.cfg, self.will_topic, self.topics = cfg, will_topic, topics
         self.on_up, self.on_message = on_up, on_message
+        self.followed: set[str] = set()         # topics of linked fields, on top of our own
         self.up = False
         self.error: str | None = None
         self.client = _client(cfg, client_id)
@@ -88,8 +89,18 @@ class Connection:
             self.up, self.error = False, str(reason)
             return
         self.up, self.error = True, None
-        client.subscribe([(topic, 1) for topic in self.topics])
+        client.subscribe([(topic, 1) for topic in [*self.topics, *self.followed]])
         self.on_up()
+
+    def follow(self, topic: str) -> None:
+        self.followed.add(topic)
+        if self.up:
+            self.client.subscribe(topic, 1)
+
+    def unfollow(self, topic: str) -> None:
+        self.followed.discard(topic)
+        if self.up and topic not in self.topics:
+            self.client.unsubscribe(topic)
 
     def _failed(self, _client, _data) -> None:
         self.up, self.error = False, "can't reach the broker, trying again"

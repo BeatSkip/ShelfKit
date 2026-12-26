@@ -151,6 +151,7 @@ def main(argv: list[str] | None = None) -> int:
         display["title"] = args.hub_display_title
     app = App(specs, auto_open, store=store, display_opts=display or None,
               gpio_locked={s.name for s in specs if gpio_lines.mapped(s.port)})
+    app.restore_queue()                    # what was still waiting when the server stopped
     inkhost = app.start_inkservices()      # InkServices apps in inkapps/ (needs the store)
     if inkhost is not None:
         inkhost.start_scheduler()          # @app.every timers; stopped by inkhost.close()
@@ -215,6 +216,7 @@ def main(argv: list[str] | None = None) -> int:
     except KeyboardInterrupt:
         print()
     finally:
+        app.closing = True                 # a transfer cut off here is queued again at the next start
         for pane in app.panes.values():
             # If the hub was auto-negotiated to fast baud (460800), revert it to its base
             # baud (115200) before closing the port so the next start finds it cleanly.

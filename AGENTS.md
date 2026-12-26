@@ -73,6 +73,7 @@ Tests are plain scripts, not pytest, and need no hardware. On Linux it is `.venv
 - Test builds use `--no-record` and their own `--out` folder. Without them a build takes the next version
   number and replaces the files in `Release/`.
 - `version.json` on `main` is the only build counter: forks and branches build with `--no-record`.
+- A recorded build gets a line in `Documentation/version-history.md`: what changed, made on which commit, in git with which.
 - Never restore `version.json` or `build-log.md` from git: tags in use carry those numbers.
 - Never send a `-full-` image over the air or through the serial bootloader. It is for a first flash only.
 - A hub and its tags must keep the same radio settings (band and profile): change them together.

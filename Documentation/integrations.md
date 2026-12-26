@@ -1,11 +1,13 @@
-# Smart home: Home Assistant and Gladys
+# Smart home: Home Assistant, Gladys, MQTT and webhooks
 
-Two ways, which work separately. Both are set up under **Settings › Smart home**, and both are off until you do.
+These work separately. All are set up under **Settings › Smart home**, and all are off until you do.
 
 | You want | Use | Needs |
 |---|---|---|
-| A sensor's value on a tag | **Link** a template field | Home Assistant's address and a token |
+| A sensor's value on a tag | **Link** a template field | Home Assistant's address and a token, an MQTT broker, or a web address with data |
 | Tags in your smart home: battery alerts, react to a tap, set a tag from an automation | **MQTT devices** | An MQTT broker, such as Home Assistant's Mosquitto add-on |
+
+| ShelfKit and another program (n8n, a shop, a script) calling each other | **Webhooks** | Nothing else |
 
 ## A Home Assistant value on a tag
 
@@ -17,7 +19,16 @@ Two ways, which work separately. Both are set up under **Settings › Smart home
 ShelfKit looks once a minute, and right after a tap. If Home Assistant is away, the tag keeps its last value; after an hour that is in the Logs.
 A linked field can't be typed in or set over MQTT until you unlink it. Another template or an app on the tag ends its links.
 
-While this is set up, anyone who can open the ShelfKit page can search your Home Assistant entities and see their values.
+### From an MQTT topic or a web address
+
+In the same **Link** window, choose *MQTT topic* or *Web address* after *Follow*, fill it in, press **Read it** and pick the value.
+
+- **MQTT topic:** needs the broker of *Tags as devices*. The tag follows every message. One topic, no `+` or `#`.
+  A topic that has said nothing yet can be linked too: type where the value is in its JSON, such as `sensors.0.temp`.
+- **Web address:** JSON or plain text, read every 15 minutes, hour, 6 hours or day. If it wants a key, use the *Access token* field (sent as
+  `Authorization: Bearer`): this page never shows it again, while the address itself is visible to anyone who can open ShelfKit.
+
+While Home Assistant is set up, anyone who can open the ShelfKit page can search your Home Assistant entities and see their values.
 
 ## Tags as devices
 
@@ -73,6 +84,36 @@ Tick an app under **Settings › Smart home** to share it. What it offers depend
 The bundled *meds* app has "Medicine due", "Times left today" and the event "Medicine taken", so a reminder or a lamp can follow the medicine box.
 In your own app: [`@app.sensor`, `app.event` and `tag.emit`](../.agents/skills/shelfkit-apps/references/sdk-and-runtime.md).
 
+## Webhooks
+
+### ShelfKit calls you
+
+*Add an address to call*: a name, the address, for which tags and when: a tap, a button or event of a shared app, stopped checking in, checks in
+again, low battery (the limit is in Settings › General), a picture shown or failed. **Send a test** sends the event `test`, without a tag.
+
+```json
+{"event": "tap", "tag": {"id": "B0CD", "name": "Kitchen"}, "at": "2026-12-26T18:04:11+01:00", "data": {}}
+```
+
+`data` holds `button` for a button, `event` and the app's details for `app_event`, `voltage` and `battery` for `battery_low`.
+Three tries, after 5 and 30 seconds; a 4xx answer is not tried again. A redirect counts as an error. What waits is lost at a restart.
+
+The header `X-ShelfKit-Signature` is `sha256=` and the HMAC-SHA256 of the body with the signing secret, which is shown once when you add the webhook.
+
+Home Assistant answers 200 to a webhook id it does not know, so a test that is "Delivered" does not prove an automation ran.
+
+### You call ShelfKit
+
+*Add an address for others* makes a secret address, shown once. Limit it to some tags if you can. Fields that follow something are refused.
+
+```
+curl -X POST http://<server>:8765/hook/<token> -H "Content-Type: application/json" \
+     -d '{"tags": ["B0CD"], "values": {"title": "Milk", "price": 1.29}}'
+```
+
+`"urgent": true` skips the 15 minutes below, `"refresh": true` sends the picture again. A webhook for certain tags may leave out `tags`. The answer
+says per tag whether it worked; the status is 400 when one did not. To reach it from outside, let your reverse proxy forward `/hook/` only, over https.
+
 ## How often a tag changes
 
 Every picture costs battery. The first change from outside is drawn at once. After that a tag gets at most one picture per
@@ -105,14 +146,15 @@ A tag keeps its place in Home Assistant when you change its alias or its id. Aft
 ## Privacy and safety
 
 - **Apps are not shared** until you tick them: no name, picture, sensors, events, settings or buttons. **Templates are shared** until you untick them.
+  Webhooks follow the same two lists. They do report a tag's id, name and state for every tag you chose.
 - Nothing from outside can flash, update, wipe, rename or delete a tag, or change its radio. There is no code for it.
 - Anyone who can write to the broker can set your template fields. Give ShelfKit its own broker account, with write access to `shelfkit/#` and
   `homeassistant/device/#`, and read access to `shelfkit/#` and `homeassistant/status`.
-- The password and token are plain text in ShelfKit's database. The page never gets them back, and they are not sent to a changed address.
+- The password, the tokens and the signing secrets are plain text in ShelfKit's database. The page never gets them back, and they are not sent to a changed address.
 - TLS checks the broker's certificate, so a self-made one has to be trusted by the computer ShelfKit runs on.
 - **Remove all tags from the smart home** clears everything ShelfKit put on the broker.
 
 ## In the code
 
 `ShelfKit-Server/shelfkit/integrations/` (start at `service.py`), `static/integrations.js`, `tests/integrations_test.py`. The API is listed in `integrations/web.py`.
-Why it is built this way, and what may follow (webhooks, other link sources): [the plan](plans/2026-12-25-integrations.md).
+Why it is built this way, and what may follow (links for app settings): [the plan](plans/2026-12-25-integrations.md).

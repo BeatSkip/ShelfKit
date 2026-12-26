@@ -333,7 +333,7 @@ class TagKeys:
             return {"ok": False, "error": f"{addr:04X} is being locked already"}
         talk = self.talks[addr] = {"stage": "new", "show": bool(show), "since": time.time(), "starts": 0,
                                    "confirmed": False, "code": None}
-        result = self.app.enqueue("lock", addr, "lock to this ShelfKit")
+        result = self.app.enqueue("lock", addr, "lock to this ShelfKit", show=bool(show))
         if talk["stage"] == "new":
             talk["stage"] = "wait"
         return result

@@ -365,6 +365,8 @@ class Handler(BaseHTTPRequestHandler):
         origin = self.headers.get("Origin")
         if origin and urlparse(origin).netloc != self.headers.get("Host"):
             return self._error("cross-site request refused", HTTPStatus.FORBIDDEN)
+        if intweb.handle_hook(self, path):            # /hook/<token>
+            return None
         body = self._body()
         if inkweb.handle_post(self, path, body):      # /api/inkapps*, /api/layout/*
             return None

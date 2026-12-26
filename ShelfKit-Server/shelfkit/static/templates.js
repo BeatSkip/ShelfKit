@@ -1490,8 +1490,10 @@
               const found = await window.pickLink(F.template.id, v);
               if (!found) return;
               F.links[v.name] = found;
-              F.touched[v.name] = found.value;
-              field.querySelector("input, select").value = v.type === "bool" ? (found.value ? "yes" : "no") : String(found.value);
+              if (found.value !== null) {     // null: a topic that said nothing yet
+                F.touched[v.name] = found.value;
+                field.querySelector("input, select").value = v.type === "bool" ? (found.value ? "yes" : "no") : String(found.value);
+              }
               paintLink();
               later();
             }));
