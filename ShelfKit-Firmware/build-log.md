@@ -97,3 +97,4 @@ Appended by `Tooling/build-all.py`. `dirty` = the build had uncommitted changes,
 | 2026-12-25 21:53 | 1.2.0 | 91 | 44daf93 dirty | jupiter/europa 319be87f098be560 (105641 B); probes/galileo 0380cafe412fd3e7 (69124 B) |
 | 2026-12-25 22:13 | 1.2.0 | 92 | 44daf93 dirty | jupiter/europa e4b6ae7cc93061a8 (105855 B) |
 | 2026-12-26 03:29 | 1.3.0 | 93 | 500ed80 dirty | jupiter/europa 7dad997f637c6ff1 (109810 B) |
+| 2026-12-26 19:07 | 1.3.0 | 94 | 9b3aedb dirty | jupiter/callisto d48feb71fa4ff309 (108838 B); jupiter/ganymede 7e3420acd804384b (178227 B); probes/juno b90f16ccffb6ca24 (34751 B); probes/voyager d5142eb42427f80b (87040 B) |
