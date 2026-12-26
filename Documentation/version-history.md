@@ -28,7 +28,7 @@ A release has its own version, which is not the firmware's. Each file in it carr
 
 | Build | Date | For | What changed | Made on | In git |
 |---|---|---|---|---|---|
-| **94** | 2026-12-26 | Callisto, Ganymede, Juno, Voyager | The other boards catch up with 1.2.0. **Callisto and Ganymede can be locked** ([wireless-security.md](wireless-security.md)). **Juno and Voyager answer only the tags on the server's list** (`own=1`), as Galileo does since 91. Not tried on any of these boards yet. The `-full-` images for a first flash are still the older builds. | [`9b3aedb`](https://github.com/BeatSkip/ShelfKit/commit/9b3aedb) | the commit after it |
+| **94** | 2026-12-26 | Callisto, Ganymede, Juno, Voyager | The other boards catch up with 1.2.0. **Callisto and Ganymede can be locked** ([wireless-security.md](wireless-security.md)). **Juno and Voyager answer only the tags on the server's list** (`own=1`), as Galileo does since 91. Not tried on any of these boards yet. The `-full-` images for a first flash are still the older builds. | [`9b3aedb`](https://github.com/BeatSkip/ShelfKit/commit/9b3aedb) | [`dabd34c`](https://github.com/BeatSkip/ShelfKit/commit/dabd34c) |
 | **93** | 2026-12-26 | Europa | **Europa: partial refresh.** A small change in black and white takes about 2 s instead of 15, without flashing; the server decides when ([partial-refresh.md](partial-refresh.md)). Tried on one unlocked tag with a test build of the same source; on a locked tag only in simulation. | [`500ed80`](https://github.com/BeatSkip/ShelfKit/commit/500ed80) | [`0c18776`](https://github.com/BeatSkip/ShelfKit/commit/0c18776) |
 
 ### 1.2.0
