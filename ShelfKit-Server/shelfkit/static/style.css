@@ -2545,3 +2545,26 @@ button.tpl-shot:hover:not(:disabled) { background: var(--case); border-color: va
 .keys-box h3, .keys-box p { margin: 0; }
 .keys-code { font-family: var(--mono); user-select: all; max-width: 44ch; overflow-wrap: anywhere; }
 .keys-box input { width: min(420px, 60vw); font-family: var(--mono); }
+
+/* panels: their colours, the Apps page's list, and Develop › Virtual tag › All */
+.colour-dots { display: inline-flex; vertical-align: middle; border: 1px solid var(--rule); border-radius: 3px; overflow: hidden; }
+.colour-dots i { width: 9px; height: 11px; }
+.app-sizes { display: flex; flex-direction: column; gap: 4px; margin: 0; padding: 0; list-style: none; }
+.app-sizes li { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 10px; }
+.app-sizes b { min-width: 32px; color: var(--ink); }
+.app-sizes li > :last-child { margin-left: auto; }
+.app-size-file { overflow-wrap: anywhere; font-size: var(--t-small); }
+.app-glass img.is-shrunk { image-rendering: auto; }
+.dev-virtual { container-type: inline-size; }
+.dev-virtual .app-glass-head { flex-wrap: wrap; }
+.dev-vt-screen:has(.dev-all) { flex: 1 1 100%; }
+.dev-all { display: flex; flex-wrap: wrap; justify-content: center; align-items: flex-end; gap: 24px 32px; width: 100%; }
+.dev-all-one { display: flex; flex-direction: column; align-items: center; gap: 8px; max-width: 100%; }
+.dev-all-one h4 { margin: 0; font-weight: 600; }
+.dev-all-shot { min-height: 0; padding: 0; border: 0; background: none; }
+.dev-all-shot:hover:not(:disabled) { background: none; }
+.dev-all-state { font-size: var(--t-small); color: var(--ink-2); }
+/* a file with a label (its screen, new): the name gets the full width, the labels go under it */
+.ide .ide-file:has(.ide-new-tag) { flex-wrap: wrap; row-gap: 2px; height: auto; padding-top: 4px; padding-bottom: 4px; }
+.ide-file:has(.ide-new-tag) .ide-file-name { flex: 1 1 calc(100% - 30px); white-space: normal; overflow-wrap: anywhere; text-align: left; }
+.ide-file-name + .ide-new-tag { margin-left: 22px; }

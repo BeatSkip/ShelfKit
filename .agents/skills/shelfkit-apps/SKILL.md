@@ -5,7 +5,7 @@ description: How ShelfKit's apps (InkServices) work today, covering the Python S
 
 # ShelfKit apps (InkServices)
 
-ShelfKit drives reused SES-imagotag Vusion 2.6" e-paper shelf tags (152×296 px, black/white/red, a CR2450 coin cell, NFC). A hub radio sits on a serial port of a Python server (`ShelfKit-Server`), and the server pushes images to the tags.
+ShelfKit drives reused SES-imagotag e-paper shelf tags (mostly the Vusion 2.6": 152×296 px, black/white/red, a CR2450 coin cell, NFC; also 2.2" and 7.4"). A hub radio sits on a serial port of a Python server (`ShelfKit-Server`), and the server pushes images to the tags.
 
 **InkServices** is the app layer on that server. An *app* is a small Python program that:
 
@@ -74,7 +74,7 @@ inkapps/<id>/data/app.db ┘ (git-ignored; per-tag config + data + app's own tab
 - **A tag runs one app at a time.** An app can run on many tags, each with its own settings and data, plus one shared document per app.
 - **A change reaches the glass only at the tag's next check-in.** That is up to about 5 minutes when idle, and seconds after an NFC tap (the tag polls straight away and again about 5 s later). A full refresh takes about 15 s and the panel flashes. On a Europa with firmware 1.3.0-93 or newer the server makes it a 2 s partial one when only a few black/white pixels change, so keep the red parts of a screen the same between updates (`Documentation/partial-refresh.md`). A UI should say "queued" rather than imply the change is instant.
 - **Every push costs battery.** The host never pushes a picture identical to the last one, and a queued image for a tag is replaced, never stacked. Apps should avoid clocks on screen.
-- **Screens are 152×296, portrait by default, in 3 colours.** There is no grey except dot and hatch patterns. Text is drawn 1-bit. The preview is pixel-exact with what the tag shows.
+- **Screens differ in size and colours:** 104×212 and 152×296 in black, white and red, 480×800 with yellow as well (`displays.app_sizes()`). An app may have a layout per panel (`layout.104x212-bwr.xml`, `layout.104x212.xml`, `layout.bwry.xml`, then `layout.xml`), and `yellow/red` takes the first colour a panel has. Check a change on all of them: Develop › Virtual tag › All, or `POST /api/dev/sizes`. Portrait is the default. There is no grey except dot and hatch patterns. Text is drawn 1-bit. The preview is pixel-exact with what the tag shows.
 - **App code is trusted and runs inside the server process.** A crash is caught and logged, but there is no sandbox yet; subprocess isolation is chunk 7. Layout XML is data and safe to render; Python is not.
 - **The admin UI is localhost-only**, because it drives serial ports and flashes firmware. Phones only ever see `/tag/...` pages: plain HTML forms, no JavaScript, under a strict CSP.
 - **The server is a single-user home tool.** There are no accounts and no multi-user permissions.
@@ -84,4 +84,4 @@ inkapps/<id>/data/app.db ┘ (git-ignored; per-tag config + data + app's own tab
 
 - Ground every idea in the APIs that exist (references/http-api.md), and say clearly when an idea needs new backend work.
 - Use the user's own spec for the target: Apps tab plus a Development mode tab with a virtual tag, and sections for Design / Description & versions / Backend / Debug & stats. Install from git, an AI safety check, and AI-assisted layout ("cheap model + skill file + renderer diagnostics", InkLayout §4).
-- Keep the e-ink realities above visible in the design: the latency, the battery cost, three colours, and pixel-exact previews.
+- Keep the e-ink realities above visible in the design: the latency, the battery cost, the few colours, and pixel-exact previews.

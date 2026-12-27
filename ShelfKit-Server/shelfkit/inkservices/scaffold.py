@@ -14,6 +14,7 @@ The spec is what the wizard collects:
     fields        the per-tag settings: a label, or {"label", "type"} (text, time, date,
                   number or toggle)
     buttons       labels of the phone page's buttons
+    panels        panels that get a layout of their own next to layout.xml: ["104x212-bwr"]
 
 The code it writes runs as it is (the app loads, draws, and every button does
 something visible), so a new app can be put on a tag straight away and then edited.
@@ -25,7 +26,9 @@ import json
 import keyword
 import re
 
+from .. import displays
 from ..inklayout import icons
+from ..inklayout.engine import ALLOWED_SIZES
 
 ID_RE = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}")
 MAX_ITEMS = 12
@@ -36,7 +39,7 @@ class SpecError(ValueError):
     """The wizard sent something that cannot become an app; the message says what."""
 
 
-from .sdk import ORIENTATIONS  # noqa: E402
+from .sdk import ORIENTATIONS, panel_layout  # noqa: E402
 
 MAX_TIMER_MINUTES = 30 * 24 * 60
 
@@ -120,7 +123,11 @@ def check(spec: dict) -> dict:
     orientation = spec.get("orientation") or "portrait"
     if orientation not in ORIENTATIONS:
         raise SpecError(f"orientation is one of {', '.join(ORIENTATIONS)}")
-    return {"id": app_id, "title": title,
+    known = [p["panel_key"] for p in displays.app_sizes()]
+    panels = [str(x) for x in spec.get("panels") or []]
+    if any(x not in known for x in panels):
+        raise SpecError(f"panels are some of {', '.join(known)}")
+    return {"id": app_id, "title": title, "panels": panels,
             "description": str(spec.get("description") or "").strip()[:200],
             "icon": icon, "draw": draw, "timer_minutes": minutes,
             "on_open": bool(spec.get("on_open")),
@@ -221,7 +228,20 @@ def files(spec: dict) -> dict[str, str]:
         x += ['  <spacer h="fill"/>', "  <line/>",
               '  <text size="11" align="center">Edit inkapps/' + s["id"] + '/</text>', "</screen>"]
         out["layout.xml"] = "\n".join(x) + "\n"
+        for key in s["panels"]:
+            out[panel_layout("layout.xml", key)] = _resized(out["layout.xml"], key)
     return out
+
+
+def _resized(layout: str, panel: str) -> str:
+    """The same screen with letters that suit another panel (those above are for 152 pixels)."""
+    factor = min(int(panel.split("x")[0]) / 152, 2.5)
+
+    def scaled(m) -> str:
+        want = max(int(m[1]) * factor, 10)
+        return f'size="{min(ALLOWED_SIZES, key=lambda n: abs(n - want))}"'
+
+    return re.sub(r'(?<= )size="(\d+)"', scaled, layout)
 
 
 def _xml(s: str) -> str:

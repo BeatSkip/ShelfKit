@@ -103,7 +103,7 @@ def main() -> int:
     check("a .png is reduced to the panel's colours",
           r.ok and px[0, 0] == BLACK and px[1, 0] == RED and px[2, 0] == WHITE
           and px[3, 0] == RED, [px[i, 0] for i in range(4)])
-    big = Image.new("RGB", (400, 10), "white")
+    big = Image.new("RGB", (900, 10), "white")
     buf = io.BytesIO()
     big.save(buf, format="PNG")
     r = render('<screen><image src="big.png"/></screen>', {"big.png": buf.getvalue()})

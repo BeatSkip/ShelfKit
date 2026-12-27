@@ -194,6 +194,10 @@ def test_sdk(tmp: Path) -> None:
     check("canvas takes the preset's size", w.image.size == (400, 300))
     try:
         w.rect((0, 0, 10, 10), fill=RED)
+        w.rect((20, 0, 30, 10), fill="red/white")
+        check("a colour the panel lacks is drawn in its stand-in, or in the other one asked for",
+              w.image.getpixel((5, 5)) == (0, 0, 0) and w.image.getpixel((25, 5)) == (255, 255, 255))
+        w.rect((0, 0, 10, 10), fill="green")
         check("colour the panel lacks is refused", False)
     except ValueError:
         check("colour the panel lacks is refused", True)
@@ -612,6 +616,99 @@ def _reference_host(tmp: Path, name: str, clock, fetch=None):
 def _layout_noise(h, app_id) -> list:
     return [line for _, line in h.log(app_id) if "layout warn" in line or "layout error" in line
             or "failed" in line]
+
+
+def test_panels(tmp: Path) -> None:
+    print("panels: layouts per size and colours")
+    from shelfkit import inklayout
+    from shelfkit.inkservices import develop, scaffold
+    from shelfkit.inkservices.host import AppHost
+
+    root = tmp / "panel-apps"
+    write_app(root, "pan", """
+from shelfkit.inkservices import InkApp
+app = InkApp("pan", layout="layout.xml")
+
+@app.data
+def data(tag):
+    return {"n": 1}
+""")
+    folder = root / "pan"
+    (folder / "layout.xml").write_text("<screen><text>main</text></screen>", encoding="utf-8")
+    s = store_mod.Store(tmp / "panels.db")
+    pushed = []
+    tags = {"0101": "vusion-2.6-bwr", "0202": "vusion-2.2-bwr", "0303": "vusion-7.4-bwry"}
+    h = AppHost(s, lambda *a, **k: pushed.append((a, k)) or {"ok": True},
+                lambda hx: {"display": tags.get(hx)}, root=root, image_dir=tmp / "panel-img")
+    text = lambda hx: h.layout_result(hx, "pan").boxes  # noqa: E731
+
+    check("one layout for every panel", all("main" in text(hx) for hx in tags))
+    for name, word in (("layout.bwry.xml", "colours"), ("layout.104x212.xml", "size"),
+                       ("layout.480x800.xml", "size7"), ("layout.480x800-bwry.xml", "panel7")):
+        (folder / name).write_text(f"<screen><text>{word}</text></screen>", encoding="utf-8")
+        if name == "layout.bwry.xml":
+            check("a layout for the colours", "colours" in text("0303") and "main" in text("0202"))
+    check("the most precise name wins", "panel7" in text("0303") and "size" in text("0202") and "main" in text("0101"))
+    rows = {r["display"]: r for r in h.sizes("pan")}
+    check("every panel at once", rows["vusion-2.2-bwr"]["layout"] == "layout.104x212.xml"
+          and rows["vusion-2.2-bwr"]["own"] and rows["vusion-2.2-bwr"]["size"] == [104, 212]
+          and not rows["vusion-2.6-bwr"]["own"] and all(r["png"] for r in rows.values()), rows.keys())
+    check("a panel that can't be sent pictures is left out", "g1-4.4-bwr" not in rows)
+    check("nothing is sent for it", not pushed)
+    draft = develop.sizes(h, "pan", files={"layout.152x296-bwr.xml": "<screen><nope/></screen>"})
+    row = next(r for r in draft if r["display"] == "vusion-2.6-bwr")
+    check("an unsaved layout counts for its own panel only", row["layout"] == "layout.152x296-bwr.xml" and row["error"]
+          and not any(r["error"] for r in draft if r is not row), draft)
+    r = develop.virtual(h, "pan", display="vusion-7.4-bwry")
+    check("the virtual tag takes a panel", r["size"] == [480, 800] and r["display"] == "vusion-7.4-bwry"
+          and r["tag"]["display"] == "vusion-7.4-bwry", r["size"])
+
+    job = {"app": "pan", "display": "vusion-2.2-bwr", "steps": [], "proposal": None}
+    current = {f["name"]: f["text"] for f in develop.files(h, "pan")["files"]}
+    problems = develop._propose(h, job, current, {"layout.xml": "<screen><text>new</text></screen>",
+                                                  "layout.480x800-bwry.xml": "<screen><nope/></screen>"})
+    check("a proposal is checked on the panels it changes, not on the others",
+          sorted(job["previews"]) == ["vusion-2.6-bwr", "vusion-7.4-bwry"] and any("nope" in p for p in problems), problems)
+    check("the agent knows the panels", "480x800-bwry" in develop._rules(develop.devconfig.DEFAULTS))
+
+    def used(xml, display):
+        r = inklayout.render(xml, {}, display=display)
+        return {c for _, c in r.image.getcolors()}, [d["level"] for d in r.diagnostics]
+
+    black, red, yellow = (0, 0, 0), (255, 0, 0), (255, 255, 0)
+    xml = '<screen bg="{}"/>'
+    check("yellow where there is yellow", used(xml.format("yellow/black"), "vusion-7.4-bwry") == ({yellow}, []))
+    check("the other choice where there is none", used(xml.format("yellow/black"), "vusion-2.6-bwr") == ({black}, []))
+    check("no choice given: a stand-in and a warning", used(xml.format("yellow"), "vusion-2.6-bwr") == ({red}, ["warn"]))
+    check("a name that is no colour is an error", used(xml.format("purple"), "vusion-7.4-bwry")[1] == ["error"])
+    flag = '<screen><col if="tag.colors.yellow" bg="black" w="fill" h="fill"/></screen>'
+    check("a part only where there is yellow", black in used(flag, "vusion-7.4-bwry")[0]
+          and black not in used(flag, "vusion-2.6-bwr")[0])
+
+    files = scaffold.files({"id": "x", "title": "X", "panels": ["104x212-bwr", "480x800-bwry"], "on_open": True})
+    ok = all(inklayout.render(files[n], {"title": "X", "taps": 3}, tag={"alias": "Desk"}, display=d).ok for n, d in (
+        ("layout.104x212-bwr.xml", "vusion-2.2-bwr"), ("layout.480x800-bwry.xml", "vusion-7.4-bwry")))
+    check("the wizard writes a layout per ticked panel", ok and len(files) == 4, list(files))
+    try:
+        scaffold.files({"id": "x", "title": "X", "panels": ["../evil"]})
+        check("only panels there are", False)
+    except scaffold.SpecError:
+        check("only panels there are", True)
+    h.close()
+    s.close()
+
+    from shelfkit.inkservices.loader import INKAPPS_DIR
+    s = store_mod.Store(tmp / "bundled.db")
+    apps = tmp / "bundled"
+    import shutil
+    for name in ("hello", "pill", "weather", "slogan"):
+        shutil.copytree(INKAPPS_DIR / name, apps / name, ignore=shutil.ignore_patterns("data", "__pycache__"))
+    h = AppHost(s, lambda *a, **k: {"ok": True}, lambda hx: {}, root=apps, image_dir=tmp / "b-img")
+    for name in ("hello", "pill", "weather", "slogan"):
+        bad = [(r["display"], r["error"], r["cut"]) for r in h.sizes(name) if r["error"] or r["cut"]]
+        check(f"{name} fits every panel", not bad, bad)
+    h.close()
+    s.close()
 
 
 def test_pill_app(tmp: Path) -> None:
@@ -1684,7 +1781,7 @@ def main() -> int:
         tmp = Path(d)
         for test in (test_store, test_appstore, test_displays, test_sdk, test_loader,
                      test_host, test_timers, test_pill_app, test_weather_app, test_meds_app,
-                     test_slogan_app, test_layout_apps,
+                     test_slogan_app, test_layout_apps, test_panels,
                      test_wiring, test_web, test_develop, test_manage,
                      test_phone):
             try:

@@ -19,7 +19,7 @@ Older hubs and tags keep working as they did, in any mix. A locked tag also work
   or **Later** (until you open the page in a new window). Tags you passed over stay listed under the shelf.
 - **Locking.** The tag and the server exchange keys, which takes a few check-ins. The tag then shows a **4-digit code**. If the card shows the same one, press
   *Yes, the same*. If not, something else answered: press *No*, and nothing is locked. The tag's picture comes back afterwards.
-  Several tags can be locked at once: each has its own card and code. A lock that did not work keeps a card with the reason and **Try again**.
+  Several tags can be locked at once: each has its own card and code. When locking stops (you cancel, the codes differ, or time runs out) the server tells the tag, so it goes back to its normal picture and check-ins. A lock that did not work keeps a card with the reason and **Try again**.
 - **Tags you already have** are not locked by themselves: tag › Settings › **Lock to this ShelfKit**. **Unlock** is in the same place, for giving a tag away.
 - **Write down the recovery code** (Settings › General). It is one code for all your tags, now and later. Without it, a lost database means
   flashing every locked tag by cable. Whoever has it can change your tags, so the page only shows it on the computer ShelfKit runs on.

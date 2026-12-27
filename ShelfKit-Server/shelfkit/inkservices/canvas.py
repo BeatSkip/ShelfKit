@@ -65,7 +65,10 @@ class Canvas:
         """An RGB the panel can show; names ('red') are looked up in the preset."""
         if color is None:
             return None
-        rgb = self.colors.get(color) if isinstance(color, str) else tuple(color)
+        name = color if isinstance(color, str) else {RED: "red", (255, 255, 0): "yellow"}.get(tuple(color))
+        if name is not None:            # "yellow/red" = the first it has; else what stands in for it
+            name = displays.pick_colour(self.colors, name)[0]
+        rgb = self.colors.get(name) if name or isinstance(color, str) else tuple(color)
         if rgb is None or tuple(rgb) not in {tuple(c) for c in self.colors.values()}:
             raise ValueError(f"{self.display.name} cannot show colour {color!r}; "
                              f"it has {', '.join(self.colors)}")

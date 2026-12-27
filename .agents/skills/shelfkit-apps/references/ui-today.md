@@ -1,5 +1,7 @@
 # The apps UI as it is today
 
+> **Added 2026-12-27:** apps know the panels. The app page has size buttons at its preview and a **Screens** card (layout used and problems per panel, **Compare**); choosing a tag shows its panel; the New app wizard can write a layout per panel. Develop's virtual tag has a panel picker with **All** (side by side), and a button that gives a panel its own layout.
+
 > **Added 2026-12-25:** a **Templates** screen above Apps (`static/templates.js`): label layouts with variables, drafted by AI. It follows the tag inspector's pattern: preview and figures stay in view, tabs beside them (Design, Variables, Layout code, Connect). In Fleet, a double click on a tag on the shelf, the inspector's **Template** button or the selection bar's **Apply template** opens a popout with the template, its variables and a preview.
 >
 > The chat boxes of Templates and Develop take **reference pictures** (paste, drop or *Add picture*; `static/airefs.js`) and **links** in the message, which the server opens and reads (`ai/refs.py`). Both go to the chosen AI service with the question.

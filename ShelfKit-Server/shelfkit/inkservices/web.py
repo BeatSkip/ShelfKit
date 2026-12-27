@@ -1,10 +1,13 @@
 """HTTP routes for InkServices and InkLayout (admin side, 127.0.0.1 only).
 
     GET  /api/inkapps                         apps, bindings, known tags, the grid
-    GET  /api/inkapps/preview.png?app=&tag=   an app's screen for a tag (nothing pushed)
+    GET  /api/inkapps/preview.png?app=&tag=&display=   an app's screen for a tag (nothing pushed);
+                                              display: as if the tag had that screen
+    GET  /api/inkapps/sizes?app=&tag=         that screen on every display: {sizes: [{display, layout,
+                                              own, orientation, size, png, error, cut}]}
     GET  /api/inkapps/log?app=                the app's log
     GET  /api/inkapps/data?app=               what the app has stored (settings, data, tables)
-    GET  /api/inkapps/layout?app=             the app's layout file, as text
+    GET  /api/inkapps/layout?app=&display=    the app's layout file (for that display), as text
     GET  /api/inkapps/source?app=             the app's own files (app.py, layout.xml, ...), read-only
     POST /api/inkapps/reload                  re-import every app (picks up edits)
     POST /api/inkapps/grid     {grid}         save the Apps grid: order and groups
@@ -26,7 +29,7 @@
     POST /api/inkapps/open     {tag}                     what an NFC tap will do
     POST /api/inkapps/refresh  {tag, force?}    runs the app's timers, then redraws;
                                                 force: redraw and send, no timers
-    POST /api/layout/render    {layout, data?, tag?, display?}
+    POST /api/layout/render    {layout, data?, tag?, display?, orientation?}
                                -> {ok, png (base64), diagnostics, boxes, layout, display}
     GET  /api/layout/displays                 the display presets
     GET  /api/layout/skill?display=&orientation=   the InkLayout skill file (Markdown)
@@ -67,7 +70,8 @@ def _tags(app) -> list[dict]:
     with app.lock:
         known = sorted(set(app.tags) | set(app.tag_meta))
         return [{"id": f"{a:04X}", "alias": (app.tag_meta.get(a) or {}).get("alias"),
-                 "panel": app._panel_of(a)}
+                 "panel": app._panel_of(a),
+                 "display": displays.preset_for_board(app._board_of(a)).id}
                 for a in known]
 
 
@@ -96,6 +100,7 @@ def handle_get(handler, path: str, query: dict) -> bool:
         base, local = handler.app.tag_page_base()
         handler._json({"apps": host.apps(), "bindings": host.store.app_bindings(),
                        "tags": _tags(handler.app), "grid": host.layout(),
+                       "displays": displays.app_sizes(), "display_default": displays.DEFAULT_PRESET,
                        "phone_base": base, "phone_base_local": local})
     elif path == "/api/inkapps/preview.png":
         tag = _hex(q.get("tag") or "0000")
@@ -103,11 +108,16 @@ def handle_get(handler, path: str, query: dict) -> bool:
             handler._error("tag is a hex id such as 0101")
             return True
         try:
-            png = (host.preview_png(q["app"], tag) if q.get("app") else host.render_png(tag))
+            png = (host.preview_png(q["app"], tag, q.get("display")) if q.get("app") else host.render_png(tag))
         except AppError as exc:
             handler._error(str(exc), HTTPStatus.UNPROCESSABLE_ENTITY)
             return True
         handler._send(HTTPStatus.OK, png, "image/png")
+    elif path == "/api/inkapps/sizes":
+        try:
+            handler._json({"sizes": host.sizes(q.get("app", ""), _hex(q.get("tag")) or "0000")})
+        except AppError as exc:
+            handler._error(str(exc), HTTPStatus.UNPROCESSABLE_ENTITY)
     elif path == "/api/inkapps/data":
         result = host.app_data(q.get("app", ""))
         if not result.get("ok"):
@@ -118,7 +128,8 @@ def handle_get(handler, path: str, query: dict) -> bool:
         handler._json({"log": host.log(q.get("app", ""))})
     elif path == "/api/inkapps/layout":
         item = host.loaded.get(q.get("app", ""))
-        layout = item.app.layout_path() if item and item.app else None
+        layout = (item.app.layout_path(displays.preset(q["display"]) if q.get("display") else None)
+                  if item and item.app else None)
         if layout is None or not layout.is_file():
             handler._error("that app has no layout file", HTTPStatus.NOT_FOUND)
             return True
@@ -163,7 +174,9 @@ def handle_post(handler, path: str, body: dict) -> bool:
         result = inklayout.render(str(body.get("layout") or ""),
                                   body.get("data") if isinstance(body.get("data"), dict) else {},
                                   tag=body.get("tag") if isinstance(body.get("tag"), dict) else None,
-                                  display=body.get("display") or None, assets=assets)
+                                  display=body.get("display") or None, assets=assets,
+                                  orientation=body.get("orientation")
+                                  if body.get("orientation") in ("portrait", "landscape") else None)
         buf = io.BytesIO()
         result.image.save(buf, format="PNG")
         handler._json({"ok": result.ok, "png": base64.b64encode(buf.getvalue()).decode("ascii"),

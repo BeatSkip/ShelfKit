@@ -28,6 +28,7 @@ API. Timer runs are logged only when they push or fail.
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import io
 import threading
@@ -46,7 +47,7 @@ from . import scaffold
 from .loader import INKAPPS_DIR, LoadedApp, load_app, load_apps
 from .screen import AppError, LayoutError, draw_screen, screen_orientation
 from . import appsettings
-from .sdk import ORIENTATIONS, InkApp, TagContext, http_json, page_blocks
+from .sdk import ORIENTATIONS, InkApp, TagContext, http_json, page_blocks, pick_layout
 
 LOG_LINES = 200
 DISABLED_KEY = "inkapps.disabled"     # main store settings: {app_id: {title, description, icon, at}}
@@ -125,8 +126,19 @@ class AppHost:
                          orientation_app=(screen_orientation(item.app) if item.app else "portrait"),
                          screen_orientation=(screen_orientation(item.app, self._orientations()
                                                                 .get(item.id))
-                                             if item.app else "portrait"))
+                                             if item.app else "portrait"),
+                         screens=self._screens(item.app) if item.app else [])
             out.append(entry)
+        return out
+
+    def _screens(self, app: InkApp) -> list[dict]:
+        """Per panel: how the app sits on it and which layout file it is drawn from."""
+        out = []
+        for p in map(displays.preset, (d["id"] for d in displays.app_sizes())):
+            path = app.layout_path(p) if app.render_fn is None else None
+            out.append({"display": p.id, "layout": path.name if path else None,
+                        "own": bool(path and path.name != app.layout),
+                        "orientation": screen_orientation(app, self._orientation(app), p)})
         return out
 
     # ── the screen's orientation, per app ─────────────────────────────────────
@@ -524,6 +536,48 @@ class AppHost:
         from .. import ai
         return ai.token_value(self.store, name)
 
+    def check_sizes(self, app: InkApp, tag: TagContext, unsaved: dict[str, str] | None = None) -> list[dict]:
+        """The tag's screen on every panel there is: [{display, layout, own, orientation, png,
+        size, error, cut}].
+        cut: the layout's warnings (text cut, a colour it has not). Nothing is sent, and a layout's warnings are not logged."""
+        out, was = [], tag.display
+        try:
+            for screen in self._screens(app):
+                tag.display = displays.preset(screen["display"])
+                row = {**screen, "png": None, "size": None, "error": None, "cut": []}
+                if screen["layout"]:
+                    name = pick_layout(app.layout, tag.display, lambda n: n in (unsaved or {})
+                                       or (Path(app.folder) / n).is_file())
+                    row.update(layout=name, own=name != app.layout)
+                try:
+                    image, result = draw_screen(app, tag, self._orientation(app), unsaved)
+                    row["png"] = base64.b64encode(self._png(image)).decode("ascii")
+                    row["size"] = list(image.size)
+                    row["cut"] = [f"{d['at']}: {d['msg']}" for d in result.diagnostics
+                                  if d["level"] == "warn"] if result is not None else []
+                except AppError as exc:
+                    row["error"] = str(exc)
+                except Exception as exc:  # noqa: BLE001 - app code
+                    row["error"] = f"{type(exc).__name__}: {exc}"
+                out.append(row)
+        finally:
+            tag.display = was
+        return out
+
+    def sizes(self, app_id: str, hex_id: str = "0000") -> list[dict]:
+        """check_sizes() with a tag's data, for the Apps screen."""
+        app = self._app(app_id)
+        with self._app_lock(app_id):
+            st, throwaway = self._peek_store(app_id)
+            try:
+                tag = self._context(app, hex_id.upper(), st)
+                out = self.check_sizes(app, tag)
+                tag.logs.clear()                # each line would be there once per size
+                return out
+            finally:
+                if throwaway:
+                    st.close()
+
     def _draw(self, app: InkApp, tag: TagContext):
         """(image, layout result or None); layout warnings go to the app's log."""
         try:
@@ -573,12 +627,15 @@ class AppHost:
         image.save(buf, format="PNG")
         return buf.getvalue()
 
-    def _render(self, app_id: str, hex_id: str):
-        """Draw the app's screen for a tag without pushing: (image, layout result)."""
+    def _render(self, app_id: str, hex_id: str, display: str | None = None):
+        """Draw the app's screen for a tag without pushing: (image, layout result).
+        display: as if the tag had this screen."""
         app = self._app(app_id)
         with self._app_lock(app_id):
             st, throwaway = self._peek_store(app_id)
             tag = self._context(app, hex_id.upper(), st)
+            if display:
+                tag.display = displays.preset(display)
             try:
                 return self._draw(app, tag)
             except AppError:
@@ -590,9 +647,9 @@ class AppHost:
                 if throwaway:
                     st.close()
 
-    def preview_png(self, app_id: str, hex_id: str = "0000") -> bytes:
+    def preview_png(self, app_id: str, hex_id: str = "0000", display: str | None = None) -> bytes:
         """What the app would show on this tag, without binding or pushing anything."""
-        return self._png(self._render(app_id, hex_id)[0])
+        return self._png(self._render(app_id, hex_id, display)[0])
 
     def _bound(self, hex_id: str) -> str:
         binding = self.store.app_binding(hex_id.upper())

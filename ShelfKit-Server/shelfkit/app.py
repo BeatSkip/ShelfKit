@@ -4798,7 +4798,7 @@ class App:
                 except Exception as exc:  # noqa: BLE001 - report at click time
                     return {"ok": False, "error": f"cannot prepare the image: {exc}"}
             replaced = []
-            if kind in ("interval", "nfc", "rail", "radio"):
+            if kind in ("interval", "nfc", "rail", "radio", "lockstop"):
                 # only the newest choice matters: drop one that is still waiting
                 replaced += [j for j in self.queue
                              if j["addr"] == addr and j["state"] == "pending" and j["kind"] == kind]
@@ -5319,6 +5319,9 @@ class App:
                     self._prearm(addr)
                     self._after_job()
                     return
+                ok, error = bool(finished.get("ok")), finished.get("error")
+            elif kind == "lockstop":
+                finished = self.tagkeys.stop(addr)
                 ok, error = bool(finished.get("ok")), finished.get("error")
             elif kind == "nfc":
                 finished = self.write_nfc_link(addr)

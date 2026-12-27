@@ -29,10 +29,12 @@ from pathlib import Path
 
 from PIL import Image
 
+from .. import displays
+
 NAME = re.compile(r"^[A-Za-z0-9_-][A-Za-z0-9_.-]{0,60}\.(png|sprite)$")
 MAX_BYTES = 256_000
-MAX_SIDE = 296                     # before scaling: the panel's long side
-SPRITE_INK = {"#": "black", "k": "black", "r": "red", "w": "white"}
+MAX_SIDE = 800                     # before scaling: the longest side of any panel
+SPRITE_INK = {"#": "black", "k": "black", "r": "red", "w": "white", "y": "yellow"}
 SPRITE_CLEAR = {".", " "}
 
 
@@ -95,8 +97,8 @@ def parse_sprite(text: str, palette: dict[str, tuple]) -> Image.Image:
             colour = SPRITE_INK.get(ch.lower() if ch != "#" else ch)
             if colour is None:
                 raise SpriteError(f"row {y + 1}, column {x + 1}: {ch!r} is not a pixel; "
-                                  "use # (black), r (red), w (white) or . (nothing)")
-            rgb = palette.get(colour)
+                                  "use # (black), r (red), y (yellow), w (white) or . (nothing)")
+            rgb = palette.get(displays.pick_colour(palette, colour)[0])
             if rgb is None:
                 raise SpriteError(f"this display has no {colour}")
             px[x, y] = (*rgb, 255)

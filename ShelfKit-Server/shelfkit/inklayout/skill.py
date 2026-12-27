@@ -43,7 +43,7 @@ ATTR_DOCS = {
     "size": "font size in pixels, snapped to the nearest sharp size (a chart's labels: default 10); an icon's size",
     "font": f"{' or '.join(FONTS)}",
     "bold": "true for bold",
-    "color": "a colour of the display",
+    "color": "a colour of the display; 'yellow/red' = the first one the display has",
     "fit": "ellipsis (default: cut with …), shrink (smaller sizes until it fits), wrap (as many lines as fit)",
     "lines": "maximum number of lines (default 1; with fit=wrap: as many as fit)",
     "name": "the icon's name",
@@ -213,6 +213,8 @@ draws it pixel-sharp, and tells you in words what did not fit.
 
 - **{w} x {h} pixels**, {orientation}. Colours: **{colours}**. Nothing else exists: no
   grey, no opacity, no gradients. For a grey look use a pattern: {', '.join(PATTERNS)}.
+- A layout can also be drawn on a display with fewer colours. Give the choices, best first:
+  `color="yellow/red"`. `if="tag.colors.yellow"` shows a part only where there is yellow.
 - E-ink: high contrast reads best. Use red for the one thing that needs attention.
 
 ## Rules that matter most
@@ -288,7 +290,7 @@ data (e.g. data.temps = [12, 14, 9, 11]), not in the layout.
 
 For a picture no icon covers, put a file next to layout.xml and show it with
 `<image src="bin.sprite" scale="3"/>`. A `.sprite` file is pixel art as text, one
-character per pixel: `#` black, `r` red, `w` white, `.` nothing (see-through); lines
+character per pixel: `#` black, `r` red, `y` yellow, `w` white, `.` nothing (see-through); lines
 starting with `;` are comments. Keep it small (8 to 24 pixels a side) and let `scale`
 enlarge it in whole steps; `color="white"` recolours it for a dark background:
 

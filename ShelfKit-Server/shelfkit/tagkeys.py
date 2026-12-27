@@ -320,10 +320,28 @@ class TagKeys:
         return talk
 
     def _stopped(self, addr: int) -> None:
-        """A binding that came to nothing: take the code off the tag's panel again."""
+        """A binding that came to nothing: tell the tag, which else checks in every 10 s until 90
+        check-ins have passed, and take the code off its panel again."""
         talk = self.talks.pop(addr, None)
-        if talk and talk["show"] and talk["code"]:
-            threading.Thread(target=self.app.show_again, args=(addr,), daemon=True).start()
+        if not talk or not talk.get("ns"):      # it was never asked to begin
+            return
+
+        def tell() -> None:
+            self.app.enqueue("lockstop", addr, "stop locking")
+            if talk["show"] and talk["code"]:
+                self.app.show_again(addr)
+
+        threading.Thread(target=tell, daemon=True).start()
+
+    def stop(self, addr: int) -> dict:
+        """The queued "lockstop": the tag drops the binding (a locked tag ignores this)."""
+        if addr in self.talks:                  # locking began again meanwhile, from the start
+            return {"ok": True}
+        pane_key = self.app.hub_key_for(addr)
+        if not self.app.panes[pane_key].worker.is_open:
+            return {"ok": False, "error": "no open hub port"}
+        ok = self.app._send_plain(pane_key, addr, bytes([OP_BIND, 0]), threading.Event())
+        return {"ok": ok, "error": None if ok else self.app.last_answer or "the tag did not answer"}
 
     def queue(self, addr: int, show: bool = True) -> dict:
         if not self.supported(addr):

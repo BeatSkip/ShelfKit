@@ -55,6 +55,24 @@ rejects them.
   used when it is left out, so one layout serves every display it fits.
 - `orientation`: `portrait` | `landscape`. The pipeline rotates the image to the panel.
 
+### A layout per screen
+
+One `layout.xml` serves every screen it fits. A screen that needs its own gets an extra file
+next to it, and the most precise name wins:
+
+| File | Used on |
+|---|---|
+| `layout.104x212-bwr.xml` | that size with those colours |
+| `layout.104x212.xml` | that size, whatever its colours |
+| `layout.bwry.xml` | those colours, whatever the size |
+| `layout.xml` | everything else |
+
+The size is the short side first, also for a landscape layout. Colours are `bwr` (black, white,
+red) or `bwry` (with yellow). An app that draws in Python reads `canvas.width`, `canvas.height`
+and `canvas.colors` instead. The panels are in `shelfkit/displays.py`: 2.2" `104x212-bwr`,
+2.6" `152x296-bwr` and 7.4" `480x800-bwry`.
+The Develop screen's **All** shows an app on all of them side by side.
+
 ### Sizes
 
 On any element, `w` and `h` accept:
@@ -90,7 +108,7 @@ Every element also takes:
 | `<bar>` | A horizontal gauge | `value`, `max`, `color`, `bg` |
 | `<line>` | A rule | `color`, `width`, `dash` |
 | `<spacer>` | Empty space | `w`, `h` (`fill` pushes the following content to the end) |
-| `<image>` | A picture from the app's own folder: a `.png`, or a `.sprite` (pixel art as text: `#` black, `r` red, `w` white, `.` see-through, `;` comments), reduced to the display's colours | `src` (a file name next to `layout.xml`), `scale` (whole factor 1-8), `color` (recolours all its ink) |
+| `<image>` | A picture from the app's own folder: a `.png`, or a `.sprite` (pixel art as text: `#` black, `r` red, `y` yellow, `w` white, `.` see-through, `;` comments), reduced to the display's colours | `src` (a file name next to `layout.xml`), `scale` (whole factor 1-8), `color` (recolours all its ink) |
 
 `<rect>`, `<circle>` and `<path>` from SVG are deliberately absent at first. They are
 what invites a model to compute coordinates. They can be added later inside a
@@ -112,16 +130,20 @@ programming language: there are dotted paths and a few filters, and nothing else
 <text if="data.message" fit="wrap" lines="3">{{ data.message }}</text>
 ```
 
-- **Paths:** `tag.*` (id, alias, battery), `data.*` (the app's data), `now`.
+- **Paths:** `tag.*` (id, alias, battery, and `tag.colors.yellow`: does this panel have it), `data.*` (the app's data), `now`.
 - **Filters:** `upper`, `lower`, `time:"fmt"`, `date:"fmt"`, `round:n`, `fixed:n` (always n decimals), `default:"x"`, `count`.
 - **The one conditional form:** `a ? 'x' : 'y'`.
 - **A missing path renders empty** and is reported in the diagnostics. It never stops the render.
 
 ### Colours and patterns
 
-These are the preset's names, which for today's panel are `black`, `white` and `red`.
+These are the panel's names: `black`, `white` and `red`, and `yellow` on the 7.4" one.
 The patterns are `checker`, `dots` and `hatch`, optionally in a colour (`checker red`).
-Anything else is an error that says which colours the display has.
+
+- `yellow/red` takes the first colour the panel has.
+- A colour the panel lacks, without such a choice, is drawn in the nearest one (yellow as red,
+  red as black) with a warning. A name that is no colour at all is an error.
+- `if="tag.colors.yellow"` draws a part only on a panel that has it.
 
 ---
 

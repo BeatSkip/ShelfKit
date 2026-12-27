@@ -6,16 +6,18 @@ All on the server's one port. The admin routes are meant for `127.0.0.1` only. A
 
 | Route | Body / query | Returns / does |
 |---|---|---|
-| `GET /api/inkapps` | | `{apps, bindings, tags, phone_base, phone_base_local}` (see below) |
-| `GET /api/inkapps/preview.png?app=&tag=` | | A PNG of what the app draws for that tag, with nothing pushed. Without `app`: the bound app's current screen. 422 with the error text if the app fails. |
+| `GET /api/inkapps` | | `{apps, bindings, tags, displays, display_default, phone_base, phone_base_local}` (see below) |
+| `GET /api/inkapps/sizes?app=&tag=` | | The app drawn on every panel: which layout each uses, a PNG, the error or the texts that were cut |
+| `POST /api/dev/sizes` | `{app, now?, files?}` | The same for the virtual tag, with unsaved files |
+| `GET /api/inkapps/preview.png?app=&tag=&display=` | | A PNG of what the app draws for that tag, with nothing pushed. Without `app`: the bound app's current screen. 422 with the error text if the app fails. |
 | `GET /api/inkapps/data?app=` | | `{ok, path, size, shared, tags:[{hex_id, bound, config, state}], tables:[{name, rows}]}`. Only the app's own tables' row counts are returned, not their rows. |
 | `GET /api/inkapps/log?app=` | | `{log: [[unix_time, line], ...]}`, up to 200 lines, in memory only |
-| `GET /api/inkapps/layout?app=` | | The app's `layout.xml` as text (404 if it has none) |
+| `GET /api/inkapps/layout?app=&display=` | | The app's layout (for that panel) as text (404 if it has none) |
 | `POST /api/inkapps/reload` | `{}` | Re-imports every app. Returns `{ok, apps}`. |
 | `POST /api/inkapps/grid` | `{grid}` | Saves the Apps grid: `["app_id", {id, name, apps: [...]}, ...]` (order and groups). Returned as `grid` by `GET /api/inkapps`. |
 | `POST /api/inkapps/disable` | `{app}` | Stops the app on every tag and stops importing it; files and data stay. Returns `{ok, stopped}`. |
 | `POST /api/inkapps/enable` | `{app}` | Imports it again. Returns `{ok, error}` (error: it did not load). |
-| `POST /api/inkapps/create` | `{id, title, description, icon, draw, orientation, timer_minutes (1..43200), on_open, fields, buttons, dry_run?}` | The New app wizard (`inkservices/scaffold.py`): writes `inkapps/<id>/app.py` (+ `layout.xml`) and loads it. With `dry_run`: only returns `{files}`. |
+| `POST /api/inkapps/create` | `{id, title, description, icon, draw, orientation, panels (`["104x212-bwr"]`: extra layouts), timer_minutes (1..43200), on_open, fields, buttons, dry_run?}` | The New app wizard (`inkservices/scaffold.py`): writes `inkapps/<id>/app.py` (+ `layout.xml`) and loads it. With `dry_run`: only returns `{files}`. |
 | `POST /api/inkapps/install/look` | `{url}` | Fetches a git link (https) and lists the apps in it. Writes nothing to `inkapps/`. Returns a `job`. |
 | `POST /api/inkapps/install` | `{job, app}` | Installs that app **disabled**; nothing is run |
 | `POST /api/inkapps/update/check` | `{app}` | The changes between the installed app and its source, plus the files the owner changed |
@@ -28,7 +30,7 @@ All on the server's one port. The admin routes are meant for `127.0.0.1` only. A
 | `POST /api/inkapps/action` | `{tag, action, value?}` | Runs a button or text control as the phone would |
 | `POST /api/inkapps/open` | `{tag}` | Simulates an NFC tap (`on_tap`, then `on_open`) |
 | `POST /api/inkapps/refresh` | `{tag, force?}` | Runs the timers, redraws and sends if changed. With `force`: redraws and sends, without timers. |
-| `POST /api/layout/render` | `{layout, data?, tag?, display?}` | `{ok, png (base64), diagnostics, boxes, layout, display, size}`. Needs no app or AI. |
+| `POST /api/layout/render` | `{layout, data?, tag?, display?, orientation?}` | `{ok, png (base64), diagnostics, boxes, layout, display, size}`. Needs no app or AI. |
 | `GET /api/layout/icons` | | `{size: 12, icons: {name: [12 rows of '#'/'.']}}`, the pixel icons, also used as app icons |
 | `GET /api/layout/displays` | | `{displays:[{id,name,width,height,colors}], default}` |
 | `GET /api/layout/skill?display=&orientation=` | | The InkLayout skill file (Markdown) |
@@ -48,7 +50,7 @@ What one entry of `GET /api/inkapps` `apps[]` looks like (from `InkApp.describe(
 
 The other fields:
 - `bindings[]`: `{hex_id, app_id, last_hash, last_push_at}`.
-- `tags[]`: every tag the server knows, as `{id, alias}`.
+- `tags[]`: every tag the server knows, as `{id, alias, display}`.
 - `phone_base`: the address the NFC links use (Settings → "Address phones use", or the server's own address).
 - `phone_base_local`: true when only this computer can open that address.
 

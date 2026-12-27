@@ -294,11 +294,26 @@ def page_blocks(items) -> list[dict]:
     return out
 
 
+def panel_layout(layout: str, key: str) -> str:
+    """The name of the layout for one kind of panel: layout.xml -> layout.104x212-bwr.xml."""
+    stem, dot, ext = layout.rpartition(".")
+    return f"{stem}.{key}.{ext}" if dot else f"{layout}.{key}"
+
+
+def pick_layout(layout: str, display: DisplayPreset | None, have: Callable[[str], bool]) -> str:
+    """The layout file a display is drawn from: its own, if there is one, else `layout`."""
+    names = [panel_layout(layout, key) for key in display.layout_keys] if display is not None else []
+    return next((name for name in names if have(name)), layout)
+
+
 class InkApp:
     """An app. Its screen comes from one of two places:
 
     layout="layout.xml"  an InkLayout file in the app's folder (Documentation/InkLayout.md),
-                         filled with what @app.data returns (default: tag.data)
+                         filled with what @app.data returns (default: tag.data). It is drawn on
+                         every panel. A file with the panel in its name is used instead on tags
+                         that have it: layout.104x212-bwr.xml (size, short side first, and
+                         colours), layout.104x212.xml (any colours) or layout.bwry.xml (any size)
     @app.render          a Python function drawing on a Canvas; wins over a layout
 
     icon="pill" picks the app's icon on the Apps tab from InkLayout's pixel icons
@@ -399,12 +414,13 @@ class InkApp:
         self.data_fn = fn
         return fn
 
-    def layout_path(self):
-        """The layout file, or None when the app draws in Python."""
+    def layout_path(self, display: DisplayPreset | None = None):
+        """The layout file, for this display if it has its own; None when the app draws in Python."""
         if not self.layout or self.folder is None:
             return None
         from pathlib import Path
-        return Path(self.folder) / self.layout
+        folder = Path(self.folder)
+        return folder / pick_layout(self.layout, display, lambda name: (folder / name).is_file())
 
     def page(self, fn: Callable) -> Callable:
         """@app.page: fn(tag) returns extra content for the phone page (what an NFC tap

@@ -53,8 +53,9 @@ server takes one heard by a hub on the US band for a Callisto.
 - 2026-12-21: 1.1.1-84 on one tag, see above.
 - 2026-12-23: the server knows the 2.2" panel (preset `vusion-2.2-bwr`): pushes, previews and a
   service label of its own size. The panel driver moved to its own file and the band became a
-  setting (1.2.0-85). **Not run on a Callisto yet.**
-- Next: check 1.2.0-85 on a tag, over 915 MHz.
+  setting (1.2.0-85).
+- 2026-12-26: 1.3.0-94 tried by a user in the US: nine of nine tags updated over the air, locking works,
+  and so does the 2.2" panel on a hub ([issue #2](https://github.com/BeatSkip/ShelfKit/issues/2)).
 
 ## Sources
 

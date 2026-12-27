@@ -29,6 +29,23 @@ from dataclasses import dataclass, field
 RGB = tuple[int, int, int]
 
 
+# what a colour becomes on a panel that does not have it
+STAND_IN = {"yellow": ("red", "black"), "red": ("black",)}
+
+
+def pick_colour(palette: dict[str, RGB], wanted: str) -> tuple[str | None, bool]:
+    """(name of the colour to use, was it asked for). wanted: "yellow", or "yellow/white" for the
+    first one the panel has; else what stands in for the first. (None, False): no such colour."""
+    names = [n.strip() for n in str(wanted).split("/")]
+    for name in names:
+        if name in palette:
+            return name, True
+    for name in STAND_IN.get(names[0], ()):
+        if name in palette:
+            return name, False
+    return None, False
+
+
 @dataclass(frozen=True)
 class DisplayPreset:
     id: str                      # stable key, stored per tag later on
@@ -38,8 +55,37 @@ class DisplayPreset:
     colors: dict[str, RGB] = field(default_factory=dict)   # name -> RGB the panel can show
     encoding: str = "bwr"        # transport format, see the module docstring
 
+    @property
+    def size_key(self) -> str:
+        """"104x212", short side first."""
+        return f"{min(self.width, self.height)}x{max(self.width, self.height)}"
+
+    @property
+    def color_key(self) -> str:
+        """"bwr", "bwry": the panel's colours."""
+        return "".join(name[0] for name in ("black", "white", "red", "yellow") if name in self.colors)
+
+    @property
+    def panel_key(self) -> str:
+        """"104x212-bwr", the type of panel: what a layout file made for it has in its name."""
+        return f"{self.size_key}-{self.color_key}"
+
+    @property
+    def layout_keys(self) -> tuple[str, str, str]:
+        """What may be in the name of a layout for this panel, the most precise first."""
+        return self.panel_key, self.size_key, self.color_key
+
+    @property
+    def label(self) -> str:
+        """The size as people know it: '2.2"'."""
+        inches = self.id.split("-")[1]
+        return f'{inches}"'
+
     def as_dict(self) -> dict:
         return {"id": self.id, "name": self.name, "width": self.width, "height": self.height,
+                "size_key": self.size_key, "label": self.label, "color_key": self.color_key,
+                "panel_key": self.panel_key, "layout_keys": list(self.layout_keys),
+                "ready": self.encoding in ("bwr", "bwry"),      # can be sent pictures
                 "colors": {k: list(v) for k, v in self.colors.items()},
                 "encoding": self.encoding}
 
@@ -118,3 +164,8 @@ def bwr_size(plane_bytes: int) -> tuple[int, int] | None:
 
 def presets() -> list[dict]:
     return [p.as_dict() for p in _PRESETS.values()]
+
+
+def app_sizes() -> list[dict]:
+    """The screens an app can run on, small to large: those that can be sent pictures."""
+    return sorted((p for p in presets() if p["ready"]), key=lambda p: p["width"] * p["height"])

@@ -9,6 +9,7 @@ ShelfKit-Server/inkapps/
   hello/
     app.py          # must define  app = InkApp("hello", ...)  at module level
     layout.xml      # optional: InkLayout screen (else @app.render draws in Python)
+    layout.104x212.xml  # optional: another layout for one size, colour set or both (InkLayout.md)
     data/app.db     # created on first write; git-ignored
 ```
 
@@ -50,7 +51,7 @@ def update(tag): tag.data["wx"] = tag.fetch_json("https://api.open-meteo.com/v1/
 ```
 
 **`TagContext` (the `tag` argument):**
-- `hex_id`, `alias`, `notes`, `battery` (volts or None), `display` (a preset: width, height, colours)
+- `hex_id`, `alias`, `notes`, `battery` (volts or None), `display` (a preset: width, height, colours; `size_key` like `104x212`, `color_key` like `bwry`)
 - `config`: this tag's settings, with defaults filled in
 - `data`: this tag's working JSON; change it in place and the host saves it
 - `shared`: one JSON document shared by every tag running the app

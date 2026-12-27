@@ -8,10 +8,12 @@ an AI agent that proposes changes.
     POST /api/dev/settings {app, kind: var|secret, name, value?, remove?}
     POST /api/dev/delete   {app, file}    checkpoint, remove one file (never app.py), reload
     POST /api/dev/revert   {app, id}      back to a checkpoint (after saving one of now)
-    POST /api/dev/virtual  {app, do, action?, value?, now?, config?}
+    POST /api/dev/virtual  {app, do, action?, value?, now?, config?, display?}
                            do: draw | open | action | timers | config | reset
                            -> {png (base64), ms, diagnostics, data, config, error,
-                               phone (the phone page's HTML, if the app has one)}
+                               phone (the phone page's HTML, if the app has one), display, size}
+    POST /api/dev/sizes    {app, now?, files?}   the virtual tag's screen on every display, with the
+                                                 editor's unsaved layouts: as /api/inkapps/sizes
     POST /api/dev/agent    {app, prompt, provider?, context?, images?}  -> {job}
     GET  /api/dev/agent?job=              the job: steps so far, the proposal, a question
     POST /api/dev/agent/apply   {job, secrets?}  checkpoint, write the files, apply the settings
@@ -48,12 +50,13 @@ from datetime import datetime
 from http import HTTPStatus
 from pathlib import Path
 
-from .. import ai, inklayout
+from .. import ai, displays, inklayout
 from ..ai import refs as airefs
 from ..inklayout import sprites
 from . import appsettings, devconfig, phone
 from . import sdk as sdk_module
 from .screen import AppError, tag_view
+from .sdk import pick_layout
 
 VIRTUAL = "FFF0"
 VIRTUAL_SHARED = "FFF0:shared"
@@ -195,8 +198,10 @@ def _pretend(now: str | None) -> datetime | None:
 
 
 def virtual(host, app_id: str, do: str = "draw", action: str | None = None,
-            value: str | None = None, now: str | None = None, config: dict | None = None) -> dict:
-    """Run something for the virtual tag, then draw it. Never binds, never pushes."""
+            value: str | None = None, now: str | None = None, config: dict | None = None,
+            display: str | None = None) -> dict:
+    """Run something for the virtual tag, then draw it. Never binds, never pushes. display: the
+    screen it has now; its data and settings are the same on each."""
     app = host._app(app_id)
     when = _pretend(now)
     error = None
@@ -215,6 +220,7 @@ def virtual(host, app_id: str, do: str = "draw", action: str | None = None,
                 raise AppError(str(exc)) from exc
         tag = host._context(app, VIRTUAL, st)
         tag.shared = st.state(VIRTUAL_SHARED)
+        tag.display = displays.preset(display)
         if when is not None:
             tag.now = when
         calls = []
@@ -244,10 +250,11 @@ def virtual(host, app_id: str, do: str = "draw", action: str | None = None,
             st.set_state(VIRTUAL_SHARED, tag.shared)
             tag.emitted.clear()                  # in the log is enough: nothing leaves the virtual tag
         started = time.perf_counter()
-        png, diagnostics = None, []
+        png, diagnostics, size = None, [], None
         try:
             image, result = host._draw(app, tag)
             png = base64.b64encode(host._png(image)).decode("ascii")
+            size = list(image.size)
             diagnostics = result.diagnostics if result is not None else []
         except AppError as exc:
             error = error or str(exc)
@@ -271,6 +278,7 @@ def virtual(host, app_id: str, do: str = "draw", action: str | None = None,
         with host._app_lock(app_id):
             ptag = host._context(app, VIRTUAL, host.store_of(app_id))
             ptag.shared = host.store_of(app_id).state(VIRTUAL_SHARED)
+            ptag.display = tag.display
             if when is not None:
                 ptag.now = when
             try:
@@ -280,14 +288,32 @@ def virtual(host, app_id: str, do: str = "draw", action: str | None = None,
         phone_page = phone.preview_page(app, "data:image/png;base64," + png if png else "", message, kind, blocks)
     return {"phone": phone_page, "ok": error is None, "error": error, "png": png, "ms": ms, "diagnostics": diagnostics,
             "data": _jsonable(data), "state": _jsonable(tag.data), "config": tag.config,
-            "now": tag.now.isoformat(timespec="minutes")}
+            "tag": _jsonable(tag_view(tag)),
+            "now": tag.now.isoformat(timespec="minutes"), "display": tag.display.id, "size": size}
+
+
+def sizes(host, app_id: str, now: str | None = None, files: dict | None = None) -> list[dict]:
+    """The virtual tag's screen on every display (AppHost.check_sizes). files: unsaved layouts and
+    sprites, from the editor."""
+    app = host._app(app_id)
+    when = _pretend(now)
+    unsaved = {str(k): str(v) for k, v in (files or {}).items() if str(k).endswith((".xml", ".sprite"))}
+    with host._app_lock(app_id):
+        st = host.store_of(app_id)
+        tag = host._context(app, VIRTUAL, st)
+        tag.shared = st.state(VIRTUAL_SHARED)
+        if when is not None:
+            tag.now = when
+        out = host.check_sizes(app, tag, unsaved)
+        tag.logs.clear()
+    return out
 
 
 def _jsonable(value):
     return json.loads(json.dumps(value, default=str))
 
 
-def _virtual_view(host, app_id: str, var_preview: dict | None = None):
+def _virtual_view(host, app_id: str, var_preview: dict | None = None, display: str | None = None):
     """(layout data, tag view, shared, now, display) the virtual tag's screen is drawn from;
     var_preview: variables as a proposal would set them (None = remove)."""
     app = host._app(app_id)
@@ -295,6 +321,7 @@ def _virtual_view(host, app_id: str, var_preview: dict | None = None):
         st = host.store_of(app_id)
         tag = host._context(app, VIRTUAL, st)
         tag.shared = st.state(VIRTUAL_SHARED)
+        tag.display = displays.preset(display)
         for k, v in (var_preview or {}).items():
             if v is None:
                 tag.vars.pop(k, None)
@@ -324,9 +351,11 @@ REFERENCES
   cannot save a reference picture as a file.
 
 THE HARDWARE
-- 2.6" e-paper, 152 x 296 pixels, portrait by default (InkApp(..., orientation="landscape")
-  gives 296 x 152; the owner can also pick portrait, landscape or either upside down on the
-  Apps page, which wins and redraws; always draw upright, the host turns it over); black, white and red only (no grey:
+- E-paper tags in several sizes. One app runs on all of them:
+@@DISPLAYS@@
+  The virtual tag has one of these sizes at a time ("what the owner is looking at" says which).
+- Portrait by default (InkApp(..., orientation="landscape") turns the longest side across; the owner can also pick portrait, landscape or either upside down on the
+  Apps page, which wins and redraws; always draw upright, the host turns it over); only the colours listed (no grey:
   use the dot/hatch patterns InkLayout offers). Text is drawn 1-bit.
 - A coin-cell battery. Every screen change costs battery and takes ~15 s with a flash, and it
   only reaches the glass at the tag's next check-in (up to ~5 minutes; seconds after an NFC tap).
@@ -341,6 +370,15 @@ HOW AN APP RUNS (the host, shelfkit/inkservices/host.py)
   returns (a dict; default tag.data). @app.data and @app.render run on EVERY redraw, so they
   only read and compute; they never fetch. (@app.render draws with Python on a Canvas instead
   of a layout; prefer a layout.)
+- Panels: layout.xml is drawn on every one. A file with the panel in its name is used instead on
+  tags that have it, in portrait and landscape: layout.104x212-bwr.xml (size, short side first, and
+  colours), layout.104x212.xml (that size, any colours), layout.bwry.xml (those colours, any size).
+  Make one only for a panel where layout.xml does not work: the small screen cuts it, or a large one
+  stays mostly empty. @app.data is shared by all of them. If you change what the data holds, change
+  every layout that shows it. In Python drawing use canvas.width and canvas.height, never fixed numbers.
+- Colours: use only those the panel has. In a layout for several panels write the choices, best
+  first: color="yellow/red" is yellow where it exists and red elsewhere; if="tag.colors.yellow"
+  shows a part only where there is yellow. In Python: "yellow" in canvas.colors.
 - tag.data: this tag's state (a dict, JSON-serialisable values only), saved by the host after
   every callback. tag.shared: one dict shared by every tag running the app. tag.config: the
   owner's settings for this tag: strings, except a toggle (True or False). Declare them with
@@ -419,7 +457,9 @@ def _rules(cfg: dict) -> str:
                    "  network code; work with the data the owner types in and what the app stores.")
     settings_field = ('"settings": {"vars": {"city": "Utrecht", "old_name": null},\n'
                       '               "secrets": {"weather_key": "", "unused_key": null}},')
-    out = RULES.replace("@@NETWORK@@", network).replace("@@FILES@@", files)
+    panels = "\n".join(f"  - {p['label']} ({p['panel_key']}): {p['size_key'].replace('x', ' x ')} pixels, {', '.join(p['colors'])}"
+                       for p in displays.app_sizes())
+    out = RULES.replace("@@DISPLAYS@@", panels).replace("@@NETWORK@@", network).replace("@@FILES@@", files)
     out = out.replace("@@SETTINGS_FIELD@@", settings_field)
     if not cfg["allow_settings"]:
         out += ("\n\nThe owner does not allow you to change the app's settings: leave \"settings\" "
@@ -505,7 +545,7 @@ def _context_text(host, store, app_id: str, ctx: dict) -> str:
     if item and item.error:
         parts.append(f"=== the app does not load right now ===\n{item.error}")
     try:
-        data, tagv, shared, now, _ = _virtual_view(host, app_id)
+        data, tagv, shared, now, _ = _virtual_view(host, app_id, display=ctx.get("display"))
         parts.append("=== the virtual tag's layout data (what @app.data returns now) ===\n"
                      + json.dumps(_jsonable(data), indent=1)[:6000])
         parts.append(f"=== the virtual tag ===\n{json.dumps(_jsonable(tagv))[:1500]}\nnow: "
@@ -552,6 +592,7 @@ def start_agent(host, store, app_id: str, prompt: str, provider: str | None = No
     job = {"id": uuid.uuid4().hex[:12], "app": app_id, "prompt": prompt[:4000], "status": "running",
            "steps": [], "started": time.time(), "who": who, "proposal": None, "question": None,
            "answers": [], "suggestions": [], "summary": "", "error": None, "preview": None,
+           "display": displays.preset((ctx or {}).get("display")).id, "previews": {},
            "_images": pictures}
     with _LOCK:
         _JOBS[job["id"]] = job
@@ -836,7 +877,7 @@ def _propose(host, job: dict, current: dict, proposed: dict, var_preview: dict |
         if net:
             problems.append(f"{', '.join(net)} uses the network, which the owner does not allow; remove it")
             job["proposal"]["blocked"] = "it uses the network, which Settings › Develop does not allow"
-    if "app.py" in clean or "layout.xml" in clean:
+    if "app.py" in clean or any(n.endswith(".xml") for n in clean):
         contract = _contract(job["app"], merged.get("app.py", ""), merged)
         problems += contract
         checks.append("app.py checked: " + ("ok (it runs only after you accept)" if not contract
@@ -846,30 +887,50 @@ def _propose(host, job: dict, current: dict, proposed: dict, var_preview: dict |
             compile(clean[name], name, "exec")
         except SyntaxError as exc:
             problems.append(f"syntax error in {name} line {exc.lineno}: {exc.msg}")
-    layout_name = next((n for n in clean if n.endswith(".xml")), None)
-    if layout_name:
+    if any(n.endswith(".xml") for n in clean):
         try:
-            data, tagv, shared, now, display = _virtual_view(host, job["app"], var_preview)
-            folder = getattr(host._app(job["app"]), "folder", None)
-            result = inklayout.render(clean[layout_name], data, tag=tagv, display=display,
-                                      now=now, shared=shared,
-                                      assets=sprites.Assets(folder, clean))
-            buf = io.BytesIO()
-            result.image.save(buf, format="PNG")
-            job["preview"] = base64.b64encode(buf.getvalue()).decode("ascii")
-            job["proposal"]["diagnostics"] = result.diagnostics
-            errors = [d for d in result.diagnostics if d["level"] == "error"]
-            warnings = [d for d in result.diagnostics if d["level"] in ("warn", "warning")]
-            note = " (drawn with the data the saved app.py returns)" if "app.py" in clean else ""
-            checks.append(f"{layout_name} drawn on the virtual tag: {len(errors)} errors, "
-                          f"{len(warnings)} warnings{note}")
-            problems += [f"{layout_name} at {d['at']}: {d['msg']}" for d in errors[:6]]
+            _draw_proposal(host, job, clean, merged, var_preview, checks, problems)
         except AppError as exc:
             checks.append(f"layout not drawn: {exc}")
     job["proposal"]["broken"] = bool(problems)
     if checks:
         _step(job, "Checked without running it", "; ".join(checks), state="error" if problems else "done")
     return problems
+
+
+def _draw_proposal(host, job: dict, clean: dict, merged: dict, var_preview: dict | None,
+                   checks: list[str], problems: list[str]) -> None:
+    """Draw the proposed layouts on each display that uses them. job["previews"]: a picture per
+    display; job["preview"] the one of the display the owner looks at."""
+    app = host._app(job["app"])
+    main = app.layout if app.render_fn is None else None
+    looking = displays.preset(job.get("display")).id
+    orientation = host._orientation(app)
+    base = orientation.split("-")[0] if orientation else None
+    note = " (drawn with the data the saved app.py returns)" if "app.py" in clean else ""
+    job["previews"], shown = {}, []
+    for p in displays.app_sizes():
+        used = pick_layout(main, displays.preset(p["id"]), merged.__contains__) if main else None
+        if used not in clean:                   # this display keeps what it has
+            continue
+        shown.append((p["id"], p["label"], used))
+    if not shown:                               # a layout the app's own code picks
+        name = next(n for n in clean if n.endswith(".xml"))
+        shown = [(looking, displays.preset(looking).label, name)]
+    for display, label, name in shown:
+        data, tagv, shared, now, display = _virtual_view(host, job["app"], var_preview, display)
+        result = inklayout.render(clean[name], data, tag=tagv, display=display, now=now, shared=shared,
+                                  orientation=base, assets=sprites.Assets(getattr(app, "folder", None), clean))
+        buf = io.BytesIO()
+        result.image.save(buf, format="PNG")
+        job["previews"][display] = base64.b64encode(buf.getvalue()).decode("ascii")
+        errors = [d for d in result.diagnostics if d["level"] == "error"]
+        warnings = [d for d in result.diagnostics if d["level"] == "warn"]
+        checks.append(f"{name} drawn at {label}: {len(errors)} errors, {len(warnings)} warnings{note}")
+        problems += [p for p in (f"{name} at {d['at']}: {d['msg']}" for d in errors[:6]) if p not in problems]
+        if display == looking or "diagnostics" not in job["proposal"]:
+            job["preview"] = job["previews"][display]
+            job["proposal"]["diagnostics"] = result.diagnostics
 
 
 def job_view(job_id: str) -> dict:
@@ -1017,7 +1078,10 @@ def handle_post(handler, path: str, body: dict) -> bool:
             handler._json(revert(host, app_id, str(body.get("id") or "")))
         elif path == "/api/dev/virtual":
             handler._json(virtual(host, app_id, str(body.get("do") or "draw"), body.get("action"),
-                                  body.get("value"), body.get("now"), body.get("config")))
+                                  body.get("value"), body.get("now"), body.get("config"),
+                                  body.get("display")))
+        elif path == "/api/dev/sizes":
+            handler._json({"sizes": sizes(host, app_id, body.get("now"), body.get("files"))})
         elif path == "/api/dev/agent":
             job = start_agent(host, handler.app.store, app_id, body.get("prompt"),
                               body.get("provider") or None, body.get("context") or {},

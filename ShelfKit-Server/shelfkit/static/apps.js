@@ -40,6 +40,8 @@
     scale: stored("apps.glass.scale", "2") === "1" ? 1 : 2,   // the preview on the right: 1x or 2x
     shape: "",
     previewKeys: {},
+    show: {},                   // app id -> the display the preview is drawn for ("" = the tag's own)
+    sizes: null,                // {app, key, list}: the app's screen on every display
     bump: 0,
     seq: 0,
     error: "",
@@ -412,27 +414,67 @@
     const timers = [...new Set((a.timers || []).map((x) => `Every ${everyText(x.minutes)}`))];
     out.push(appCard("Timers", timers.length ? timers.join("<br>") : "None: redraws when someone uses the phone page"));
     out.push(orientCard(a));
+    out.push(sizesCard(a));
     return out;
   }
 
   const ORIENT = [["portrait", "Portrait"], ["landscape", "Landscape"],
     ["portrait-flipped", "Portrait, upside down"], ["landscape-flipped", "Landscape, upside down"]];
-  const isLandscape = (a) => /^landscape/.test((a && a.screen_orientation) || "");
-  // a landscape tag at 2x would not fit the preview column: it shrinks to fit, keeping its shape
-  // [short side, long side] of the screen the preview is drawn for: the tag's own, else Europa's
-  const PANEL_DEFAULT = [152, 296];
-  function panelOf(a) {
-    const first = A.list && A.list.tags[0];
-    const panel = tagInfo((a && A.tag[a.id]) || (first ? first.id : "")).panel || PANEL_DEFAULT;
-    return [Math.min(...panel), Math.max(...panel)];
+  // ── screen sizes ───────────────────────────────────────────────────────────
+  const displayOf = (id) => A.list.displays.find((d) => d.id === id) || A.list.displays.find((d) => d.id === A.list.display_default);
+  // the display the preview is drawn for: the picked one, else the tag's own
+  const shownTag = (a) => A.tag[a.id] || (A.list.tags[0] ? A.list.tags[0].id : "0000");
+  const ownDisplay = (a) => displayOf(tagInfo(shownTag(a)).display);
+  const shownDisplay = (a) => (A.show[a.id] ? displayOf(A.show[a.id]) : ownDisplay(a));
+  const screenOn = (a, d) => (a.screens || []).find((s) => s.display === d.id) || { orientation: a.screen_orientation };
+  function pixelsOf(a, d) {
+    const sides = [Math.min(d.width, d.height), Math.max(d.width, d.height)];
+    return /^landscape/.test(screenOn(a, d).orientation || "") ? sides.reverse() : sides;
   }
-  const glassSize = (a, k) => {
-    const [short, long] = panelOf(a);
-    const width = `min(${long * k}px, 340px)`;
-    return isLandscape(a) ? [width, `calc(${width} * ${short} / ${long})`]
-      : [`${short * k}px`, `${long * k}px`];
+  // a wide or large screen would not fit the preview column: it shrinks to fit, keeping its shape
+  const glassStyle = ([w, h], k) => {
+    const width = `min(${w * k}px, 340px, 100vw - 104px)`;
+    return `--glass-w: ${width}; --glass-h: calc(${width} * ${h} / ${w})`;
   };
-  const glassText = (a) => (isLandscape(a) ? panelOf(a).reverse() : panelOf(a)).join(" × ");
+  const sizesOf = (a) => (A.sizes && A.sizes.app === a.id ? A.sizes.list : null);
+  const sizeRow = (a, d) => (sizesOf(a) || []).find((s) => s.display === d.id);
+
+  // how the app does on one size, in a few words
+  function fitText(row) {
+    if (!row) return "";
+    if (row.error) return "Doesn't draw";
+    return row.cut.length ? plural(row.cut.length, "problem", "problems") : "Good";
+  }
+
+  // the colours a panel has, as small squares
+  const colourDots = (d) => `<span class="colour-dots" title="${esc(Object.keys(d.colors).join(", "))}">${Object.entries(d.colors)
+    .map(([, rgb]) => `<i style="background: rgb(${rgb.join(",")})"></i>`).join("")}</span>`;
+
+  function sizesCard(a) {
+    const rows = A.list.displays.map((d) => {
+      const s = screenOn(a, d);
+      const row = sizeRow(a, d);
+      const bad = row && (row.error || row.cut.length);
+      return `<li><b>${esc(d.label)}</b><span>${d.size_key.replace("x", " × ")}</span>${colourDots(d)}
+        <span class="app-size-file">${s.layout ? `<code>${esc(s.layout)}</code>` : "Python"}</span>
+        <span class="${bad ? "apps-opt-warn" : "hint"}" title="${esc(row ? row.error || row.cut.join("\n") : "")}">${esc(fitText(row))}</span></li>`;
+    }).join("");
+    return appCard("Screens", `<ul class="app-sizes" id="app-sizes">${rows}</ul>`,
+      '<button type="button" data-code="sizes" title="See every screen side by side, and give one its own layout">Compare</button>');
+  }
+
+  // each size drawn once per change; the page fills in when the answer comes
+  async function loadSizes(id) {
+    const a = appOf(id);
+    if (!a || a.disabled || a.error) return null;
+    const tag = shownTag(a);
+    const b = binding(tag);
+    const key = [id, tag, b && b.last_push_at, A.bump].join("|");
+    if (A.sizes && A.sizes.key === key) return A.sizes.list;
+    const r = await api(`/api/inkapps/sizes?app=${encodeURIComponent(id)}&tag=${tag}`).catch(() => null);
+    if (r) A.sizes = { app: id, key, list: r.sizes };
+    return r && r.sizes;
+  }
 
   function orientCard(a) {
     const own = a.orientation_app || "portrait";
@@ -446,7 +488,9 @@
   function pageHtml(a) {
     const s = state(a);
     const tag = A.tag[a.id];
-    const shown = tag || (A.list.tags[0] ? A.list.tags[0].id : "0000");
+    const shown = shownTag(a);
+    const display = shownDisplay(a);
+    const other = Boolean(tag) && display.id !== ownDisplay(a).id;
     const live = !a.disabled && !a.error;
     const actions = [];
     actions.push('<button type="button" data-code title="Edit the app, with AI help and a virtual tag">Develop</button>');
@@ -501,12 +545,15 @@
             <button type="button" data-scale="2" aria-pressed="${k === 2}">2×</button>
           </span>
         </div>
-        <span class="tag-case" id="app-glass-case" style="--glass-w: ${glassSize(a, k)[0]}; --glass-h: ${glassSize(a, k)[1]}"><span class="glass">${live
+        ${live ? `<span class="apps-seg" role="group" aria-label="Screen size">${A.list.displays.map((d) =>
+    `<button type="button" data-display="${d.id}" aria-pressed="${d.id === display.id}" title="${esc(d.name)}">${esc(d.label)}</button>`).join("")}</span>` : ""}
+        <span class="tag-case" id="app-glass-case" style="${glassStyle(pixelsOf(a, display), k)}"><span class="glass">${live
     ? `<img data-preview="${shown}" alt="${esc(tag ? `What ${a.title} draws for ${tagName(tag)}` : `Preview of ${a.title}`)}">`
     : `<span class="app-glass-ico">${iconSvg(a)}</span>`}</span></span>
         <span class="app-glass-cap">${!live ? (a.disabled ? "Disabled: nothing drawn" : "Didn't load: nothing drawn")
-    : tag ? `<code>${tag}</code>${tagInfo(tag).alias ? ` ${esc(tagInfo(tag).alias)}` : ""} · <span data-sent="${tag}"></span>`
-      : "Preview · not on a tag"} · ${glassText(a)}, 3 colours</span>
+    : other ? `<code>${tag}</code> as if it had a ${esc(display.label)} screen`
+      : tag ? `<code>${tag}</code>${tagInfo(tag).alias ? ` ${esc(tagInfo(tag).alias)}` : ""} · <span data-sent="${tag}"></span>`
+        : "Preview · not on a tag"} · ${pixelsOf(a, display).join(" × ")}, ${Object.keys(display.colors).length} colours</span>
         ${live ? `<div class="app-glass-actions">
           ${tag ? `<button type="button" data-refresh="${tag}"
             title="Fetch fresh data, draw the screen again, and send it if it changed">Refresh now</button>`
@@ -719,13 +766,22 @@
     for (const img of imgs) {
       const hex = img.dataset.preview;
       const b = binding(hex);
-      const key = [a.id, hex, b && b.last_push_at, A.bump].join("|");
+      const display = shownDisplay(a).id;
+      const key = [a.id, hex, display, b && b.last_push_at, A.bump].join("|");
       const slot = `shot-${hex}`;
       if (A.previewKeys[slot] !== key) {
         A.previewKeys[slot] = key;
-        img.src = `/api/inkapps/preview.png?app=${encodeURIComponent(a.id)}&tag=${hex}&v=${A.bump}-${Date.now()}`;
+        img.src = `/api/inkapps/preview.png?app=${encodeURIComponent(a.id)}&tag=${hex}&display=${display}&v=${A.bump}-${Date.now()}`;
       }
     }
+    loadSizes(a.id).then(() => {
+      const list = $("app-sizes");
+      if (!list || A.view !== a.id) return;
+      const html = document.createElement("div");
+      html.innerHTML = sizesCard(a);
+      const fresh = html.querySelector("#app-sizes");
+      if (list.innerHTML !== fresh.innerHTML) list.replaceWith(fresh);
+    });
 
     const form = $("app-config");
     if (form && !form.dataset.filled && A.data) {
@@ -893,8 +949,12 @@
       <div class="apps-pick" role="radiogroup" aria-label="Tag">${free.map((t) => {
         const other = ranBy(t.id);
         const otherApp = other ? appOf(other) : null;
+        const d = displayOf(t.display);
+        const row = sizeRow(a, d);
+        const cut = row && (row.error || row.cut.length);
         return `<button type="button" class="apps-opt row" role="radio" data-pick="${t.id}" aria-checked="${t.id === pick}">
           <code>${t.id}</code><span>${esc(t.alias || "")}</span><span class="grow"></span>
+          <span class="${cut ? "apps-opt-warn" : "hint"}">${esc(d.label)}${cut ? `: ${esc(fitText(row).toLowerCase())}` : ""}</span>
           <span class="${other ? "apps-opt-warn" : "hint"}">${other ? `Replaces ${esc(otherApp ? otherApp.title : other)}` : "Free"}</span></button>`;
       }).join("")}</div>
       <div class="apps-sheet-actions"><button type="button" data-x>Cancel</button>
@@ -908,6 +968,9 @@
       }
     });
     draw();
+    loadSizes(id).then(() => {
+      if (!$("apps-sheet").hidden && $("apps-sheet").querySelector(`[data-pick="${pick}"]`)) draw();
+    });
   }
 
   function askStop(id, only) {
@@ -1269,7 +1332,7 @@
   function openWizard() {
     hideMenu();
     W = { step: 0, title: "", id: "", idTouched: false, description: "", icon: "", template: "blank",
-      draw: "layout", orientation: "portrait", timerOn: false, every: 30, unit: "minutes", tap: false, fields: [], buttons: [], err: "", files: null };
+      draw: "layout", orientation: "portrait", panels: [], timerOn: false, every: 30, unit: "minutes", tap: false, fields: [], buttons: [], err: "", files: null };
     $("apps-wizard").hidden = false;
     drawWizard();
     $("wiz-title")?.focus();
@@ -1279,6 +1342,7 @@
   function spec() {
     return { id: W.id, title: W.title.trim(), description: W.description.trim(), icon: W.icon, draw: W.draw,
       timer_minutes: W.timerOn ? wizMinutes() : 0, on_open: W.tap, orientation: W.orientation,
+      panels: W.draw === "layout" ? W.panels : [],
       fields: W.fields.filter((x) => x.label.trim()), buttons: W.buttons.filter((x) => x.trim()) };
   }
 
@@ -1346,7 +1410,14 @@
         <fieldset class="wiz-cards"><legend>Screen</legend>
           ${ORIENT.map(([v, l]) => `<button type="button" class="apps-opt" data-orient="${v}" aria-pressed="${W.orientation === v}">
             <b>${l}</b><span class="hint">${v.startsWith("landscape") ? "Wide" : "Tall"}${v.endsWith("flipped") ? ", for a tag hung the other way up" : ""}</span></button>`).join("")}
-        </fieldset>`;
+        </fieldset>
+        ${W.draw === "layout" ? `<fieldset class="wiz-list"><legend>Layouts per screen</legend>
+          <p class="hint">The app runs on every screen with the same <code>layout.xml</code>. Tick a screen to give it a
+            layout of its own as well, for its size and colours. You can also do that later on the Develop screen.</p>
+          ${A.list.displays.filter((d) => d.id !== A.list.display_default).map((d) => `<label class="wiz-check">
+            <input type="checkbox" data-panel="${d.panel_key}" ${W.panels.includes(d.panel_key) ? "checked" : ""}>
+            ${esc(d.label)} ${colourDots(d)} <span class="hint">${d.size_key.replace("x", " × ")}, <code>layout.${d.panel_key}.xml</code></span></label>`).join("")}
+        </fieldset>` : '<p class="hint">Your code draws every size: use <code>canvas.width</code> and <code>canvas.height</code>.</p>'}`;
     } else if (W.step === 2) {
       body = `
         <label class="wiz-check"><input type="checkbox" id="wiz-timer" ${W.timerOn ? "checked" : ""}>
@@ -1411,6 +1482,9 @@
     }
     if (event.target.dataset.kind) W.fields[Number(event.target.dataset.kind)].type = event.target.value;
     if (event.target.id === "wiz-tap") W.tap = event.target.checked;
+    if (event.target.dataset.panel) {
+      W.panels = [...$("apps-wizard-panel").querySelectorAll("[data-panel]:checked")].map((x) => x.dataset.panel);
+    }
   });
   $("apps-wizard").addEventListener("keydown", (event) => {
     if (event.key === "Enter" && event.target.matches("input[type=text], input[type=number]")) {
@@ -1531,6 +1605,16 @@
     all[Math.max(0, Math.min(all.length - 1, i + keys[event.key]))].focus();
   });
 
+  // the picture says how large the screen is, also when the app's own code turned it
+  $("apps-page").addEventListener("load", (event) => {
+    const img = event.target;
+    const box = $("app-glass-case");
+    if (!img.matches || !img.matches("img[data-preview]") || !box || !img.naturalWidth) return;
+    box.dataset.px = `${img.naturalWidth} ${img.naturalHeight}`;
+    box.style.cssText = glassStyle([img.naturalWidth, img.naturalHeight], A.scale);
+    img.classList.toggle("is-shrunk", img.naturalWidth * A.scale > img.clientWidth + 1);
+  }, true);
+
   $("apps-page").addEventListener("change", async (event) => {
     if (event.target.id !== "app-orient") return;
     const app = A.view;
@@ -1560,15 +1644,19 @@
     else if (b.matches("[data-run]")) askRun(app);
     else if (b.matches("[data-read]")) showCode(app);
     else if (b.matches("[data-update]")) askUpdate(app, b);
-    else if (b.matches("[data-code]")) (window.openDevelop ? window.openDevelop(app) : showCode(app));
+    else if (b.matches("[data-code]")) (window.openDevelop ? window.openDevelop(app, b.dataset.code) : showCode(app));
     else if (b.dataset.scale) {
       A.scale = Number(b.dataset.scale);
       store("apps.glass.scale", String(A.scale));
       const box = $("app-glass-case");
-      const [gw, gh] = glassSize(appOf(app), A.scale);
-      box.style.setProperty("--glass-w", gw);
-      box.style.setProperty("--glass-h", gh);
+      box.style.cssText = glassStyle(box.dataset.px ? box.dataset.px.split(" ").map(Number)
+        : pixelsOf(appOf(app), shownDisplay(appOf(app))), A.scale);
       for (const x of b.parentElement.children) x.setAttribute("aria-pressed", x === b);
+    } else if (b.dataset.display) {
+      A.show[app] = b.dataset.display;
+      A.shape = "";
+      renderApps();
+      $("apps-page").querySelector(`[data-display="${b.dataset.display}"]`)?.focus();
     } else if (b.matches("[data-redraw]")) {
       A.bump += 1;
       renderLive(appOf(app));
@@ -1580,6 +1668,7 @@
     }
     else if (b.dataset.pick) {
       A.tag[app] = b.dataset.pick;
+      A.show[app] = "";
       A.msg = null;
       renderApps();
     } else if (b.dataset.refresh) act(b, "/api/inkapps/refresh", { tag: b.dataset.refresh });

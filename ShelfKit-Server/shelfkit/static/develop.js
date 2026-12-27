@@ -16,6 +16,12 @@
   const AGENT_POLL_MS = 900;
   const D = {
     apps: [],                   // /api/inkapps apps
+    displays: [],               // the panels an app can run on: {id, label, panel_key, layout_keys, colors, ...}
+    display: stored("dev.display", ""),     // the panel the virtual tag has
+    owned: [],                  // the panels of the owner's own tags
+    all: stored("dev.all", "") === "1",     // every panel side by side instead of the one
+    sizes: null,                // /api/dev/sizes, while `all`
+    sizesSeq: 0,
     app: stored("dev.app", ""),
     files: [],                  // [{name, text}] as saved
     edits: {},                  // name -> unsaved text
@@ -61,10 +67,53 @@
     return f ? f.text : "";
   }
 
+  // ── panels: which layout file each one is drawn from (sdk.pick_layout) ───
+  const displayOf = (id) => D.displays.find((d) => d.id === id);
+  const mainLayout = () => (appOf(D.app) || {}).layout || "";
+  const layoutFor = (key) => mainLayout().replace(/(\.[^.]*)$/, `.${key}$1`);
+  function layoutOf(d) {
+    const main = mainLayout();
+    if (!main || !d) return main;
+    return d.layout_keys.map(layoutFor).find((n) => D.files.some((f) => f.name === n)) || main;
+  }
+  const shownLayout = () => layoutOf(displayOf(D.display)) || (D.files.find((f) => f.name.endsWith(".xml")) || {}).name || "";
+  const colourDots = (d) => `<span class="colour-dots" title="${esc(Object.keys(d.colors).join(", "))}">${Object.values(d.colors)
+    .map((rgb) => `<i style="background: rgb(${rgb.join(",")})"></i>`).join("")}</span>`;
+  const pixelText = (d) => d.size_key.replace("x", " × ");
+  // the colours or size a layout file is for, for the explorer; "" = an ordinary file
+  function layoutNote(name) {
+    const users = D.displays.filter((d) => layoutOf(d) === name);
+    if (!mainLayout() || name === mainLayout()) return "";
+    return D.displays.some((d) => d.layout_keys.map(layoutFor).includes(name)) ? users.map((d) => d.label).join(" ") || "unused" : "";
+  }
+
+  // the glass, as large as asked for, but never wider than its place
+  const glassStyle = ([w, h], k) => `--glass-w: min(${w * k}px, calc(100cqw - 64px)); --glass-h: calc(min(${w * k}px, 100cqw - 64px) * ${h} / ${w})`;
+
+  // the editor opened a layout: the virtual tag gets a panel that uses it
+  function followFile(name) {
+    if (!name.endsWith(".xml") || layoutOf(displayOf(D.display)) === name) return;
+    const users = D.displays.filter((d) => layoutOf(d) === name);
+    if (users.length) setDisplay((users.find((d) => D.owned.includes(d)) || users[0]).id);
+  }
+
+  function setDisplay(id) {
+    if (!displayOf(id) || id === D.display) return;
+    D.display = id;
+    store("dev.display", id);
+    D.draft = null;
+    renderVirtual();
+    virtual("draw");
+    layoutDraft();
+  }
+
   // ── loading ──────────────────────────────────────────────────────────────
   async function loadApps() {
     const r = await api("/api/inkapps");
     D.apps = r.apps.filter((a) => !a.disabled);
+    D.displays = r.displays;
+    D.owned = r.displays.filter((d) => r.tags.some((t) => t.display === d.id));
+    if (!displayOf(D.display)) D.display = ((D.owned.length === 1 && D.owned[0]) || { id: r.display_default }).id;
     if (!appOf(D.app)) D.app = D.apps[0] ? D.apps[0].id : "";
   }
 
@@ -98,7 +147,7 @@
     if (app !== D.app) return;
     D.files = files.files || [];
     if (!D.file || !D.files.some((f) => f.name === D.file)) {
-      D.file = (D.files.find((f) => f.name === "layout.xml") || D.files[0] || {}).name || "";
+      D.file = (D.files.find((f) => f.name === shownLayout()) || D.files[0] || {}).name || "";
     }
     D.checkpoints = cps.checkpoints || [];
     D.jobs = hist.jobs || [];
@@ -177,7 +226,8 @@
     const images = D.refs.images();
     try {
       const r = await api("/api/dev/agent", { app: D.app, prompt, images,
-        context: { file: D.file, tab: D.tab, pretend: D.pretend || null } });
+        context: { file: D.file, tab: D.tab, pretend: D.pretend || null, display: D.display,
+          panels_of_the_owners_tags: D.owned.map((d) => d.panel_key) } });
       $("dev-ask").value = "";
       D.refs.clear();
       D.shown = { job: r.job, images };
@@ -388,6 +438,7 @@
       D.edits[name] = text;
     }
     D.file = p.stats[0].name;
+    followFile(D.file);
     D.tab = "code";
     D.showProposal = false;
     renderAll();
@@ -470,7 +521,7 @@
       const l = CodeEdit.lang(f.name);
       return `<li><button type="button" class="ide-file" data-file="${esc(f.name)}"
         aria-current="${f.name === D.file ? "true" : "false"}" title="${esc(f.name)}">${FILE_ICON[l]}
-        <span class="ide-file-name">${esc(f.name)}</span>${f.isNew ? '<span class="ide-new-tag">new</span>' : ""}${D.files.indexOf(f) < 9 ? `<kbd class="ide-key" title="Alt+${D.files.indexOf(f) + 1}">${D.files.indexOf(f) + 1}</kbd>` : ""}${dirty.has(f.name) ? '<span class="dev-dot" title="Unsaved"></span>' : ""}</button></li>`;
+        <span class="ide-file-name">${esc(f.name)}</span>${layoutNote(f.name) ? `<span class="ide-new-tag" title="Drawn on this screen">${esc(layoutNote(f.name))}</span>` : ""}${f.isNew ? '<span class="ide-new-tag">new</span>' : ""}${D.files.indexOf(f) < 9 ? `<kbd class="ide-key" title="Alt+${D.files.indexOf(f) + 1}">${D.files.indexOf(f) + 1}</kbd>` : ""}${dirty.has(f.name) ? '<span class="dev-dot" title="Unsaved"></span>' : ""}</button></li>`;
     }).join("");
     const note = fileNote(lang);
     return `
@@ -519,12 +570,14 @@
     const ed = $("dev-editor");
     if (!ed || D.tab !== "code" || !D.files.some((f) => f.name === name)) {
       D.file = name;
+      followFile(name);
       renderPane();
       return;
     }
     if (name === D.file) return;
     caretMoved();                       // remembers where the old file's caret and scroll were
     D.file = name;
+    followFile(name);
     const lang = CodeEdit.lang(name);
     for (const b of document.querySelectorAll(".ide-file")) b.setAttribute("aria-current", String(b.dataset.file === name));
     document.querySelector(".ide-tab").innerHTML = tabHtml(name);
@@ -569,6 +622,8 @@
     const f = file && D.files.find((g) => g.name === file);
     const items = [
       ...Object.entries(NEW_KINDS).map(([k, v]) => ({ act: `new:${k}`, label: v.label })),
+      ...(mainLayout() ? D.displays.filter((d) => layoutOf(d) === mainLayout() && d.panel_key)
+        .map((d) => ({ act: `own:${d.id}`, label: `New layout for the ${d.label} screen`, hint: layoutFor(d.panel_key) })) : []),
       ...(f ? [
         { sep: true },
         { act: "dup", label: "Duplicate…" },
@@ -612,6 +667,7 @@
   }
 
   function fileAction(act, file) {
+    if (act.startsWith("own:")) return ownLayout(act.slice(4));
     if (act.startsWith("new:")) return nameNewFile(act.slice(4), null, file);
     if (act === "dup") return nameNewFile("dup", file, file);
     if (act === "copy") { navigator.clipboard?.writeText(file).catch(() => {}); return; }
@@ -667,6 +723,15 @@
     input.addEventListener("blur", () => { setTimeout(() => { if (!done) li.remove(); }, 120); });
   }
 
+  // a panel's own layout file, to begin with a copy of the one it is drawn from now
+  function ownLayout(id) {
+    const d = displayOf(id);
+    const text = textOf(layoutOf(d));
+    if (D.tab !== "code") { D.tab = "code"; store("dev.tab", "code"); renderTabs(); }
+    createFile(layoutFor(d.panel_key), text);
+    setDisplay(id);
+  }
+
   function createFile(name, text) {
     caretMoved();
     D.files.push({ name, text: "", isNew: true });
@@ -716,7 +781,7 @@
   function diagHtml(list) {
     const shown = list.filter((d) => d.level !== "info");
     if (!shown.length) return '<p class="dev-diag-ok">No layout problems.</p>';
-    const xml = D.files.find((f) => f.name.endsWith(".xml"));
+    const xml = D.files.find((f) => f.name === (D.file.endsWith(".xml") ? D.file : shownLayout()));
     const names = fileNames();
     return `<ul class="dev-diags">${shown.map((d) => `<li class="is-${esc(d.level)}"><span>${esc(d.level)}</span>
       ${xml ? `<button type="button" class="code-ref" data-goto-at="${esc(d.at)}" title="Show it in ${esc(xml.name)}">${esc(d.at)}</button>`
@@ -812,7 +877,7 @@
   }
 
   function gotoAt(path) {
-    const xml = D.files.find((f) => f.name.endsWith(".xml"));
+    const xml = D.files.find((f) => f.name === (D.file.endsWith(".xml") ? D.file : shownLayout()));
     if (!xml) return;
     const line = CodeEdit.xmlLine(textOf(xml.name), path);
     goto(xml.name, line || 1);
@@ -850,7 +915,7 @@
           <dl class="dev-facts">
             <dt>Last draw</dt><dd>${vt.ms != null ? `${vt.ms} ms` : "—"}</dd>
             <dt>Time it drew for</dt><dd>${esc(vt.now || "—")}</dd>
-            <dt>Result</dt><dd>${vt.error ? `<span class="dev-bad">${CodeEdit.linkRefs(vt.error, fileNames(), "layout.xml")}</span>` : vt.png ? "drawn" : "—"}</dd>
+            <dt>Result</dt><dd>${vt.error ? `<span class="dev-bad">${CodeEdit.linkRefs(vt.error, fileNames(), shownLayout())}</span>` : vt.png ? "drawn" : "—"}</dd>
           </dl>
           ${vt.diagnostics ? diagHtml(vt.diagnostics) : ""}
           <h4>What the layout gets (@app.data)</h4>
@@ -860,7 +925,7 @@
         </section>
         <section>
           <div class="dev-log-head"><h3>The app's log</h3><button type="button" data-relog>Refresh</button></div>
-          <pre class="json dev-log">${log ? CodeEdit.linkRefs(log, fileNames(), "layout.xml") : "Nothing logged yet."}</pre>
+          <pre class="json dev-log">${log ? CodeEdit.linkRefs(log, fileNames(), shownLayout()) : "Nothing logged yet."}</pre>
         </section>
       </div>`;
   }
@@ -906,7 +971,8 @@
   function layoutDraft() {
     clearTimeout(draftTimer);
     draftTimer = setTimeout(async () => {
-      const name = D.file.endsWith(".xml") ? D.file : "layout.xml";
+      if (D.all) loadSizes();
+      const name = D.file.endsWith(".xml") ? D.file : shownLayout();
       if (!(name in D.edits) || D.edits[name] === textOf(name, true)) {
         D.draft = null;
         renderVirtual();
@@ -915,10 +981,12 @@
       const seq = ++D.layoutSeq;
       try {
         const sprites = Object.fromEntries(Object.entries(D.edits).filter(([n]) => n.endsWith(".sprite")));
+        const a = appOf(D.app);
         const r = await api("/api/layout/render", { layout: D.edits[name], data: (D.vt && D.vt.data) || {},
-          app: D.app, files: sprites });
+          app: D.app, files: sprites, display: D.display, tag: (D.vt && D.vt.tag) || null,
+          orientation: (a.orientation_set || a.orientation || "").split("-")[0] });
         if (seq !== D.layoutSeq) return;
-        D.draft = { png: r.png, diagnostics: r.diagnostics };
+        D.draft = { png: r.png, diagnostics: r.diagnostics, size: r.size };
       } catch (e) {
         D.draft = { png: null, diagnostics: [{ level: "error", at: name, msg: e.message }] };
       }
@@ -931,17 +999,55 @@
   // ── the virtual tag ──────────────────────────────────────────────────────
   async function virtual(what, extra = {}) {
     if (!D.app) return;
-    const app = D.app;
+    const app = D.app, display = D.display;
     try {
-      const r = await api("/api/dev/virtual", { app, do: what, now: D.pretend || null, ...extra });
-      if (app !== D.app) return;
+      const r = await api("/api/dev/virtual", { app, do: what, now: D.pretend || null, display, ...extra });
+      if (app !== D.app || display !== D.display) return;
       D.vt = r;
     } catch (e) {
       D.vt = { error: e.message };
     }
     renderVirtual();
+    if (D.all) loadSizes();
     if (D.tab === "debug" || D.tab === "phone") renderPane();
     if (what !== "draw") refreshSide();
+  }
+
+  // the virtual tag on every panel, with what the editor has not saved yet
+  async function loadSizes() {
+    const app = D.app, seq = ++D.sizesSeq;
+    const files = Object.fromEntries(Object.entries(D.edits).filter(([n]) => /\.(xml|sprite)$/.test(n)));
+    let list;
+    try { list = (await api("/api/dev/sizes", { app, now: D.pretend || null, files })).sizes; }
+    catch (e) { list = D.displays.map((d) => ({ display: d.id, error: e.message, cut: [] })); }
+    if (app !== D.app || seq !== D.sizesSeq) return;
+    D.sizes = { app, list };
+    renderVirtual();
+  }
+
+  function allHtml(a) {
+    const rows = D.sizes && D.sizes.app === D.app ? D.sizes.list : null;
+    const prop = D.job && D.job.status === "proposed" && D.showProposal ? D.job.previews || {} : {};
+    return `<div class="dev-all">${D.displays.map((d) => {
+      const s = (rows || []).find((x) => x.display === d.id);
+      const src = prop[d.id] || (s && s.png);
+      const own = mainLayout() && layoutOf(d) !== mainLayout();
+      const [w, h] = (s && s.size) || d.size_key.split("x").map(Number);
+      const k = Math.min(1, 240 / Math.max(w, h) * 1.25);
+      return `<section class="dev-all-one">
+        <h4>${esc(d.label)} <span class="hint">${pixelText(d)}</span> ${colourDots(d)}</h4>
+        <button type="button" class="dev-all-shot" data-vsize="${d.id}" title="Work on this screen">
+          <span class="tag-case" style="--glass-w: ${Math.round(w * k)}px; --glass-h: ${Math.round(h * k)}px"><span class="glass wide">${src
+    ? `<img src="data:image/png;base64,${src}" alt="${esc(a.title || a.id)} on the ${esc(d.label)} screen">`
+    : `<span class="dev-glass-err">${esc(s ? s.error || "" : "Drawing…")}</span>`}</span></span></button>
+        <span class="dev-all-state">${prop[d.id] ? "The AI's proposal" : !s ? "" : s.error ? '<span class="dev-bad">Doesn\'t draw</span>'
+    : s.cut.length ? `<span class="dev-bad" title="${esc(s.cut.join("\n"))}">${s.cut.length} problem${s.cut.length > 1 ? "s" : ""}</span>` : "Good"}</span>
+        ${!mainLayout() ? '<span class="hint">Drawn in Python</span>'
+    : own ? `<button type="button" class="code-ref" data-open-file="${esc(layoutOf(d))}">${esc(layoutOf(d))}</button>`
+      : `<span class="hint">Uses ${esc(mainLayout())}</span>
+          <button type="button" data-own="${d.id}" title="Starts as a copy of ${esc(mainLayout())}">Give it its own layout</button>`}
+      </section>`;
+    }).join("")}</div>`;
   }
 
   function renderVirtual() {
@@ -956,8 +1062,18 @@
     const vt = D.vt || {};
     const prop = D.job && D.job.status === "proposed" && D.job.preview;
     let src = vt.png, cap = "Saved app · nothing is sent to a tag";
-    if (prop && D.showProposal) { src = D.job.preview; cap = "The AI's proposal · not saved"; }
-    else if (D.draft && D.draft.png) { src = D.draft.png; cap = "Your unsaved layout"; }
+    let size = vt.size;
+    const d = displayOf(D.display);
+    if (prop && D.showProposal) {
+      const shot = (D.job.previews || {})[D.display];
+      src = shot || src;
+      cap = shot ? "The AI's proposal · not saved" : "The proposal doesn't change this screen's layout";
+    } else if (D.draft && D.draft.png) { src = D.draft.png; size = D.draft.size; cap = "Your unsaved layout"; }
+    if (!size) {
+      const screen = (a.screens || []).find((x) => x.display === D.display) || {};
+      size = d.size_key.split("x").map(Number);
+      if (/^landscape/.test(screen.orientation || "")) size.reverse();
+    }
     const k = Number(stored("dev.scale", "2")) === 1 ? 1 : 2;
     const controls = (a.controls || []).map((c) => c.kind === "text"
       ? `<form class="dev-ctl" data-ctl="${esc(c.id)}"><input name="v" placeholder="${esc(c.placeholder || c.label)}"
@@ -967,7 +1083,12 @@
     box.innerHTML = `
       <div class="app-glass-head">
         <span class="app-glass-title">Virtual tag <code>FFF0</code></span>
-        <span class="apps-seg" role="group" aria-label="Preview size">
+        <span class="apps-seg dev-vt-sizes" role="group" aria-label="Screen">
+          ${D.displays.map((x) => `<button type="button" data-vsize="${x.id}" aria-pressed="${!D.all && x.id === D.display}"
+            title="${esc(`${x.name}: ${pixelText(x)}, ${Object.keys(x.colors).join(", ")}`)}">${esc(x.label)}</button>`).join("")}
+          <button type="button" data-vall aria-pressed="${D.all}" title="Every screen side by side">All</button>
+        </span>
+        <span class="apps-seg" role="group" aria-label="Preview size" ${D.all ? "hidden" : ""}>
           <button type="button" data-vscale="1" aria-pressed="${k === 1}">1×</button>
           <button type="button" data-vscale="2" aria-pressed="${k === 2}">2×</button>
         </span>
@@ -980,11 +1101,13 @@
       ${prop ? `<span class="apps-seg dev-which" role="group" aria-label="Show">
         <button type="button" data-which="now" aria-pressed="${!D.showProposal}">Now</button>
         <button type="button" data-which="prop" aria-pressed="${D.showProposal}">Proposal</button></span>` : ""}
-      <span class="tag-case" style="--glass-w: ${(/^landscape/.test(a.screen_orientation || "") ? 296 : 152) * k}px; --glass-h: ${(/^landscape/.test(a.screen_orientation || "") ? 152 : 296) * k}px"><span class="glass">${src
+      ${D.all ? allHtml(a) : `<span class="tag-case" style="${glassStyle(size, k)}"><span class="glass ${size[0] * k > 400 ? "wide" : ""}">${src
     ? `<img src="data:image/png;base64,${src}" alt="The virtual tag's screen">`
     : `<span class="dev-glass-err">${esc(vt.error || "Drawing…")}</span>`}</span></span>
-      <span class="app-glass-cap">${esc(cap)}${vt.ms != null && src === vt.png ? ` · ${vt.ms} ms` : ""}</span>
-      ${vt.error && src ? `<p class="dev-bad dev-vt-err">${CodeEdit.linkRefs(vt.error, fileNames(), "layout.xml")}</p>` : ""}
+      <span class="app-glass-cap">${size.join(" × ")} ${colourDots(d)}${mainLayout() ? ` · <code>${esc(layoutOf(d))}</code>` : ""}<br>${esc(cap)}${vt.ms != null && src === vt.png ? ` · ${vt.ms} ms` : ""}</span>
+      ${mainLayout() && layoutOf(d) === mainLayout() && d.id !== D.displays.find((x) => layoutOf(x) === mainLayout()).id
+    ? `<button type="button" data-own="${d.id}" title="Starts as a copy of ${esc(mainLayout())}">Give this screen its own layout</button>` : ""}`}
+      ${vt.error && src ? `<p class="dev-bad dev-vt-err">${CodeEdit.linkRefs(vt.error, fileNames(), shownLayout())}</p>` : ""}
       </div>
       <div class="dev-vt-side">
       <div class="dev-vt-group">
@@ -1002,6 +1125,14 @@
         ${fields}<button type="submit">Use these settings</button></form>` : ""}
       <button type="button" class="dev-vt-reset" data-vt="reset" title="Forget the virtual tag's data and settings">Reset the virtual tag</button>
       </div>`;
+  }
+
+  function setAll(on) {
+    if (D.all === on) return;
+    D.all = on;
+    store("dev.all", on ? "1" : "");
+    renderVirtual();
+    if (on) loadSizes();
   }
 
   // where the panel is: on its tab, or in its own window
@@ -1180,6 +1311,10 @@
         window.focus();
         goto(file, Number(line), Number(col) || 1);
       }
+      else if (b.dataset.vsize) { setAll(false); setDisplay(b.dataset.vsize); }
+      else if (b.matches("[data-vall]")) setAll(!D.all);
+      else if (b.dataset.own) { window.focus(); ownLayout(b.dataset.own); }
+      else if (b.dataset.openFile) { window.focus(); goto(b.dataset.openFile, 1); }
       else if (b.matches("[data-vpop]")) popOut();
       else if (b.matches("[data-vdock]")) dock(false);
       else if (b.dataset.vt) {
@@ -1483,7 +1618,13 @@
       $("dev-agent").innerHTML = `<p class="dev-bad">${esc(e.message)}</p>`;
     }
   };
-  window.openDevelop = (app) => {
+  window.openDevelop = (app, what) => {
+    if (what === "sizes") {                 // the Apps screen's Compare
+      D.all = true;
+      store("dev.all", "1");
+      D.tab = "virtual";
+      store("dev.tab", "virtual");
+    }
     if (app && app !== D.app) {
       D.app = app;
       store("dev.app", app);

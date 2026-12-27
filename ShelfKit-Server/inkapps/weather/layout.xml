@@ -33,7 +33,7 @@
   <row gap="8">
     <icon name="moon" size="24"/>
     <col gap="2" w="fill">
-      <text size="12" bold="true" fit="shrink">{{ data.moon.name }}</text>
+      <text size="12" bold="true" fit="shrink" lines="2">{{ data.moon.name }}</text>
       <text size="11">{{ data.moon.lit }}% lit</text>
     </col>
   </row>

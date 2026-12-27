@@ -85,7 +85,9 @@ class Tag:
         return self.act(m, False)
 
     def bind(self, m):
-        if m[1] == 1:
+        if m[1] == 0:
+            self.state, self.key = FREE, None
+        elif m[1] == 1:
             self.commit, self.secret, self.parts = m[3:19], os.urandom(32), {}
             self.pkt, self.ns, self.state = tc.x25519(self.secret), bytes(16), PUBLIC
         elif m[1] == 2 and self.state == PUBLIC:
@@ -351,10 +353,26 @@ def test_attack_and_refuse(tmp: Path) -> None:
     app.tagkeys.queue(B)
     run(app, hub, B, lambda: app.tagkeys.view(B)["code"])
     app.tagkeys.confirm(B, False)
-    hub.poll(B, 0x11)
-    time.sleep(0.3)
-    check("different codes: not locked", tags[B].state != LOCKED and app.tagkeys.view(B)["state"] == "open"
-          and not jobs(app, B, "pending"))
+    check("different codes: the tag is told to stop, so it is not left checking in every 10 s",
+          run(app, hub, B, lambda: tags[B].state == FREE) and app.tagkeys.view(B)["state"] == "open"
+          and wait_for(lambda: not jobs(app, B, "pending")))
+
+    app.tagkeys.queue(B)
+    run(app, hub, B, lambda: app.tagkeys.view(B)["code"])
+    app.tagkeys.talks[B]["since"] -= tagkeys.STEPS_S + 1
+    check("nobody compared the code in time: the tag is told, too",
+          run(app, hub, B, lambda: tags[B].state == FREE) and app.tagkeys.view(B)["step"] is None)
+
+    app.tagkeys.queue(B)
+    run(app, hub, B, lambda: app.tagkeys.view(B)["code"])
+    app.cancel_queue()
+    app.tagkeys.view(B)                         # what the page asks: it notices the command is gone
+    wait_for(lambda: jobs(app, B, "pending"))
+    app.tagkeys.queue(B)
+    check("locking again right after a cancel is not stopped by it",
+          run(app, hub, B, lambda: app.tagkeys.view(B)["code"]) and tags[B].state == WAIT)
+    app.tagkeys.confirm(B, False)
+    run(app, hub, B, lambda: tags[B].state == FREE)
     tags[B].state, tags[B].key = LOCKED, os.urandom(16)
     tags[B].pkt, tags[B].ns = tc.x25519(os.urandom(32)), os.urandom(16)
     app.tagkeys.open_at.clear()

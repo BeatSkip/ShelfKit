@@ -73,7 +73,7 @@ def _cell(n: int = 0, *, taken=False, missed=False, today=False, brk=False) -> d
     and carry no number: text on a pattern is unreadable on e-ink."""
     if not n:
         return {"n": 0, "show": False, "bg": "white", "fg": "black", "border": "none",
-                "bold": False}
+                "bold": False, "taken": False, "missed": False, "today": False, "brk": False}
     show, bold = True, False
     if taken:
         bg, fg, border, bold = "black", "white", "2 red" if today else "none", True

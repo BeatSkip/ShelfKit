@@ -123,7 +123,7 @@ class _Ctx:
             return default
         if value in ("none", "transparent"):
             return None
-        rgb = self.preset.colors.get(value)
+        rgb = self.named(node, attr, value)
         if rgb is None:
             self.diag("error", node.path,
                       f"{attr}=\"{value}\": this display shows only "
@@ -132,12 +132,22 @@ class _Ctx:
             return default
         return tuple(rgb)
 
+    def named(self, node: Node, attr: str, value: str):
+        """A colour by name, or "yellow/red": the first this display has. One it lacks is drawn in
+        its stand-in, with a warning. None: no such colour."""
+        name, asked = displays.pick_colour(self.preset.colors, value)
+        if name is not None and not asked:
+            self.diag("warn", node.path, f"{attr}=\"{value}\": this display has no {value.split('/')[0]}, "
+                      f"so it is drawn in {name}. Write what you want there instead, e.g. "
+                      f"\"{value.split('/')[0]}/{name}\".")
+        return self.preset.colors.get(name)
+
     def fill_spec(self, node: Node, attr: str = "bg"):
         """bg: a colour, a pattern ('checker', 'hatch red') or None."""
         value = (node.attrs.get(attr) or "").strip()
         parts = value.split()
         if parts and parts[0] in PATTERNS:
-            ink = self.preset.colors.get(parts[1]) if len(parts) > 1 else \
+            ink = self.named(node, attr, parts[1]) if len(parts) > 1 else \
                 self.preset.colors.get("black")
             if ink is None:
                 self.diag("error", node.path, f"{attr}=\"{value}\": unknown pattern colour; "
@@ -197,7 +207,7 @@ class _Ctx:
             self.diag("error", node.path, "border is \"<width> <colour>\", e.g. border=\"1 black\"")
             return 0, None
         colour = raw[1] if len(raw) > 1 else "black"
-        rgb = self.preset.colors.get(colour)
+        rgb = self.named(node, "border", colour)
         if rgb is None:
             self.diag("error", node.path, f"border colour {colour!r}: use one of "
                       f"{', '.join(self.preset.colors)}")
@@ -1127,7 +1137,7 @@ def render(source: str, data: dict | None = None, *, tag: dict | None = None,
     """Render a <screen> document. Never raises on bad input: see .diagnostics.
     `orientation` (portrait/landscape), when given, wins over <screen orientation=>.
     `assets` is where <image src> files are found (the app's folder)."""
-    scope = {"data": data if data is not None else {}, "tag": tag or {},
+    scope = {"data": data if data is not None else {}, "tag": dict(tag or {}),
              "shared": shared or {}, "now": now or datetime.now()}
     preset = displays.preset(display)
     ctx = _Ctx(preset, scope, assets)
@@ -1139,6 +1149,7 @@ def render(source: str, data: dict | None = None, *, tag: dict | None = None,
             ctx.diag("warn", "screen", f"display {wanted!r} is unknown; using {preset.id}. "
                      f"Displays: {', '.join(p['id'] for p in displays.presets())}")
         preset = ctx.preset = displays.preset(wanted)
+    scope["tag"]["colors"] = {c: c in preset.colors for c in ("black", "white", "red", "yellow")}
 
     width, height = preset.width, preset.height
     orientation = orientation or (root.attrib.get("orientation", "portrait")
