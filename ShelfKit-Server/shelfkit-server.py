@@ -85,6 +85,13 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument(
         "--port", type=int, default=8765, help="HTTP port, 0 picks a free one (default 8765)"
     )
+    ap.add_argument("--base-path", default="", metavar="/PATH",
+                    help="serve the page under this path too, e.g. /shelfkit: for http://name.local/shelfkit "
+                         "or a reverse proxy that passes the path on")
+    ap.add_argument("--open-hubs", action="store_true",
+                    default=os.environ.get("SHELFKIT_OPEN_HUBS") == "1",
+                    help="open every hub that was added before, instead of waiting for Connect all; for a "
+                         "server that starts with the computer (also: SHELFKIT_OPEN_HUBS=1)")
     ap.add_argument("--no-browser", action="store_true", help="do not open a browser window")
     ap.add_argument(
         "--db",
@@ -120,6 +127,10 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if len(args.ports) > 2:
         ap.error("this tool opens exactly two ports")
+    try:
+        base_path = webapp.clean_base_path(args.base_path)
+    except ValueError as exc:
+        ap.error(f"--base-path: {exc}")
     try:
         axsdb_gpio.check_pins(args.axsdb_pins)
     except ValueError as exc:
@@ -165,10 +176,12 @@ def main(argv: list[str] | None = None) -> int:
     if inkhost is not None:
         inkhost.start_scheduler()          # @app.every timers; stopped by inkhost.close()
         app.start_integrations()           # Settings > Smart home
+    if args.open_hubs:
+        app.open_hubs()
     app.redraw.start()                     # Settings > Screen updates: a refresh now and then
 
     try:
-        server = webapp.make_server(app, args.host, args.port)
+        server = webapp.make_server(app, args.host, args.port, base_path)
     except OSError as exc:
         print(f"cannot listen on {args.host}:{args.port} - {exc}", file=sys.stderr)
         return 1
@@ -177,9 +190,10 @@ def main(argv: list[str] | None = None) -> int:
     # 0.0.0.0 is not a URL you can open; show the loopback address instead and
     # mention what it is actually bound to.
     shown = "127.0.0.1" if host in ("0.0.0.0", "::") else host
-    url = f"http://{shown}:{port}/"
+    at = lambda name: f"http://{name}{'' if port == 80 else f':{port}'}{base_path}/"  # noqa: E731
+    url = at(shown)
     bind = "" if shown == host else (
-        f"  (listening on {host}:{port}, from other machines http://{webapp.lan_address()}:{port}/)")
+        f"  (listening on {host}:{port}, from other machines {at(webapp.lan_address())})")
     # flush=True so the URL is visible when the output is piped, not just on a
     # terminal (python block-buffers stdout otherwise).
     print(f"ShelfKit server on {url}{bind}", flush=True)
@@ -220,6 +234,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if app.supervised:
         app._restart_cb = _trigger_restart
+    app.updates.start()                    # a look on GitHub once a day; confirms an update that worked
 
     try:
         server.serve_forever(poll_interval=0.2)

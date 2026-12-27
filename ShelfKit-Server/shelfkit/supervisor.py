@@ -16,6 +16,8 @@ import sys
 import time
 from pathlib import Path
 
+from . import updates            # now, not when it is needed: a new version may be broken
+
 RESTART_EXIT_CODE = 42
 SUPERVISED_ENV = "SHELFKIT_SUPERVISED"
 FAST_CRASH_S = 3.0
@@ -176,6 +178,11 @@ def run_supervised(script: Path, argv: list[str]) -> int:
             if code == RESTART_EXIT_CODE:
                 restarted = True
                 print("supervisor: restarting ShelfKit server...", flush=True)
+                continue
+
+            if code != 0 and updates.rollback(server_dir.parent):
+                restarted = True
+                print("supervisor: the new version did not start; the one before it is back", flush=True)
                 continue
 
             elapsed = time.monotonic() - started

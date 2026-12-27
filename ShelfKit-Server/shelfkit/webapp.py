@@ -45,7 +45,10 @@ long-lived poll connection per browser tab. The API is small and boring:
     POST /api/pane/<key>/add       {"port": "/dev/serial0", "baud": 115200} add it there and open
                                    (a key that does not exist yet makes a hub pane with that key)
     POST /api/hubs/add             {"port": "COM5", "baud": 115200, "name": ""} add another hub;
-                                   answers with its pane "key"
+                                   answers with its pane "key". With a "type" it is what the Add hub
+                                   window sends: {"type": "galileo-wifi", "host", "tcp_port", "port", "baud",
+                                   "label", "reset", "boot"}; "warning" = added, but not all of it
+    GET  /api/hubs/types           the hub types, with the usual settings for this computer
     POST /api/hubs/order           {"keys": ["b", "a"]} the order the Hubs screen lists them in
     POST /api/hubs/connect         open every enabled hub, check that it answers, reset it if not;
                                    progress is in the state's "hub_connect"
@@ -89,6 +92,13 @@ long-lived poll connection per browser tab. The API is small and boring:
 State that has to outlive the process lives in shelfkit/store.py (one SQLite
 file): settings, tag metadata, rendered bitmaps and the event log.
 
+    GET  /api/updates          this version, the newest release, and an install that runs (updates.py)
+    POST /api/updates/check    look on GitHub now
+    POST /api/updates/install  {"version": "v1.5.0"}  install the release the page showed
+
+Everything is served under a path as well when one is given (--base-path /shelfkit). The page's own
+addresses are relative, so a reverse proxy may also take the path off.
+
 make_server() binds to 127.0.0.1 unless told otherwise (the tests rely on it);
 shelfkit-server.py passes 0.0.0.0 by default so the LAN can reach the page.
 """
@@ -98,6 +108,7 @@ from __future__ import annotations
 import base64
 import json
 import mimetypes
+import re
 import sys
 import threading
 from http import HTTPStatus
@@ -105,6 +116,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
+from . import hub_types
 from .app import App
 from .inkservices import phone as inkphone
 from .inkservices import web as inkweb
@@ -121,6 +133,7 @@ ASSETS = {
     "/app.js": "app.js",
     "/apps.js": "apps.js",               # the Apps screen
     "/templates.js": "templates.js",     # the Templates screen and the Fleet popout
+    "/updates.js": "updates.js",         # Settings > Updates, and its notice in the sidebar
     "/locks.js": "locks.js",               # the new-tag card, locking, the recovery code
     "/integrations.js": "integrations.js",   # Settings > Smart home, and the Link button
     "/aimodel.js": "aimodel.js",         # the model and effort picker in those chats
@@ -138,6 +151,7 @@ class Handler(BaseHTTPRequestHandler):
     server_version = "ShelfKit-Server"
     protocol_version = "HTTP/1.1"
     app: App = None  # set by serve()
+    base_path = ""   # "/shelfkit": also serve everything under it
 
     # ── plumbing ───────────────────────────────────────────────────────────
     def log_message(self, fmt: str, *args) -> None:  # noqa: A003 - base class name
@@ -192,8 +206,24 @@ class Handler(BaseHTTPRequestHandler):
             return {}
         return parsed if isinstance(parsed, dict) else {}
 
+    def _under_base(self) -> bool:
+        """Take --base-path off the address. False when the answer was a redirect to it."""
+        base = self.base_path
+        path, mark, query = self.path.partition("?")
+        if base and path == base:           # the page's relative addresses need the slash
+            self.send_response(HTTPStatus.MOVED_PERMANENTLY)
+            self.send_header("Location", f"{base}/{mark}{query}")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return False
+        if base and path.startswith(base + "/"):
+            self.path = "/" + self.path[len(base):].lstrip("/")
+        return True
+
     # ── routes ─────────────────────────────────────────────────────────────
     def do_GET(self) -> None:  # noqa: N802 - base class name
+        if not self._under_base():
+            return None
         url = urlparse(self.path)
         path = unquote(url.path)
         query = parse_qs(url.query)
@@ -218,6 +248,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(self.app.state())
         if path == "/api/hub-display":
             return self._json(self.app.hubdisp.info())
+        if path == "/api/hubs/types":
+            return self._json({"types": hub_types.listing(self.app.gpio.model)})
         if path == "/api/gpio":
             return self._json(self.app.gpio.info())
         if path == "/api/flash":
@@ -350,6 +382,8 @@ class Handler(BaseHTTPRequestHandler):
                 text.encode("utf-8", "replace"),
                 "text/plain; charset=utf-8",
             )
+        if path == "/api/updates":
+            return self._json(self.app.updates.info())
         if path == "/api/admin/status":
             if not self._is_local_admin():
                 return self._error("admin endpoints are localhost-only", HTTPStatus.FORBIDDEN)
@@ -357,6 +391,8 @@ class Handler(BaseHTTPRequestHandler):
         return self._error(f"no such path {path}", HTTPStatus.NOT_FOUND)
 
     def do_POST(self) -> None:  # noqa: N802 - base class name
+        if not self._under_base():
+            return None
         path = unquote(urlparse(self.path).path)
         if inkphone.handle_post(self, path):   # tag page forms: urlencoded, own origin check
             return None
@@ -391,11 +427,18 @@ class Handler(BaseHTTPRequestHandler):
             if parts == ["api", "flash"]:
                 result = self.app.flash.start(
                     str(body.get("method") or ""), str(body.get("path") or ""),
-                    body.get("pane"), bool(body.get("allow_partial")), body.get("port"))
+                    body.get("pane"), bool(body.get("allow_partial")), body.get("port"),
+                    bootloader=bool(body.get("bootloader")), check=bool(body.get("check")))
                 status = HTTPStatus.OK if result["ok"] else HTTPStatus.CONFLICT
                 return self._json({**result, "state": self.app.state()}, status)
             if parts == ["api", "flash", "cancel"]:
                 return self._json({**self.app.flash.cancel(), "state": self.app.state()})
+            if parts == ["api", "updates", "check"]:
+                return self._json(self.app.updates.check())
+            if parts == ["api", "updates", "install"]:
+                result = self.app.updates.install(str(body.get("version") or ""))
+                return self._json({**result, **self.app.updates.info(), "error": result.get("error")},
+                                  HTTPStatus.OK if result["ok"] else HTTPStatus.CONFLICT)
             if parts == ["api", "prefs"]:
                 result = self.app.set_prefs(body)
                 status = HTTPStatus.OK if result["ok"] else HTTPStatus.BAD_REQUEST
@@ -596,6 +639,8 @@ class Handler(BaseHTTPRequestHandler):
                 wanted = str(body.get("id") or "")
                 result = self.app.enqueue("id", addr, f"set id {wanted}", id=wanted)
                 return self._json({"result": result, "state": self.app.state()})
+            if path == "/api/hubs/add" and body.get("type"):
+                return self._pane_result(self.app.add_hub_of_type(body))
             if path == "/api/hubs/add":
                 return self._pane_result(self.app.add_hub(
                     body.get("port"), body.get("baud"), body.get("name")))
@@ -738,14 +783,26 @@ class QuietServer(ThreadingHTTPServer):
         super().handle_error(request, client_address)
 
 
-def make_server(app: App, host: str = "127.0.0.1", port: int = 8765) -> ThreadingHTTPServer:
-    handler = type("ShelfKitHandler", (Handler,), {"app": app})
+def clean_base_path(text: str | None) -> str:
+    """"/shelfkit/" -> "/shelfkit"; "" and "/" mean none. ValueError when it can't be one."""
+    path = "/" + (text or "").strip().strip("/")
+    if path == "/":
+        return ""
+    if not re.fullmatch(r"(/[A-Za-z0-9_-]{1,40}){1,4}", path):
+        raise ValueError("use letters, digits, - and _, such as /shelfkit")
+    if path.split("/")[1] in ("api", "tag", "t", "hook"):
+        raise ValueError(f"/{path.split('/')[1]} is ShelfKit's own")
+    return path
+
+
+def make_server(app: App, host: str = "127.0.0.1", port: int = 8765, base_path: str = "") -> ThreadingHTTPServer:
+    handler = type("ShelfKitHandler", (Handler,), {"app": app, "base_path": base_path})
     server = QuietServer((host, port), handler)
     server.daemon_threads = True
     # where the tag pages are, unless Settings names the address phones use (a proxy)
     bound, real_port = server.server_address[:2]
     shown = lan_address() if bound in ("0.0.0.0", "::", "") else bound
-    app.server_base = f"http://{shown}:{real_port}"
+    app.server_base = f"http://{shown}{'' if real_port == 80 else f':{real_port}'}{base_path}"
     return server
 
 

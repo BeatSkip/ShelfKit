@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Layout playground</title>
-  <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="./style.css">
   <style>
     body { padding: 0 var(--gutter) 48px; }
     .ink-head { display: flex; align-items: baseline; gap: 16px; padding: 18px 0 6px;
@@ -44,8 +44,8 @@
   <header class="ink-head">
     <h1>Layout playground</h1>
     <span class="hint">InkLayout, development page. Nothing is sent to a tag from here.</span>
-    <a class="button quiet" href="/#apps">Back to Apps</a>
-    <a class="button quiet" href="/api/layout/skill" target="_blank" rel="noopener"
+    <a class="button quiet" href="./#apps">Back to Apps</a>
+    <a class="button quiet" href="./api/layout/skill" target="_blank" rel="noopener"
        title="The file a model gets to learn InkLayout">Skill file</a>
   </header>
 
@@ -91,7 +91,7 @@ async function api(path, body) {
 
 async function loadApps() {          // the apps with a layout file, for "Load an app's layout"
   try {
-    const {apps} = await api("/api/inkapps");
+    const {apps} = await api("api/inkapps");
     const sel = $("pl-load");
     sel.length = 1;
     for (const a of apps.filter((x) => x.layout)) sel.add(new Option(`${a.title} (${a.layout})`, a.id));
@@ -143,7 +143,7 @@ async function renderPlay() {
   }
   const mine = ++seq;
   try {
-    const r = await api("/api/layout/render",
+    const r = await api("api/layout/render",
       {layout: $("pl-src").value, data, display: $("pl-display").value || null,
        tag: {hex_id: "0101", alias: "Playground"}});
     if (mine !== seq) return;
@@ -165,7 +165,7 @@ $("pl-display").addEventListener("change", schedule);
 $("pl-load").addEventListener("change", async (e) => {
   if (!e.target.value) return;
   try {
-    $("pl-src").value = await api(`/api/inkapps/layout?app=${encodeURIComponent(e.target.value)}`);
+    $("pl-src").value = await api(`api/inkapps/layout?app=${encodeURIComponent(e.target.value)}`);
     $("pl-data").value = "{}";
     renderPlay();
   } catch (err) { $("pl-json").textContent = err.message; }
@@ -181,7 +181,7 @@ $("pl-src").addEventListener("keydown", (e) => {        // Tab indents instead o
 
 (async () => {
   try {
-    const {displays, default: def} = await api("/api/layout/displays");
+    const {displays, default: def} = await api("api/layout/displays");
     for (const d of displays) $("pl-display").add(new Option(d.name, d.id, d.id === def, d.id === def));
   } catch { /* the default display is used */ }
   $("pl-src").value = SAMPLE;

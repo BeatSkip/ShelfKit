@@ -207,6 +207,7 @@ class Flasher:
     def _reset(self) -> None:
         self.method = None
         self.file = None
+        self.check = False            # only looking whether the chip answers
         self.steps = {key: {"state": "waiting", "detail": ""} for key in STEPS}
         self.result = None            # "ok" | "failed" | "cancelled"
         self.error = None
@@ -224,6 +225,7 @@ class Flasher:
                 "active": self.active,
                 "method": self.method,
                 "file": self.file,
+                "check": self.check,
                 "pane": self.pane,
                 "port": self.port,
                 "steps": [{"key": key, "label": labels[key], **self.steps[key]}
@@ -273,16 +275,23 @@ class Flasher:
 
     # ── starting ──────────────────────────────────────────────────────────
     def start(self, method: str, path: str, pane_key: str | None = None,
-              allow_partial: bool = False, port: str | None = None) -> dict:
+              allow_partial: bool = False, port: str | None = None,
+              bootloader: bool = False, check: bool = False) -> dict:
         """Start a flash. A serial flash goes through `port` when given (any serial port:
-        a hub's or debug port's own, or one no pane uses), else through pane `pane_key`."""
+        a hub's or debug port's own, or one no pane uses), else through pane `pane_key`.
+        Over GPIO: `bootloader` adds the newest bootloader in Release/ to an application, and
+        `check` only looks whether the chip answers (no file needed, nothing is written)."""
         app = self.app
+        if check and method != "gpio":
+            return {"ok": False, "error": "Only the GPIO wiring can be checked."}
         if method not in ("debugger", "serial", "rp2350", "gpio"):
             return {"ok": False, "error": "Choose the USB debugger, RP2350 AXSDB, or serial bootloader."}
         if method == "gpio":
             problem = axsdb_gpio.problem(app)
             if problem:
                 return {"ok": False, "error": problem}
+            if check:
+                return self._launch(method, None, axsdb_gpio.wired_pane(app), None)
         file = Path(str(path or ""))
         if file.suffix.lower() != ".hex" or not file.is_file():
             return {"ok": False, "error": "Pick a .hex file that exists."}
@@ -307,6 +316,12 @@ class Flasher:
                         "error": f"{file.name} has no bootloader in it, and the debugger erases "
                                  "the whole chip first. Flash a *-full-* image, or confirm "
                                  "that you want the bootloader gone."}
+        if method == "gpio" and bootloader and kind != "full":
+            try:
+                file = axsdb_gpio.with_bootloader(file)
+            except (OSError, ValueError) as exc:
+                return {"ok": False, "error": str(exc)}
+            kind = "full"
         if method in ("rp2350", "gpio") and kind != "full" and not allow_partial:
             adapter = "RP2350" if method == "rp2350" else "GPIO"
             return {"ok": False, "needs_confirm": True,
@@ -315,6 +330,8 @@ class Flasher:
                              "image, or confirm that you want the bootloader gone."}
         pane = None
         spec = None
+        if method == "gpio":
+            pane = axsdb_gpio.wired_pane(app)
         if method in ("serial", "rp2350"):
             port = str(port or "").strip().strip('"')
             if port:
@@ -331,17 +348,24 @@ class Flasher:
                     return {"ok": False, "error": "Pick a serial port."}
             if pane is not None:
                 spec = pane.spec
+        if method == "serial" and serial_link.is_network(spec.port):
+            return {"ok": False, "error": "This hub is behind a Wi-Fi bridge, which has no wires to its RESET "
+                                          "and BOOT. Connect it to a serial adapter to flash it."}
         if method == "rp2350" and serial_link.usb_board(spec.port) != "AXSDB (RP2350)":
             return {"ok": False, "error": f"{spec.port} is not an RP2350 AXSDB "
                                           "(USB CAFE:4014). Pick the adapter's port."}
+        return self._launch(method, file, pane, spec, exe)
 
+    def _launch(self, method: str, file: Path | None, pane, spec, exe: str | None = None) -> dict:
+        app = self.app
+        name = file.name if file is not None else "the wiring check"
         with app.lock:
             if self.active:
                 return {"ok": False, "error": "A flash is already running. Wait for it to finish."}
             # The debugger never touches the hub, and a flash through another serial port
-            # doesn't either, so those run alongside it. Only a flash through the hub's
-            # own port has to wait for the hub to be idle.
-            on_hub = False
+            # doesn't either, so those run alongside it. Only a flash of the hub itself (its
+            # own port, or the GPIO pins it is wired to) has to wait for the hub to be idle.
+            on_hub = method == "gpio" and pane is not None
             if method in ("serial", "rp2350"):
                 on_hub = any((pane is not None and pane.key == key)
                              or same_port(spec.port, app.panes[key].spec.port)
@@ -354,18 +378,20 @@ class Flasher:
             self.on_hub_port = on_hub
             self.pane = pane.key if pane is not None else None
             self.port = spec.port if spec is not None else None
-            app.status = f"flashing {file.name}"
+            app.status = f"flashing {name}"
         self._cancel.clear()
         with self._lock:
             self._reset()
             self.method = method
-            self.file = file.name
+            self.file = name
+            self.check = file is None
             self.started = time.time()
-        self._say(f"Flashing {file.name} with the {METHOD_NAMES[method]}")
-        app._event("flash", None, f"{file.name} via {method}")
+        self._say(f"Flashing {name} with the {METHOD_NAMES[method]}" if file is not None else
+                  f"Checking the wiring to the {METHOD_NAMES[method]}: nothing is written")
+        app._event("flash", None, f"{name} via {method}")
         runner = {"debugger": self._run_debugger, "serial": self._run_serial,
                   "rp2350": self._run_rp2350, "gpio": self._run_gpio}[method]
-        args = {"debugger": (exe, file), "gpio": (file,)}.get(method, (pane, spec, file))
+        args = {"debugger": (exe, file), "gpio": (file, pane)}.get(method, (pane, spec, file))
         threading.Thread(target=self._guard, args=(runner, *args), name="flash",
                          daemon=True).start()
         return {"ok": True}
@@ -399,7 +425,7 @@ class Flasher:
             self.result = result
             self.error = error
             self.finished = time.time()
-        self._say({"ok": "Flashed.", "cancelled": "Cancelled."}.get(result, f"Failed. {error or ''}"))
+        self._say({"ok": "The chip answers." if self.check else "Flashed.", "cancelled": "Cancelled."}.get(result, f"Failed. {error or ''}"))
         self.app._event("flash", None, f"{self.file}: {result}" + (f" ({error})" if error else ""))
         with self.app.lock:
             self.active = False
@@ -485,8 +511,8 @@ class Flasher:
                 app.note(pane.key, "# reopened after flashing")
 
     # ── the Raspberry Pi's GPIO pins ──────────────────────────────────────
-    def _run_gpio(self, file: Path) -> tuple[str, str | None]:
-        return axsdb_gpio.run(self, file)
+    def _run_gpio(self, file: Path | None, pane=None) -> tuple[str, str | None]:
+        return axsdb_gpio.run(self, file, pane)
 
     # ── the serial bootloader ─────────────────────────────────────────────
     def _run_serial(self, pane, spec, file: Path) -> tuple[str, str | None]:

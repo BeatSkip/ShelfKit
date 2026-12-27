@@ -85,6 +85,38 @@ def parse_intel_hex(text: str) -> dict[int, int]:
     return image
 
 
+def add_bootloader(boot: Mapping[int, int], app: Mapping[int, int]) -> dict[int, int]:
+    """The bootloader and an application in one image, for a board that has neither.
+
+    The reset vector at 0 stays the bootloader's, and the application's entry address goes into the
+    bootloader's jump vector, as ota_program() does after an update: the board starts the
+    application at once, and can still be updated.
+    """
+    if not boot or max(boot) >= 0x10000 or min(boot) != 0 \
+            or not all(address < 3 or address >= BOOT_VECTOR + 2 for address in boot):
+        raise ImageError("the bootloader image is not the vector at 0 and code from "
+                         f"0x{BOOT_VECTOR + 2:04X}")
+    if app.get(0) != 0x02 or 1 not in app or 2 not in app:
+        raise ImageError("the application does not start with a reset jump")
+    if max(app) >= BOOT_VECTOR:
+        raise ImageError(f"the application runs into the bootloader at 0x{BOOT_VECTOR + 2:04X}")
+    merged = {**boot, **{address: value for address, value in app.items() if address > 2}}
+    merged[BOOT_VECTOR], merged[BOOT_VECTOR + 1] = app[2], app[1]       # low byte first
+    return merged
+
+
+def write_intel_hex(image: Mapping[int, int]) -> str:
+    """The reverse of parse_intel_hex(), 16 bytes a line."""
+    _check_image(image)
+    out = []
+    for start, end in _runs(image):
+        for at in range(start, end + 1, 16):
+            data = bytes(image[a] for a in range(at, min(at + 16, end + 1)))
+            row = bytes([len(data), at >> 8, at & 0xFF, 0]) + data
+            out.append(":" + (row + bytes([-sum(row) & 0xFF])).hex().upper())
+    return "\n".join([*out, ":00000001FF"]) + "\n"
+
+
 def full_image(sparse: Mapping[int, int]) -> bytes:
     """Fill the gaps of a bootloader + application image, for a flash that replaces everything.
 

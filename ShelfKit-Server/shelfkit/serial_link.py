@@ -151,6 +151,16 @@ def resolve_port(port: str) -> str:
     return usb[0].path if len(same) > 1 and len(usb) == 1 else port
 
 
+def is_network(port: str | None) -> bool:
+    """A pyserial address such as socket://host:port: a hub behind a Wi-Fi bridge."""
+    return "://" in (port or "") and not (port or "").lower().startswith("loop:")
+
+
+def fixed_speed(port: str | None) -> bool:
+    """The far end keeps its own line speed, so a hub there must not be asked to change it."""
+    return (port or "").lower().startswith("socket:")
+
+
 def port_id(port: str) -> str:
     """One name per physical port, to compare two spellings of it: on Windows a COM number
     and the device path of the same device come out equal."""

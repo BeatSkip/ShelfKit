@@ -108,7 +108,7 @@
   const dirty = () => Boolean(T.draft) && plain(T.draft) !== T.saved;
 
   async function load() {
-    T.list = await api("/api/templates");
+    T.list = await api("api/templates");
     return T.list;
   }
 
@@ -125,7 +125,7 @@
 
   /** Draw a template into a glass element. `key` tells whether a newer request overtook it. */
   async function drawInto(glass, body, newest) {
-    const r = await api("/api/templates/render", body);
+    const r = await api("api/templates/render", body);
     if (!newest()) return null;
     const img = el("img");
     img.alt = "Preview of the label";
@@ -241,7 +241,7 @@
 
   // ── the list ───────────────────────────────────────────────────────────────
   async function updateTags(t, node) {
-    const r = await busy(node, () => api("/api/templates/update", { id: t.id }));
+    const r = await busy(node, () => api("api/templates/update", { id: t.id }));
     if (r) report(r, `${t.name} queued`);
     await load().catch(() => {});
     return r;
@@ -322,7 +322,7 @@
 
   function leaveEditor() {
     if (dirty() && !confirm("Leave without saving? The changes to this template are lost.")) return;
-    if (T.job && T.job.id) api("/api/templates/ai/stop", { job: T.job.id }).catch(() => {});
+    if (T.job && T.job.id) api("api/templates/ai/stop", { job: T.job.id }).catch(() => {});
     T.job = null;
     T.draft = null;
     load().then(renderList, (err) => toast(err.message, "bad"));
@@ -956,7 +956,7 @@
     renderLiveTurn();
     if (!job.id) return;
     try {
-      await api("/api/templates/ai/stop", { job: job.id });
+      await api("api/templates/ai/stop", { job: job.id });
     } catch (err) {
       toast(err.message, "bad");
     }
@@ -994,7 +994,7 @@
     E.liveTurn.scrollIntoView({ block: "nearest" });
 
     try {
-      const started = await api("/api/templates/ai", {
+      const started = await api("api/templates/ai", {
         prompt, display: d.display, orientation: orientationOf(d.layout), history,
         images: pictures, name: d.name,
         layout: T.starter ? "" : d.layout, variables: T.starter ? [] : d.variables,
@@ -1002,13 +1002,13 @@
       });
       if (!mine()) return;
       T.job.id = started.job;
-      if (T.job.stopping) await api("/api/templates/ai/stop", { job: started.job }).catch(() => {});
+      if (T.job.stopping) await api("api/templates/ai/stop", { job: started.job }).catch(() => {});
 
       let r;
       for (;;) {
         await new Promise((resolve) => { setTimeout(resolve, 700); });
         if (!mine() || !T.job) return;
-        r = await api(`/api/templates/ai?job=${encodeURIComponent(started.job)}`);
+        r = await api(`api/templates/ai?job=${encodeURIComponent(started.job)}`);
         if (!mine() || !T.job) return;
         T.job.step = r.step;
         T.job.steps = r.steps || [];
@@ -1303,7 +1303,7 @@
       const card = el("figure");
       const img = el("img");
       img.alt = name;
-      img.src = data === true ? `/api/templates/picture?id=${encodeURIComponent(d.id)}&name=${encodeURIComponent(name)}` : `data:image/png;base64,${data}`;
+      img.src = data === true ? `api/templates/picture?id=${encodeURIComponent(d.id)}&name=${encodeURIComponent(name)}` : `data:image/png;base64,${data}`;
       const line = el("figcaption");
       const drop = button("Remove", "quiet", () => { delete d.pictures[name]; renderPictures(); changed(); });
       drop.setAttribute("aria-label", `Remove ${name}`);
@@ -1325,7 +1325,7 @@
       body.pictures = { ...body.pictures };
       for (const [name, data] of Object.entries(body.pictures)) {
         if (data !== true) continue;
-        const answer = await fetch(`/api/templates/picture?id=${encodeURIComponent(d.id)}&name=${encodeURIComponent(name)}`);
+        const answer = await fetch(`api/templates/picture?id=${encodeURIComponent(d.id)}&name=${encodeURIComponent(name)}`);
         if (!answer.ok) throw new Error(`${name} could not be read`);
         const bytes = new Uint8Array(await answer.arrayBuffer());
         let text = "";
@@ -1474,7 +1474,7 @@
     const part = el("div", "tpl-panel");
     const hint = el("p", "hint", "Read a variable as {{ data.name }}. Every element and icon is in the ");
     const link = el("a", null, "layout reference");
-    link.href = `/api/layout/skill?display=${encodeURIComponent(T.draft.display)}`;
+    link.href = `api/layout/skill?display=${encodeURIComponent(T.draft.display)}`;
     link.target = "_blank";
     hint.append(link, ".");
 
@@ -1548,7 +1548,7 @@
   function syncLayoutEditor() {
     if (!E.layout || !T.draft) return;
     if (E.layout.value !== T.draft.layout) E.layout.value = T.draft.layout;
-    if (E.layoutRefLink) E.layoutRefLink.href = `/api/layout/skill?display=${encodeURIComponent(T.draft.display)}`;
+    if (E.layoutRefLink) E.layoutRefLink.href = `api/layout/skill?display=${encodeURIComponent(T.draft.display)}`;
     paintLayoutEditor();
   }
 
@@ -1584,7 +1584,7 @@
     const values = Object.fromEntries(d.variables.filter(fillable).slice(0, 3).map((v) => [v.name, v.default]));
     E.connect.replaceChildren(
       el("p", "hint", "Another program can set the values by sending this to the server. Only the tags whose picture changes are redrawn."),
-      el("pre", "tpl-call", `POST ${location.origin}/api/templates/values\nContent-Type: application/json\n\n${
+      el("pre", "tpl-call", `POST ${new URL("api/templates/values", location.href).href}\nContent-Type: application/json\n\n${
         JSON.stringify({ tags: [now?.tags?.[0] || "0101"], values, source: "my-program" }, null, 2)}`),
     );
   }
@@ -1687,7 +1687,7 @@
       return;
     }
     const sent = plain(d);
-    const r = await busy(node, () => api("/api/templates/save", bodyOf(d, d.main)));
+    const r = await busy(node, () => api("api/templates/save", bodyOf(d, d.main)));
     if (T.draft !== d) return;
     if (!r) { markDirty(); return; }
     await load().catch(() => {});
@@ -1718,7 +1718,7 @@
     const d = T.draft;
     const tags = T.list.templates.find((t) => t.id === d.id)?.tags.length || 0;
     if (!confirm(`Delete ${d.name}?${tags ? ` ${plural(tags, "tag")} will keep the picture but lose the values.` : ""}`)) return;
-    const r = await busy(node, () => api("/api/templates/delete", { id: d.id }));
+    const r = await busy(node, () => api("api/templates/delete", { id: d.id }));
     if (!r) return;
     T.draft = null;
     await load().catch(() => {});
@@ -1803,7 +1803,7 @@
     const actions = el("div", "row add-hub-actions");
     if (one && T.list.tags[one.hex]) {
       const stop = button("Stop using the template", "quiet", async (node) => {
-        const r = await busy(node, () => api("/api/templates/release", { tag: one.hex }));
+        const r = await busy(node, () => api("api/templates/release", { tag: one.hex }));
         if (!r) return;
         toast(`${one.hex} keeps its picture and no longer has a template`);
         close();
@@ -1932,7 +1932,7 @@
       }
       ok.disabled = true;
       try {
-        const r = await api("/api/templates/apply",
+        const r = await api("api/templates/apply",
           { id: F.template.id, tags: F.tags.map((row) => row.hex), values: F.touched });
         const tags = F.tags.map((row) => row.hex).filter((hex) => r.results[hex]?.ok);
         for (const [name, found] of Object.entries(F.links)) {
@@ -2025,7 +2025,7 @@
       event.preventDefault();
       ok.disabled = true;
       try {
-        const r = await api("/api/templates/schedule", { tags: rows.map((row) => row.hex), steps });
+        const r = await api("api/templates/schedule", { tags: rows.map((row) => row.hex), steps });
         const bad = Object.entries(r.results).filter(([, one]) => !one.ok);
         for (const [hex, one] of bad) toast(`${hex}: ${one.error}`, "bad");
         if (!bad.length) toast(steps.length ? "Schedule saved. The tag now shows what fits this moment." : "Schedule removed");

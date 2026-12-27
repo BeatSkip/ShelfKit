@@ -22,5 +22,6 @@
 USB: CDC-ACM, VID 0x0451 PID 0x16A8, no driver needed. Product string is `ShelfKit Juno (CC2531)` and the serial number is `JUNO-` plus the 16-hex-char IEEE address (`JUNO-00124B001CD4A8B5`), so each stick gets its own stable, clash-free COM port. The banner reads `board=a2 led=0 radio=cc2531 ch=25`. LEDs: green for 1/4 s at start-up, red only for a fault.
 Note: if the CC Debugger previously talked to a CC2510, press the **Reset** button on the CC Debugger housing after moving the ribbon cable onto Juno so it re-probes and reports `Chip:CC2531`.
 Before 1.3.0-96 a packet that arrived just as Juno began to send could spoil the next one, which was then passed on with wrong bytes at its end.
+Connecting one over USB, on a Raspberry Pi's pins or over Wi-Fi: [Connecting a hub](../hub/README.md).
 Side pins: wiring and limits are in the [Juno README](../../ShelfKit-Firmware/probes/juno/README.md#side-pins-uart). Simulated only, not yet tried on a stick.
 A CC2531 cannot talk to Io: the CC2510 uses MSK, not O-QPSK.

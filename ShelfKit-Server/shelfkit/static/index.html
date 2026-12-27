@@ -9,7 +9,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=JetBrains+Mono:wght@400;500;700&amp;display=swap">
-  <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="./style.css">
   <script>
     /* Pick the theme before the first paint: ?theme=dark|light wins (handy for a
      * screenshot or a link), then the saved choice, then whatever the OS prefers.
@@ -76,6 +76,9 @@
     </nav>
 
     <div class="side-foot">
+      <a class="link-state" id="update-notice" href="#settings" hidden>
+        <span class="mark s-online"></span><span id="update-notice-text"></span>
+      </a>
       <a class="link-state" id="link-state" href="#hub">
         <span class="mark" id="link-mark"></span><span id="link-text">Hub</span>
       </a>
@@ -477,7 +480,7 @@
         <p class="screen-note" id="hubs-summary"></p>
         <span class="grow"></span>
         <button id="copy-logs" class="quiet" type="button">Copy logs</button>
-        <a id="save-log" class="button quiet" href="/api/log" download="shelfkit-log.txt">Save log</a>
+        <a id="save-log" class="button quiet" href="./api/log" download="shelfkit-log.txt">Save log</a>
         <button id="hubs-connect" type="button"
                 title="Open every enabled hub, check that it answers, and reset it if it doesn't">Connect all</button>
         <button id="hubs-add" class="primary" type="button"
@@ -554,6 +557,24 @@
 
             <div class="hub-tab" data-hubtab="overview">
               <div class="rows" id="hub-rows"></div>
+              <section class="hub-section" id="hub-wire" aria-labelledby="hub-wire-title" hidden>
+                <h3 id="hub-wire-title">Firmware over the Raspberry Pi's pins</h3>
+                <p class="hint">Writes the bootloader and the Galileo firmware over the debug wire (AXSDB), without an
+                  adapter. A new board needs this once, and it also repairs one that no longer starts. It erases what is
+                  on the board, and probably takes some minutes. To update a hub that works, the serial bootloader on the
+                  <a href="#flash">Flash screen</a> is much faster.</p>
+                <p class="hint" id="hub-wire-pins"></p>
+                <p class="warning" id="hub-wire-problem" hidden></p>
+                <label class="field-inline">Firmware
+                  <select id="hub-wire-file"></select>
+                </label>
+                <div class="row">
+                  <button id="hub-wire-check" type="button" title="Only looks whether the chip answers. Nothing is written.">Check the wiring</button>
+                  <button id="hub-wire-flash" class="primary" type="button">Write firmware</button>
+                  <button id="hub-wire-stop" type="button" hidden>Stop</button>
+                </div>
+                <p id="hub-wire-status" class="hint" role="status"></p>
+              </section>
               <section class="hub-section" id="hub-caps-section" aria-labelledby="caps-title">
                 <h3 id="caps-title">Firmware features</h3>
                 <p class="dim" id="hub-banner"></p>
@@ -701,7 +722,7 @@
             <span><i class="key is-idle"></i>Not running</span>
           </span>
           <span class="grow"></span>
-          <a class="button quiet" href="/inkapps.html">Layout playground</a>
+          <a class="button quiet" href="./inkapps.html">Layout playground</a>
           <button id="apps-reload" type="button"
                   title="Import every app in inkapps/ again, to pick up changes to their files">Reload apps</button>
           <button id="apps-install" type="button" title="Install an app from a git repository, such as one on GitHub">Install from link</button>
@@ -817,6 +838,7 @@
         <button type="button" role="tab" data-tab="smarthome">Smart home</button>
         <button type="button" role="tab" data-tab="ai">AI services</button>
         <button type="button" role="tab" data-tab="develop">Develop</button>
+        <button type="button" role="tab" data-tab="updates">Updates</button>
       </div>
 
       <div class="settings-body">
@@ -1014,13 +1036,34 @@
         </form>
       </section>
 
+      <section class="setting-group settings" data-tab="updates" aria-labelledby="set-updates">
+        <h2 id="set-updates">Updates</h2>
+        <p><strong>This server:</strong> <span id="up-now"></span></p>
+        <p><strong>Newest release:</strong> <span id="up-latest"></span>
+          <a id="up-link" target="_blank" rel="noopener" hidden>On GitHub</a></p>
+        <details id="up-notes" hidden>
+          <summary>What is new</summary>
+          <pre id="up-notes-text" class="up-notes"></pre>
+        </details>
+        <div class="row">
+          <button id="up-install" class="primary" type="button" hidden>Install</button>
+          <button id="up-check" type="button">Check now</button>
+        </div>
+        <p id="up-state" class="hint" role="status"></p>
+        <label class="check"><input id="up-auto" type="checkbox"> Look for a new release once a day</label>
+        <p class="hint">Looking asks GitHub for the latest release and sends nothing about you or your tags. Nothing is
+          installed until you press the button. An update keeps a copy of the database, puts back apps you changed, and
+          restarts the server; waiting commands stay in the queue. If the new version does not start, the old one
+          comes back. The firmware on tags and hubs does not change.</p>
+      </section>
+
       <section class="setting-group settings" data-tab="aliases" aria-labelledby="set-aliases">
         <h2 id="set-aliases">Aliases, notes and shelf positions</h2>
         <p class="hint">A CSV with the columns hex_id, alias, notes, shelf and slot. Importing sets
           every tag in the file, including tags the hub hasn't heard yet, and a blank cell clears
           that field.</p>
         <div class="row">
-          <a id="aliases-export" class="button" href="/api/aliases.csv" download="shelfkit-aliases.csv">Export CSV</a>
+          <a id="aliases-export" class="button" href="./api/aliases.csv" download="shelfkit-aliases.csv">Export CSV</a>
           <button id="aliases-import" type="button">Import CSV</button>
           <input id="aliases-file" type="file" accept=".csv,text/csv" hidden>
         </div>
@@ -1295,14 +1338,47 @@
     <form id="add-hub-form" novalidate>
       <h2 id="add-hub-title">Add hub</h2>
       <p class="hint" id="add-hub-hint">Pick the serial port the hub is connected to. It opens right away, next to the hubs you have.</p>
+      <div id="add-hub-kind" class="add-hub-kind">
+        <label>Type of hub
+          <select id="add-hub-type"></select>
+        </label>
+        <div id="add-hub-info" class="add-hub-info" aria-live="polite">
+          <p id="add-hub-text"></p>
+          <p class="hint"><b>For</b> <span id="add-hub-tags"></span></p>
+          <details id="add-hub-wiring">
+            <summary>Wiring</summary>
+            <table><thead><tr><th>Hub</th><th>Raspberry Pi</th></tr></thead><tbody id="add-hub-wires"></tbody></table>
+          </details>
+          <p id="add-hub-setup" class="warning" hidden></p>
+        </div>
+        <label>Name
+          <input id="add-hub-name" type="text" maxlength="24" autocomplete="off" placeholder="Living room">
+        </label>
+      </div>
+      <div id="add-hub-bridge" class="setting-fields" hidden>
+        <label>Address of the Wi-Fi bridge
+          <input id="add-hub-host" type="text" spellcheck="false" autocomplete="off" placeholder="192.168.1.50 or hub.local">
+        </label>
+        <label>TCP port
+          <input id="add-hub-tcp" type="number" min="1" max="65535" step="1" inputmode="numeric">
+        </label>
+      </div>
       <div id="add-hub-ports" class="add-hub-ports" role="radiogroup" aria-label="Detected serial ports"></div>
-      <div class="setting-fields">
+      <div class="setting-fields" id="add-hub-serial">
         <label>Port
           <input id="add-hub-port" type="text" list="port-options" spellcheck="false"
                  autocomplete="off" placeholder="/dev/serial0 or COM4">
         </label>
-        <label>Baud
+        <label>Speed (baud)
           <input id="add-hub-baud" type="number" min="300" step="1" inputmode="numeric">
+        </label>
+      </div>
+      <div class="setting-fields" id="add-hub-pins" hidden>
+        <label>RESET on GPIO
+          <input id="add-hub-reset" type="text" spellcheck="false" autocomplete="off" placeholder="not wired">
+        </label>
+        <label>BOOT (PB3) on GPIO
+          <input id="add-hub-boot" type="text" spellcheck="false" autocomplete="off" placeholder="not wired">
         </label>
       </div>
       <p id="add-hub-error" class="warning" hidden></p>
@@ -1330,16 +1406,17 @@
   </dialog>
   <div id="newtag-cards" class="link-cards" role="region" aria-label="New tags and locks" aria-live="polite" hidden></div>
   <div id="toasts" class="toasts" aria-live="polite"></div>
-  <script src="/app.js"></script>
-  <script src="/diag.js"></script>
-  <script src="/diagfleet.js"></script>
-  <script src="/airefs.js"></script>
-  <script src="/aimodel.js"></script>
-  <script src="/apps.js"></script>
-  <script src="/codeedit.js"></script>
-  <script src="/develop.js"></script>
-  <script src="/integrations.js"></script>
-  <script src="/locks.js"></script>
-  <script src="/templates.js"></script>
+  <script src="./app.js"></script>
+  <script src="./diag.js"></script>
+  <script src="./diagfleet.js"></script>
+  <script src="./airefs.js"></script>
+  <script src="./aimodel.js"></script>
+  <script src="./apps.js"></script>
+  <script src="./codeedit.js"></script>
+  <script src="./develop.js"></script>
+  <script src="./integrations.js"></script>
+  <script src="./locks.js"></script>
+  <script src="./updates.js"></script>
+  <script src="./templates.js"></script>
 </body>
 </html>

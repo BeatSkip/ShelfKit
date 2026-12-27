@@ -34,6 +34,7 @@ NOT_HERE = (                # POST requests that can't work, or must not be offe
     (r"/api/dev/(settings|config)", KEYS),
     (r"/api/integrations/", OUTSIDE),
     (r"/api/inkapps/(install|update)", OUTSIDE),
+    (r"/api/updates/", OUTSIDE),
     (r"/api/(flash|gpio|hubs/add)", "Not in the demo: there is no USB port or cable here."),
 )
 SAVED = "tags.json"         # the tags and hubs themselves; the rest is the server's own files

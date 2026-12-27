@@ -91,7 +91,7 @@ function linkButton(label, cls, action) {
 }
 
 async function linkTag(hex) {
-  const reply = await postJSON("/api/tags/add", { id: hex, lock: true });
+  const reply = await postJSON("api/tags/add", { id: hex, lock: true });
   if (!reply.queued) {
     toast(`${hex} is on your shelf, but not locked: its firmware is older than 1.2.0-92 or not known yet.`);
   }
@@ -99,7 +99,7 @@ async function linkTag(hex) {
 }
 
 async function compareCode(hex, match) {
-  const reply = await postJSON(`/api/tags/${hex}/lock/code`, { match });
+  const reply = await postJSON(`api/tags/${hex}/lock/code`, { match });
   if (!reply.result.ok) toast(reply.result.error, "bad");
   else if (!match) toast(`${hex} was not locked. Something else may be answering for it: try again closer to the hub.`, "bad");
   render(reply.state);
@@ -126,7 +126,7 @@ function fillCard(node, { hex, key, other, failed, more }) {
     actions.append(
       linkButton("Link", "primary", () => linkTag(hex)),
       linkButton("Not mine", "", async () => {
-        const reply = await postJSON("/api/tags/ignore", { id: hex });
+        const reply = await postJSON("api/tags/ignore", { id: hex });
         render(reply.state);
       }),
       linkButton("Later", "quiet", async () => putOff(hex)));
@@ -135,7 +135,7 @@ function fillCard(node, { hex, key, other, failed, more }) {
     text.textContent = `Locking it did not work: ${failed.error || "it stopped"}.`;
     actions.append(
       linkButton("Try again", "primary", async () => {
-        const reply = await postJSON(`/api/tags/${hex}/lock`, {});
+        const reply = await postJSON(`api/tags/${hex}/lock`, {});
         if (reply.result && !reply.result.ok) throw new Error(reply.result.error);
         if (reply.state) render(reply.state);
       }),
@@ -223,7 +223,7 @@ lockUi.button.addEventListener("click", () => {
 
 lockUi.show.addEventListener("click", async () => {
   try {
-    const { code } = await getJSON("/api/keys/recovery");
+    const { code } = await getJSON("api/keys/recovery");
     setText(lockUi.shown, code);
     lockUi.shown.hidden = false;
   } catch (err) {
@@ -234,7 +234,7 @@ lockUi.show.addEventListener("click", async () => {
 
 lockUi.use.addEventListener("click", async () => {
   try {
-    const reply = await postJSON("/api/keys/recovery", { code: lockUi.input.value });
+    const reply = await postJSON("api/keys/recovery", { code: lockUi.input.value });
     setText(lockUi.msg, reply.ok
       ? "Accepted. Each locked tag is recognised at its next change." : reply.error);
     if (reply.ok) lockUi.input.value = "";

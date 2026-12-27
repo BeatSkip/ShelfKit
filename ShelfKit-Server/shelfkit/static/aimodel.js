@@ -145,7 +145,7 @@
     const mine = menu;
     place();
     try {
-      data = await api("/api/ai/choices");
+      data = await api("api/ai/choices");
     } catch (err) {
       if (menu === mine) menu.replaceChildren(el("p", "warning", err.message));
       return;
@@ -244,7 +244,7 @@
       const on = starred(service.id, id);
       const star = iconButton(`ai-star${on ? " on" : ""}`, STAR,
         `${on ? "Remove from" : "Add to"} favourites: ${fullName(id, service)}`,
-        () => update("/api/ai/favourite", { provider: service.id, model: id, on: !on }));
+        () => update("api/ai/favourite", { provider: service.id, model: id, on: !on }));
       star.dataset.key = `star ${service.id} ${id}`;
       row.append(pick, star);
       if (i < 9) row.append(el("kbd", null, `Ctrl+${i + 1}`));
@@ -293,8 +293,8 @@
     note = "";
     fill();
     try {
-      await api("/api/ai/models", { provider: service });
-      data = await api("/api/ai/choices");
+      await api("api/ai/models", { provider: service });
+      data = await api("api/ai/choices");
     } catch (err) { note = err.message; }
     busy = "";
     if (menu?.querySelector(".ai-rail")) fill();
@@ -309,7 +309,7 @@
   async function choose(change) {
     note = "";
     try {
-      data = await api("/api/ai/choose", change);
+      data = await api("api/ai/choose", change);
       set(data.current);
     } catch (err) { note = err.message; }
     if (!menu) return;

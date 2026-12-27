@@ -50,6 +50,8 @@ how to flash each board: `Documentation/fleet/<name>.md`. Tags are named by a 4-
 | `ShelfKit-Server/inkapps/` | the apps themselves |
 | `ShelfKit-Firmware/common/shelflink/`, `common/shelfkey/` | the radio protocol shared by all tags and hubs; a tag's lock: `Documentation/wireless-security.md` |
 | `ShelfKit-Firmware/tooling/` | build, flash and update scripts |
+| `install.sh`, `ShelfKit-Server/shelfkit/updates.py` | the installer for Linux, and updates from the page that use it |
+| `ShelfKit-Server/shelfkit/hub_types.py` | the kinds of hub Add hub offers: `Documentation/hub/README.md` |
 | `Demo/` | the demo in the browser, with simulated tags and hubs: `Demo/README.md` |
 | `Release/` | built firmware, not in git |
 | `Documentation/` | everything else; the index is at the end of `README.md` |
@@ -78,6 +80,7 @@ Tests are plain scripts, not pytest, and need no hardware. On Linux it is `.venv
 - Never restore `version.json` or `build-log.md` from git: tags in use carry those numbers.
 - Never send a `-full-` image over the air or through the serial bootloader. It is for a first flash only.
 - A hub and its tags must keep the same radio settings (band and profile): change them together.
+- Addresses in the page are relative (`api/state`, not `/api/state`): it also runs under `/shelfkit`.
 - Commands to a tag go through `App._send_frame`/`_send_batch`: those seal them when the tag is locked. The key exchange must stay
   the same in `common/shelfkey/tagkey.c` and `shelfkit/tagkeys.py`.
 - 868/915 MHz is a setting of Europa, Callisto and Galileo. `build-all.py --band eu|us` sets the default.

@@ -23,18 +23,18 @@ def _load_tooling():
     return client_mod, image_mod, protocol_mod, SerialTransport
 
 
-def run_flash(flasher, port: str, file: Path, *, loader=_load_tooling, open_transport=None,
+def run_flash(flasher, port: str, file: Path | None, *, loader=_load_tooling, open_transport=None,
               adapter: str = "RP2350") -> tuple[str, str | None]:
     """Run one normal-unlock, page-based flash and return ``(result, error)``.
 
     ``open_transport()`` makes the transport; without it that is the RP2350's serial port.
-    ``port`` and ``adapter`` only name the way in, for the messages."""
+    ``port`` and ``adapter`` only name the way in, for the messages. Without a ``file`` it only
+    connects, says what it found and lets the target run again: nothing is written."""
     transport = None
     client = None
     try:
         client_mod, image_mod, p, transport_class = loader()
-        file = Path(file)
-        sparse = image_mod.parse_intel_hex(file.read_text(encoding="ascii"))
+        sparse = image_mod.parse_intel_hex(Path(file).read_text(encoding="ascii")) if file else {}
         if any(address >= p.CALIBRATION_PAGE for address in sparse):
             return "failed", f"The {adapter} server flasher never writes the calibration page"
         dense = {address: sparse.get(address, 0xFF) for address in range(p.CALIBRATION_PAGE)}
@@ -53,6 +53,13 @@ def run_flash(flasher, port: str, file: Path, *, loader=_load_tooling, open_tran
         flasher._say(f"Connected to AX8052 through {port}; adapter response {version.hex()}")
 
         calibration = client.read_memory("code", p.CALIBRATION_PAGE, p.FLASH_PAGE_SIZE)
+        if file is None:
+            if client.read_memory("code", p.CALIBRATION_PAGE, p.FLASH_PAGE_SIZE) != calibration:
+                raise RuntimeError("Two reads of the same page differ: check the wires, and keep them short")
+            client.reset_pulse()
+            client.run()
+            flasher._step("connect", "running", f"AX8052 {version.hex()}, two reads of a page are equal")
+            return "ok", None
         preflight: dict[int, bytes] = {}
         for index, page in enumerate(pages, 1):
             if flasher._cancel.is_set():

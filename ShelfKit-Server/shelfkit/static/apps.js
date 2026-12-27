@@ -94,8 +94,8 @@
     const mine = ++A.seq;
     try {
       const [list] = await Promise.all([
-        api("/api/inkapps"),
-        A.icons ? null : api("/api/layout/icons").then((r) => { A.icons = r.icons; }).catch(() => { A.icons = {}; }),
+        api("api/inkapps"),
+        A.icons ? null : api("api/layout/icons").then((r) => { A.icons = r.icons; }).catch(() => { A.icons = {}; }),
       ]);
       if (mine !== A.seq) return;
       A.list = list;
@@ -104,8 +104,8 @@
       if (A.view) {
         const app = encodeURIComponent(A.view);
         const [data, log] = await Promise.all([
-          api(`/api/inkapps/data?app=${app}`).catch(() => null),
-          api(`/api/inkapps/log?app=${app}`).catch(() => ({ log: [] })),
+          api(`api/inkapps/data?app=${app}`).catch(() => null),
+          api(`api/inkapps/log?app=${app}`).catch(() => ({ log: [] })),
         ]);
         if (mine !== A.seq) return;
         A.data = data;
@@ -147,7 +147,7 @@
     if (A.list) A.list.grid = grid;
     clearTimeout(saveTimer);
     saveTimer = setTimeout(() => {
-      api("/api/inkapps/grid", { grid }).catch((err) => toast(`The layout was not saved: ${err.message}`, true));
+      api("api/inkapps/grid", { grid }).catch((err) => toast(`The layout was not saved: ${err.message}`, true));
     }, 300);
   }
 
@@ -516,7 +516,7 @@
     const b = binding(tag);
     const key = [id, tag, b && b.last_push_at, A.bump].join("|");
     if (A.sizes && A.sizes.key === key) return A.sizes.list;
-    const r = await api(`/api/inkapps/sizes?app=${encodeURIComponent(id)}&tag=${tag}`).catch(() => null);
+    const r = await api(`api/inkapps/sizes?app=${encodeURIComponent(id)}&tag=${tag}`).catch(() => null);
     if (r) A.sizes = { app: id, key, list: r.sizes };
     return r && r.sizes;
   }
@@ -700,7 +700,7 @@
     $("apps-install-url").focus();
     $("apps-install-form").addEventListener("submit", async (event) => {
       event.preventDefault();
-      const r = await fetching($("apps-install-look"), "Looking…", "/api/inkapps/install/look", { url: $("apps-install-url").value });
+      const r = await fetching($("apps-install-look"), "Looking…", "api/inkapps/install/look", { url: $("apps-install-url").value });
       if (r && !$("apps-sheet").hidden) pickInstall(r);
     });
   }
@@ -723,7 +723,7 @@
       <div class="apps-sheet-actions"><button type="button" data-x>Close</button></div>`, async (event) => {
       const b = event.target.closest("[data-install]");
       if (!b) return;
-      const r = await fetching(b, "Installing…", "/api/inkapps/install", { job: found.job, app: b.dataset.install });
+      const r = await fetching(b, "Installing…", "api/inkapps/install", { job: found.job, app: b.dataset.install });
       if (!r) return;
       closeSheet();
       toast("Installed, and disabled for now. Enable it when you are happy with it.");
@@ -733,7 +733,7 @@
   }
 
   async function askUpdate(id, button) {
-    const r = await fetching(button, "Checking…", "/api/inkapps/update/check", { app: id });
+    const r = await fetching(button, "Checking…", "api/inkapps/update/check", { app: id });
     if (!r || A.view !== id) return;
     if (r.current) { toast("This is the newest version."); return; }
     const a = appOf(id);
@@ -752,7 +752,7 @@
         <button type="button" class="primary" data-ok>Update</button></div>`, async (event) => {
       const ok = event.target.closest("[data-ok]");
       if (!ok) return;
-      const u = await fetching(ok, "Updating…", "/api/inkapps/update", { job: r.job });
+      const u = await fetching(ok, "Updating…", "api/inkapps/update", { job: r.job });
       if (!u) return;
       closeSheet();
       toast(u.error ? `Updated, but it did not load: ${u.error}. The old version is a checkpoint on the Develop screen.`
@@ -774,7 +774,7 @@
         <button type="button" class="danger armed" data-ok>Remove app</button></div>`, async (event) => {
       const ok = event.target.closest("[data-ok]");
       if (!ok) return;
-      const r = await fetching(ok, "Removing…", "/api/inkapps/remove", { app: id });
+      const r = await fetching(ok, "Removing…", "api/inkapps/remove", { app: id });
       if (!r) { load(); return; }
       closeSheet();
       A.items = A.items.filter((x) => x !== id);
@@ -789,7 +789,7 @@
   async function showCode(app) {
     const a = appOf(app);
     try {
-      const src = await api(`/api/inkapps/source?app=${encodeURIComponent(app)}`);
+      const src = await api(`api/inkapps/source?app=${encodeURIComponent(app)}`);
       const files = src.files.map((f, i) => `<details class="tool" ${i === 0 ? "open" : ""}>
         <summary>${esc(f.name)}</summary><pre class="json wiz-code">${esc(f.text)}</pre></details>`).join("")
         || '<p class="hint">No text files in the folder.</p>';
@@ -820,7 +820,7 @@
       const slot = `shot-${hex}`;
       if (A.previewKeys[slot] !== key) {
         A.previewKeys[slot] = key;
-        img.src = `/api/inkapps/preview.png?app=${encodeURIComponent(a.id)}&tag=${hex}&display=${display}&v=${A.bump}-${Date.now()}`;
+        img.src = `api/inkapps/preview.png?app=${encodeURIComponent(a.id)}&tag=${hex}&display=${display}&v=${A.bump}-${Date.now()}`;
       }
     }
     loadSizes(a.id).then(() => {
@@ -1013,7 +1013,7 @@
       if (p) { pick = p.dataset.pick; draw(); $("apps-sheet").querySelector(`[data-pick="${pick}"]`)?.focus(); return; }
       if (event.target.closest("[data-ok]")) {
         closeSheet();
-        const r = await act(null, "/api/inkapps/bind", { tag: pick, app: id }, () => { A.tag[id] = pick; });
+        const r = await act(null, "api/inkapps/bind", { tag: pick, app: id }, () => { A.tag[id] = pick; });
         if (!A.view) toast(r.bad ? r.text : `${a.title} on ${tagName(pick)}: ${r.text}`, r.bad);
       }
     });
@@ -1057,7 +1057,7 @@
       closeSheet();
       const rest = a.sets.filter((set) => set !== was).map((set) => set.filter((hex) => undo || !picks.includes(hex)))
         .filter((set) => set.length > 1);
-      const r = await act(null, "/api/inkapps/sets", { app: id, sets: undo ? rest : [...rest, picks] },
+      const r = await act(null, "api/inkapps/sets", { app: id, sets: undo ? rest : [...rest, picks] },
         () => { if (!undo) A.tag[id] = picks[0]; });
       toast(r.bad ? r.text : undo ? "Unlinked. Each tag goes on by itself." : `${picks.length} tags are one view now.`, r.bad);
     });
@@ -1075,7 +1075,7 @@
         <button type="button" class="danger armed" data-ok>Stop</button></div>`, async (event) => {
       if (!event.target.closest("[data-ok]")) return;
       closeSheet();
-      for (const hex of tags) await api("/api/inkapps/unbind", { tag: hex, redraw: tags.length === 1 }).catch((err) => toast(err.message, true));
+      for (const hex of tags) await api("api/inkapps/unbind", { tag: hex, redraw: tags.length === 1 }).catch((err) => toast(err.message, true));
       A.msg = { text: `Stopped on ${tags.join(", ")}.`, bad: false };
       A.shape = "";
       await load();
@@ -1085,7 +1085,7 @@
   async function disable(id) {
     const title = appOf(id) ? appOf(id).title : id;
     try {
-      const r = await api("/api/inkapps/disable", { app: id });
+      const r = await api("api/inkapps/disable", { app: id });
       if (!r.ok) throw new Error(r.error);
       A.items = A.items.filter((x) => x !== id);
       A.items.forEach((x) => { if (isGroup(x)) x.apps = x.apps.filter((k) => k !== id); });
@@ -1113,7 +1113,7 @@
 
   async function enable(id) {
     try {
-      const r = await api("/api/inkapps/enable", { app: id });
+      const r = await api("api/inkapps/enable", { app: id });
       if (!r.ok) throw new Error(r.error);
       A.items = A.items.filter((x) => x !== id);
       A.items.push(id);
@@ -1617,7 +1617,7 @@
     button.disabled = true;
     try {
       if (W.step === 2) {                        // the review shows what the server would write
-        const r = await api("/api/inkapps/create", { ...spec(), dry_run: true });
+        const r = await api("api/inkapps/create", { ...spec(), dry_run: true });
         if (!r.ok) throw new Error(r.error);
         W.files = r.files;
       }
@@ -1627,7 +1627,7 @@
         $("apps-wizard-panel").querySelector("[data-next]")?.focus();
         return;
       }
-      const r = await api("/api/inkapps/create", spec());
+      const r = await api("api/inkapps/create", spec());
       if (!r.ok) throw new Error(r.error);
       A.items.push(r.id);
       saveGrid();
@@ -1678,7 +1678,7 @@
     event.preventDefault();
     const config = settingValues(event.target);
     if (!config) return;
-    act(event.target.querySelector("button"), "/api/inkapps/config", { tag: A.tag[A.view], config });
+    act(event.target.querySelector("button"), "api/inkapps/config", { tag: A.tag[A.view], config });
   });
 
   $("apps-rail").addEventListener("click", (event) => {
@@ -1712,7 +1712,7 @@
     const select = event.target;
     select.disabled = true;
     try {
-      const r = await api("/api/inkapps/orientation", { app, orientation: event.target.value });
+      const r = await api("api/inkapps/orientation", { app, orientation: event.target.value });
       if (r.error) toast(r.error, true);
       else toast(r.pushed ? `Now ${r.orientation}: ${plural(r.pushed, "tag gets", "tags get")} the new screen at the next check-in`
         : `Now ${r.orientation}`);
@@ -1763,21 +1763,21 @@
       A.show[app] = "";
       A.msg = null;
       renderApps();
-    } else if (b.dataset.refresh) act(b, "/api/inkapps/refresh", { tag: b.dataset.refresh });
+    } else if (b.dataset.refresh) act(b, "api/inkapps/refresh", { tag: b.dataset.refresh });
     else if (b.dataset.stop) askStop(app, b.dataset.stop);
-    else if (b.dataset.act) act(b, "/api/inkapps/action", { tag, action: b.dataset.act });
+    else if (b.dataset.act) act(b, "api/inkapps/action", { tag, action: b.dataset.act });
     else if (b.dataset.send) {
       const input = b.parentElement.querySelector("[data-text]");
-      act(b, "/api/inkapps/action", { tag, action: b.dataset.send, value: input.value });
-    } else if (b.matches("[data-open]")) act(b, "/api/inkapps/open", { tag });
-    else if (b.dataset.nfc) act(b, `/api/tags/${b.dataset.nfc}/nfc`, {});
+      act(b, "api/inkapps/action", { tag, action: b.dataset.send, value: input.value });
+    } else if (b.matches("[data-open]")) act(b, "api/inkapps/open", { tag });
+    else if (b.dataset.nfc) act(b, `api/tags/${b.dataset.nfc}/nfc`, {});
   });
 
   $("apps-reload").addEventListener("click", async () => {
     const b = $("apps-reload");
     b.disabled = true;
     try {
-      await api("/api/inkapps/reload", {});
+      await api("api/inkapps/reload", {});
       A.shape = "";
       A.homeShape = "";
       A.bump += 1;

@@ -219,6 +219,27 @@ address).
 
 ## Getting started
 
+### On a Raspberry Pi or other Linux computer
+
+One line installs the newest release, asks a few questions, and starts ShelfKit with the computer:
+
+```
+curl -fsSL https://raw.githubusercontent.com/BeatSkip/ShelfKit/main/install.sh | bash
+```
+
+- **It asks** which version, folder and address you want, which USB ports are hubs, and whether hubs are wired to a
+  Pi's own pins. Enter takes the usual answer; `bash -s -- --yes` instead of `bash` asks nothing.
+- **The address** can be `http://<name>.local:8765`, `http://<name>.local`, or `http://<name>.local/shelfkit`. When another
+  web server already has port 80, it prints the lines that server needs. Behind a reverse proxy of your own, take a
+  bare port.
+- **Needs** Python 3.10 or newer and systemd. On Debian, Ubuntu and Raspberry Pi OS (Bookworm or newer) it installs
+  what is missing; elsewhere it tells you what to install.
+- **Afterwards** there is the command `shelfkit`: `status`, `logs`, `restart`, `update`, `configure`, `uninstall`.
+- **Updates:** the page says when there is a new release, and installs it when you press the button
+  (**Settings > Updates**). When the new version doesn't start, the old one comes back.
+
+Tested on Debian 13 on a PC, not yet on a real Raspberry Pi. On Windows, or to work on the code, follow the steps below.
+
 ### 0. Check your computer
 
 ```
@@ -285,7 +306,7 @@ puts it elsewhere.
 Tag pages are served on the same port as everything else, at `/tag/<ID>`. To reach them from a
 phone:
 
-1. Put a reverse proxy in front and **forward only `/tag/`** (and the legacy `/t/`). The rest of
+1. For phones outside your own network, put a reverse proxy in front and **forward only `/tag/`** (and the legacy `/t/`). The rest of
    the port is the admin page, which can flash chips and drive serial ports.
 2. Enter the proxy's address under **Settings › Address phones use**. The Apps screen then shows
    each tag's exact link.
@@ -305,7 +326,7 @@ without the page.
 `Release/` is git-ignored build output, so a release is a git tag plus the HEX and UF2 files on GitHub:
 
 ```bash
-git tag -a v1.2.0 -m "ShelfKit 1.2.0" && git push origin main v1.2.0
+git tag -a v1.2.0 -m "ShelfKit 1.2.0" && git push origin main v1.2.0      # vX.Y.Z: installs look for that
 gh release create v1.2.0 <files> --title "ShelfKit 1.2.0" --notes-file notes.md
 ```
 
@@ -313,6 +334,8 @@ gh release create v1.2.0 <files> --title "ShelfKit 1.2.0" --notes-file notes.md
   a board that did not change keeps its older build.
 - Attach the files that ran on hardware, not a fresh build: SDCC's output differs by a few bytes from run to run.
 - Add a `-full-` bundle for each tag (bootloader and app, for the first flash) and `SHA256SUMS.txt`. The `.map` files stay out.
+- Servers made by `install.sh` offer the release GitHub calls "latest" to their owner within a day, and check the
+  firmware files against `SHA256SUMS.txt`.
 
 ## Repository layout
 
@@ -342,6 +365,7 @@ web pages are the app.
 | Document | Contents |
 |---|---|
 | [AGENTS.md](AGENTS.md) | For AI agents: boards, rules, where things are, and the `shelfkit` MCP that controls the running server |
+| [hub/README.md](Documentation/hub/README.md) | Connecting a hub: over USB, on a Raspberry Pi's pins, or over Wi-Fi |
 | [InkServices.md](Documentation/InkServices.md) | The apps vision: what InkServices are for, the app ideas |
 | [InkLayout.md](Documentation/InkLayout.md) | The layout language, renderer, skill file and status |
 | [templates.md](Documentation/templates.md) | Labels without code: variables, lists, rules, pictures, several sizes, schedules, export |

@@ -1074,6 +1074,17 @@ tr.failed .state-word, tr.failed .detail { color: var(--red); font-weight: 500; 
 .add-hub { width: min(480px, calc(100vw - 32px)); padding: 20px 22px; border: 1px solid var(--rule); border-radius: var(--radius); background: var(--surface); color: var(--ink); box-shadow: 0 18px 40px -18px rgba(0, 0, 0, 0.45); }
 .add-hub::backdrop { background: rgba(0, 0, 0, 0.35); }
 .add-hub h2 { margin: 0 0 6px; }
+.add-hub { max-height: calc(100dvh - 32px); overflow-y: auto; }
+.add-hub-kind { display: grid; gap: 12px; margin: 12px 0; }
+.add-hub-kind[hidden] { display: none; }
+.add-hub-kind > label { display: grid; gap: 5px; }
+.add-hub-kind select, .add-hub-kind input { width: 100%; }
+.add-hub-info { padding: 10px 12px; border-left: 3px solid var(--rule); background: var(--raised); border-radius: var(--radius); }
+.add-hub-info p { margin: 0 0 6px; }
+.add-hub-info table { width: 100%; margin-top: 6px; border-collapse: collapse; }
+.add-hub-info th, .add-hub-info td { padding: 3px 8px 3px 0; text-align: left; }
+#hub-wire-file { width: min(520px, 100%); max-width: none; }
+#hub-wire .row { margin: 12px 0 8px; gap: 8px; }
 .add-hub-ports { display: grid; gap: 2px; margin: 12px 0 14px; max-height: 240px; overflow-y: auto; }
 .add-hub-port { display: grid; grid-template-columns: auto 1fr; column-gap: 10px; align-items: center; padding: 7px 8px; border-radius: var(--radius); cursor: pointer; }
 .add-hub-port:hover { background: var(--raised); }
@@ -2597,3 +2608,6 @@ button.tpl-shot:hover:not(:disabled) { background: var(--case); border-color: va
 .tpl-days { display: flex; gap: 3px; }
 .tpl-days button { min-width: 34px; min-height: 32px; padding: 0 4px; font-size: var(--t-small); }
 .tpl-days button.on { background: var(--ink); color: var(--surface); border-color: var(--ink); }
+
+/* Settings > Updates */
+.up-notes { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 24rem; overflow: auto; font: inherit; }

@@ -29,6 +29,8 @@ ShelfKit-Server/
     flasher.py             the Flash screen: vendor AXSDB, AXSDB (RP2350 or Pi GPIO) and serial programming
     rp2350.py              the in-process AXSDB flash runner
     axsdb_gpio.py          AXSDB on a Raspberry Pi's own GPIO pins
+    hub_types.py           the kinds of hub Add hub offers, with their usual settings
+    updates.py             a new release on GitHub: finding it, installing it, going back
     service_image.py       the service label a tag can be told to show
     hub_display.py         the connected-tags list on the hub's own panel
     stats_image.py         the host-stats picture (hubhost.py show / stats)
@@ -87,6 +89,35 @@ machines on your LAN can open it at `http://<this PC's IP>:8765/`; the startup l
 address. It can drive serial ports and flash tags, so keep it off untrusted networks, or pass
 `--host 127.0.0.1` to allow only this machine. Windows may ask to let Python through the firewall.
 
+### At another address, or behind a web server
+
+`--base-path /shelfkit` serves the page at `http://<name>/shelfkit/` as well as at `/`, and puts the path in the
+tags' links. All addresses in the page are relative, so a web server in front may take the path off or leave
+it on. For nginx:
+
+```
+location = /shelfkit { return 301 /shelfkit/; }
+location /shelfkit/ {
+    proxy_pass http://127.0.0.1:8765;
+    proxy_set_header Host $http_host;
+    proxy_set_header X-Forwarded-For $remote_addr;
+}
+```
+
+The `Host` line matters: a POST whose `Origin` is not this host is refused. This is the whole admin page, which has no
+login, so do this on your own network only. For the internet, forward only `/tag/`.
+
+### As a service, and updates
+
+[`install.sh`](../install.sh) makes a systemd service (`shelfkit.service`) with the settings in `/etc/shelfkit.conf`.
+`--open-hubs` (or `SHELFKIT_OPEN_HUBS=1`, which the service has) opens every hub you added when the server
+starts, and keeps trying one whose port is not there yet.
+
+**Settings > Updates** looks at the newest GitHub release once a day (`update_check`), and installs it when you press
+the button. That works only in a folder `install.sh` made; a clone is yours to `git pull`. It keeps a copy
+of the database (`data/before-update-shelfkit.db`), puts files you changed back, and goes back to the old version when the
+new one doesn't start. The code is `shelfkit/updates.py`; the work is done by `install.sh --code-only`.
+
 ### Opening the ports
 
 Two ways:
@@ -141,9 +172,10 @@ there read-only. `GET/POST /api/gpio` is the same thing over HTTP.
 **Hubs > (the hub) > Remove hub** closes its port, forgets the port and frees its GPIO pins. Tags,
 aliases and the queue stay. The removal is kept across restarts, even when the command line names
 a port for the hub (`hub=/dev/serial0` in a service file), so a removed hub doesn't come back on
-its own. **Add hub** (top of the Hubs screen, or on Fleet when there is no hub) opens a dialog
-with the detected serial ports, `/dev/serial0` included on a Raspberry Pi. Pick one, or type it,
-and the port opens straight away; a port that won't open adds nothing and says why.
+its own. **Add hub** (top of the Hubs screen, or on Fleet when there is no hub) first asks for the type of
+hub: Galileo or Juno, each on USB, on a Raspberry Pi's own pins or over Wi-Fi, Voyager, or another one. It explains
+the type and fills in the usual port, speed, name and pins. The port opens straight away; one that won't open
+adds nothing and says why. Wiring and the Wi-Fi bridge: [Connecting a hub](../Documentation/hub/README.md).
 
 **Rename** on a hub's page gives it a name of your own ("Living room"), up to 24 characters, shown
 wherever the page shows the hub. Empty brings back the board's name. The log and the command line keep
@@ -186,7 +218,7 @@ and colours of every image, so the inspector shows it with its source, and `/api
 Io's panel is known but images for it are refused: its encoding is not written yet.
 
 `/api/state` lists them under `hubs`; `hub`, `hub_caps` and `airtime` are still the primary hub's.
-`POST /api/hubs/add {"port": "COM5"}` adds one, `POST /api/hubs/order {"keys": ["b", "a"]}` orders them,
+`POST /api/hubs/add {"port": "COM5"}` adds one (with a `type` from `GET /api/hubs/types` also its name, pins or network address), `POST /api/hubs/order {"keys": ["b", "a"]}` orders them,
 `POST /api/pane/<key>/enable {"enabled": false}` disables one, and `POST /api/hubs/connect` is Connect all
 (its progress is `hub_connect` in the state).
 
@@ -306,7 +338,10 @@ On a Raspberry Pi there is a fourth method, **Raspberry Pi GPIO**: the RP2350 AX
 with the target wired to the Pi's own header, so no port to pick. Wiring (and
 `--axsdb-pins` to change it), the helper to build first, speed estimates and limits:
 [Without the adapter](../ShelfKit-Firmware/telescopes/axsdb/README.md#without-the-adapter-raspberry-pi-gpio).
-It refuses pins that **Settings > Raspberry Pi GPIO** gives a hub. It has never run on real hardware.
+It refuses pins that **Settings > Raspberry Pi GPIO** gives a hub, except the hub on the debug wire itself: its RESET and
+BOOT are the same two wires (GPIO5 and GPIO6), so its port and pins are let go for the flash. Such a hub has the same
+thing on its own page, **Overview > Firmware over the Raspberry Pi's pins**, with a check of the wiring that
+writes nothing. It has never run on real hardware.
 
 Only one flash runs at a time. The vendor **debugger** never touches the hub. An **RP2350 AXSDB** or
 **serial** flash through a port not used by a hub runs beside whatever the hub is doing; only a flash
@@ -336,6 +371,7 @@ the reason and changes nothing. The code is in `shelfkit/prefs.py`.
 ```
 GET  /api/flash          the flash state and its output, plus the .hex files in Release/
 POST /api/flash          {"method": "debugger"|"rp2350"|"gpio"|"serial", "path": "...hex", "port": "COM16", "pane": "tag", "allow_partial": false}
+                         over "gpio" also "bootloader": true (add the newest one to an application) and "check": true (only look)
 POST /api/flash/cancel   stop it
 ```
 

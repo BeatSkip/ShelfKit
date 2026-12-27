@@ -18,6 +18,8 @@
 | **Units** | Galileo (one) |
 | **Skill / deep docs** | `axsem-expert` skill; [`probes/galileo/README.md`](../../ShelfKit-Firmware/probes/galileo/README.md) (host protocol, banner flags, memory) |
 
+Connecting one over USB, on a Raspberry Pi's pins or over Wi-Fi: [Connecting a hub](../hub/README.md).
+
 The host protocol in full: windows (`N`), multicast (`M`), un-arm (`U`), one-shot wait (`W`),
 radio profiles (`F`) and fast UART (`H4`/`H1`). The other hubs implement the base set
 (`P V Q L G S B`) and say what they support in their banner.

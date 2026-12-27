@@ -110,7 +110,7 @@
 
   // ── loading ──────────────────────────────────────────────────────────────
   async function loadApps() {
-    const r = await api("/api/inkapps");
+    const r = await api("api/inkapps");
     D.apps = r.apps.filter((a) => !a.disabled);
     D.displays = r.displays;
     D.owned = r.displays.filter((d) => r.tags.some((t) => t.display === d.id));
@@ -140,10 +140,10 @@
     if (!D.app) { renderAll(); return; }
     const app = D.app;
     const [files, cps, hist, log] = await Promise.all([
-      api(`/api/dev/files?app=${enc(app)}`).catch((e) => ({ files: [], error: e.message })),
-      api(`/api/dev/checkpoints?app=${enc(app)}`).catch(() => ({ checkpoints: [] })),
-      api(`/api/dev/agent/history?app=${enc(app)}`).catch(() => ({ jobs: [], ai: null })),
-      api(`/api/inkapps/log?app=${enc(app)}`).catch(() => ({ log: [] })),
+      api(`api/dev/files?app=${enc(app)}`).catch((e) => ({ files: [], error: e.message })),
+      api(`api/dev/checkpoints?app=${enc(app)}`).catch(() => ({ checkpoints: [] })),
+      api(`api/dev/agent/history?app=${enc(app)}`).catch(() => ({ jobs: [], ai: null })),
+      api(`api/inkapps/log?app=${enc(app)}`).catch(() => ({ log: [] })),
     ]);
     if (app !== D.app) return;
     D.files = files.files || [];
@@ -156,7 +156,7 @@
     D.log = log.log || log.lines || [];
     if (!D.job && D.jobs.length) {
       const last = D.jobs[D.jobs.length - 1];
-      try { D.job = await api(`/api/dev/agent?job=${enc(last.id)}`); } catch { D.job = null; }
+      try { D.job = await api(`api/dev/agent?job=${enc(last.id)}`); } catch { D.job = null; }
       if (D.job && D.job.status === "running") pollJob();
     }
     renderAll();
@@ -166,8 +166,8 @@
   async function refreshSide() {
     const app = D.app;
     const [cps, log] = await Promise.all([
-      api(`/api/dev/checkpoints?app=${enc(app)}`).catch(() => ({ checkpoints: [] })),
-      api(`/api/inkapps/log?app=${enc(app)}`).catch(() => ({ log: [] })),
+      api(`api/dev/checkpoints?app=${enc(app)}`).catch(() => ({ checkpoints: [] })),
+      api(`api/inkapps/log?app=${enc(app)}`).catch(() => ({ log: [] })),
     ]);
     if (app !== D.app) return;
     D.checkpoints = cps.checkpoints || [];
@@ -226,7 +226,7 @@
         "and accepting its change would replace your edits. Send anyway?")) return;
     const images = D.refs.images();
     try {
-      const r = await api("/api/dev/agent", { app: D.app, prompt, images,
+      const r = await api("api/dev/agent", { app: D.app, prompt, images,
         context: { file: D.file, tab: D.tab, pretend: D.pretend || null, display: D.display,
           panels_of_the_owners_tags: D.owned.map((d) => d.panel_key) } });
       $("dev-ask").value = "";
@@ -250,7 +250,7 @@
     D.poll = setTimeout(async () => {
       if (!D.job || !D.job.id) return;
       try {
-        const view = await api(`/api/dev/agent?job=${enc(D.job.id)}`);
+        const view = await api(`api/dev/agent?job=${enc(D.job.id)}`);
         if (!D.job || view.id !== D.job.id) return;
         const was = D.job.status;
         D.job = view;
@@ -404,7 +404,7 @@
       const secrets = {};
       for (const i of document.querySelectorAll(".dev-sett-secret")) if (i.value) secrets[i.dataset.secretFor] = i.value;
       D.secretDraft = {};
-      const r = await api("/api/dev/agent/apply", { job: D.job.id, secrets });
+      const r = await api("api/dev/agent/apply", { job: D.job.id, secrets });
       D.job.status = "accepted";
       D.edits = {};
       D.msg = r.error ? { text: `Saved, but the app didn't load: ${r.error}`, bad: true }
@@ -425,7 +425,7 @@
 
   async function reject() {
     if (!D.job) return;
-    try { await api("/api/dev/agent/reject", { job: D.job.id }); D.job.status = "rejected"; }
+    try { await api("api/dev/agent/reject", { job: D.job.id }); D.job.status = "rejected"; }
     catch (e) { D.msg = { text: e.message, bad: true }; }
     renderAgent();
     renderVirtual();
@@ -756,7 +756,7 @@
       const unsaved = dirtyNames().includes(name) ? " Its unsaved edits go too." : "";
       if (!confirm(`Delete ${name} from the app? A checkpoint of the files is saved first, so Versions can bring it back.${unsaved}`)) return;
       try {
-        const r = await api("/api/dev/delete", { app: D.app, file: name });
+        const r = await api("api/dev/delete", { app: D.app, file: name });
         delete D.edits[name];
         const keep = { ...D.edits };
         await loadApps();
@@ -938,7 +938,7 @@
     renderHead();
     try {
       const files = Object.fromEntries(names.map((n) => [n, D.edits[n]]));
-      const r = await api("/api/dev/save", { app: D.app, files });
+      const r = await api("api/dev/save", { app: D.app, files });
       D.edits = {};
       D.draft = null;
       D.msg = r.error ? { text: `Saved, but the app didn't load: ${r.error}`, bad: true }
@@ -956,7 +956,7 @@
   async function revert(id) {
     if (!confirm("Put the app's files back as they were at this checkpoint? Your current files are kept as a checkpoint too.")) return;
     try {
-      const r = await api("/api/dev/revert", { app: D.app, id });
+      const r = await api("api/dev/revert", { app: D.app, id });
       D.edits = {};
       D.msg = r.error ? { text: `Reverted, but the app didn't load: ${r.error}`, bad: true } : { text: "Reverted and reloaded." };
       await loadApps();
@@ -983,7 +983,7 @@
       try {
         const sprites = Object.fromEntries(Object.entries(D.edits).filter(([n]) => n.endsWith(".sprite")));
         const a = appOf(D.app);
-        const r = await api("/api/layout/render", { layout: D.edits[name], data: (D.vt && D.vt.data) || {},
+        const r = await api("api/layout/render", { layout: D.edits[name], data: (D.vt && D.vt.data) || {},
           app: D.app, files: sprites, display: D.display, tag: (D.vt && D.vt.tag) || null,
           orientation: (a.orientation_set || a.orientation || "").split("-")[0] });
         if (seq !== D.layoutSeq) return;
@@ -1002,7 +1002,7 @@
     if (!D.app) return;
     const app = D.app, display = D.display;
     try {
-      const r = await api("/api/dev/virtual", { app, do: what, now: D.pretend || null, display,
+      const r = await api("api/dev/virtual", { app, do: what, now: D.pretend || null, display,
         screens: appOf(app).spreads ? D.setOf : 1, ...extra });
       if (app !== D.app || display !== D.display) return;
       D.vt = r;
@@ -1020,7 +1020,7 @@
     const app = D.app, seq = ++D.sizesSeq;
     const files = Object.fromEntries(Object.entries(D.edits).filter(([n]) => /\.(xml|sprite)$/.test(n)));
     let list;
-    try { list = (await api("/api/dev/sizes", { app, now: D.pretend || null, files })).sizes; }
+    try { list = (await api("api/dev/sizes", { app, now: D.pretend || null, files })).sizes; }
     catch (e) { list = D.displays.map((d) => ({ display: d.id, error: e.message, cut: [] })); }
     if (app !== D.app || seq !== D.sizesSeq) return;
     D.sizes = { app, list };
@@ -1157,7 +1157,7 @@
     const app = D.app;
     if (!app) return;
     try {
-      const r = await fetch(`/api/dev/settings?app=${encodeURIComponent(app)}`);
+      const r = await fetch(`api/dev/settings?app=${encodeURIComponent(app)}`);
       const j = await r.json();
       if (!r.ok) throw new Error(j.error || r.statusText);
       if (app !== D.app) return;
@@ -1170,7 +1170,7 @@
 
   async function saveSetting(kind, name, value, remove = false) {
     try {
-      const r = await api("/api/dev/settings", { app: D.app, kind, name, value, remove });
+      const r = await api("api/dev/settings", { app: D.app, kind, name, value, remove });
       D.settings = { ...D.settings, ...r };
       D.setMsg = { text: remove ? `Removed ${name}.` : `Saved ${name}. The virtual tag was drawn again with it.` };
       renderPane();
@@ -1532,7 +1532,7 @@
       if (b.matches("[data-ai-settings]")) { e.preventDefault(); openAiSettings(); }
       else if (b.dataset.try) { send(b.dataset.try); }
       else if (b.matches("[data-forget]")) {
-        api("/api/dev/agent/forget", { app: D.app }).catch(() => {});
+        api("api/dev/agent/forget", { app: D.app }).catch(() => {});
         if (D.job) D.jobs.push({ id: D.job.id, prompt: D.job.prompt, status: D.job.status, summary: D.job.summary });
         D.job = null;
         renderAgent();
@@ -1650,7 +1650,7 @@
 
   window.aiSettingsShown = async () => {
     try {
-      AI.data = await api("/api/ai");
+      AI.data = await api("api/ai");
     } catch (e) {
       $("ai-accounts").innerHTML = `<p class="dev-bad">${esc(e.message)}</p>`;
       return;
@@ -1768,7 +1768,7 @@
       const f = e.target;
       if (f.id === "ai-token-form") {
         try {
-          const r = await api("/api/ai/token", { name: f.elements.name.value, value: f.elements.value.value,
+          const r = await api("api/ai/token", { name: f.elements.name.value, value: f.elements.value.value,
             note: f.elements.note.value });
           AI.data.tokens = r.tokens;
           AI.note.token = `Saved. An app reads it with tag.token("${f.elements.name.value.trim()}").`;
@@ -1782,7 +1782,7 @@
       if (f.elements.web_search) body.web_search = f.elements.web_search.checked;
       if (f.elements.api_key?.value) body.api_key = f.elements.api_key.value;
       try {
-        AI.data = await api("/api/ai/account", body);
+        AI.data = await api("api/ai/account", body);
         AI.note[id] = { text: body.api_key ? "Saved. Test the key to be sure it works." : "Saved." };
       } catch (err) { AI.note[id] = { text: err.message, bad: true }; }
       renderAi();
@@ -1791,7 +1791,7 @@
       if (e.target.name !== "enabled") return;
       const id = e.target.form.dataset.provider;
       try {
-        AI.data = await api("/api/ai/account", { provider: id, enabled: e.target.checked });
+        AI.data = await api("api/ai/account", { provider: id, enabled: e.target.checked });
         delete AI.note[id];
       } catch (err) { AI.note[id] = { text: err.message, bad: true }; }
       // keep what was typed in the cards but not saved yet
@@ -1809,7 +1809,7 @@
       if (!b) return;
       if (b.dataset.tokenRemove) {
         if (!confirm(`Remove the token ${b.dataset.tokenRemove}? Apps that use it stop getting it.`)) return;
-        try { AI.data.tokens = (await api("/api/ai/token", { name: b.dataset.tokenRemove, remove: true })).tokens; }
+        try { AI.data.tokens = (await api("api/ai/token", { name: b.dataset.tokenRemove, remove: true })).tokens; }
         catch (err) { AI.note.token = err.message; }
         renderAi();
         return;
@@ -1822,26 +1822,26 @@
         if (what === "check") {
           AI.note[id] = { text: "Asking…" };
           renderAi();
-          const r = await api("/api/ai/check", { provider: id });
+          const r = await api("api/ai/check", { provider: id });
           AI.data = r;
           AI.note[id] = { text: r.text, bad: !r.ok };
         } else if (what === "status") {
           AI.note[id] = { text: "Looking…" };
           renderAi();
-          AI.sign[id] = await api("/api/ai/status", { provider: id });
-          AI.data = await api("/api/ai");         // it may have found a stored key
+          AI.sign[id] = await api("api/ai/status", { provider: id });
+          AI.data = await api("api/ai");         // it may have found a stored key
           delete AI.note[id];
         } else if (what === "signin") {
-          AI.note[id] = { text: (await api("/api/ai/signin", { provider: id })).text };
+          AI.note[id] = { text: (await api("api/ai/signin", { provider: id })).text };
         } else if (what === "models") {
           AI.note[id] = { text: "Asking…" };
           renderAi();
-          const r = await api("/api/ai/models", { provider: id });
+          const r = await api("api/ai/models", { provider: id });
           AI.note[id + ":models"] = r.models;
           AI.note[id] = { text: `${r.models.length} models: pick one in the Model field.` };
         } else if (what === "forget") {
           if (!confirm("Remove this key from the server?")) { b.disabled = false; return; }
-          AI.data = await api("/api/ai/account", { provider: id, api_key: "" });
+          AI.data = await api("api/ai/account", { provider: id, api_key: "" });
           AI.note[id] = { text: "Key removed." };
         }
       } catch (err) { AI.note[id] = { text: err.message, bad: true }; }
@@ -1854,7 +1854,7 @@
 
   window.devConfigShown = async () => {
     try {
-      DC.data = await api("/api/dev/config");
+      DC.data = await api("api/dev/config");
     } catch (e) {
       $("dev-config").innerHTML = `<p class="dev-bad">${esc(e.message)}</p>`;
       return;
@@ -1977,14 +1977,14 @@
       if (t.closest("#dc-skill-form")) return;
       if (t.dataset.set) {
         const v = t.type === "checkbox" ? t.checked : t.value;
-        await dcSend("/api/dev/config", { set: { [t.dataset.set]: v } });
+        await dcSend("api/dev/config", { set: { [t.dataset.set]: v } });
       } else if (t.dataset.part) {
-        await dcSend("/api/dev/config", { set: { parts: { [t.dataset.part]: t.checked } } });
+        await dcSend("api/dev/config", { set: { parts: { [t.dataset.part]: t.checked } } });
       } else if (t.dataset.type) {
         const types = [...root.querySelectorAll("[data-type]")].filter((c) => c.checked).map((c) => c.dataset.type);
-        await dcSend("/api/dev/config", { set: { file_types: types } });
+        await dcSend("api/dev/config", { set: { file_types: types } });
       } else if (t.dataset.skillOn) {
-        await dcSend("/api/dev/config/skill", { name: t.dataset.skillOn, enabled: t.checked });
+        await dcSend("api/dev/config/skill", { name: t.dataset.skillOn, enabled: t.checked });
       }
     });
     root.addEventListener("click", async (e) => {
@@ -1998,7 +1998,7 @@
         DC.open = DC.open === id ? null : id;
         renderDevConfig();
         if (DC.open && DC.parts[id] === undefined) {
-          try { DC.parts[id] = (await api(`/api/dev/config/part?id=${encodeURIComponent(id)}`)).text; }
+          try { DC.parts[id] = (await api(`api/dev/config/part?id=${encodeURIComponent(id)}`)).text; }
           catch (err) { DC.parts[id] = err.message; }
           renderDevConfig();
         }
@@ -2014,7 +2014,7 @@
         renderDevConfig();
       } else if (b.dataset.skillRemove) {
         if (!confirm(`Remove the skill file "${b.dataset.skillRemove}"?`)) return;
-        await dcSend("/api/dev/config/skill", { name: b.dataset.skillRemove, remove: true }, "Removed.");
+        await dcSend("api/dev/config/skill", { name: b.dataset.skillRemove, remove: true }, "Removed.");
       }
     });
     root.addEventListener("submit", async (e) => {
@@ -2026,7 +2026,7 @@
         : { name, text: f.elements.text.value, enabled: true };
       const keep = DC.edit;
       DC.edit = null;
-      if (!await dcSend("/api/dev/config/skill", body, `Saved "${name}". The agent reads it from the next request.`)) {
+      if (!await dcSend("api/dev/config/skill", body, `Saved "${name}". The agent reads it from the next request.`)) {
         DC.edit = keep;
         renderDevConfig();
       }

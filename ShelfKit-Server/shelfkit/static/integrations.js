@@ -7,7 +7,7 @@
   const S = { data: null, notes: {}, timer: 0 };
 
   async function api(path, body) {
-    const response = await fetch(`/api/integrations${path}`, body === undefined ? { cache: "no-store" } : {
+    const response = await fetch(`api/integrations${path}`, body === undefined ? { cache: "no-store" } : {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
     });
     const data = await response.json().catch(() => ({}));
@@ -295,7 +295,7 @@
       title: "Signing secret", value: made.secret,
       hint: "Shown this once. The receiver can check with it that a message is from ShelfKit. Not needed otherwise." }));
     add(into, "/hooks/in", () => ({}), (made) => ({
-      title: "Address of the new webhook", value: location.origin + made.path,
+      title: "Address of the new webhook", value: new URL(`.${made.path}`, location.href).href,
       hint: "Shown this once. Whoever has it can set the fields of these tags, so treat it as a password. "
         + 'Send a POST with JSON: {"tags": ["B0CD"], "values": {"title": "Milk"}}' }));
     const more = (title, form) => { const node = el("details"); node.append(el("summary", null, title), form); return node; };

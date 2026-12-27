@@ -521,6 +521,7 @@ function show(name) {
   if (name === "apps" && window.appsShown) window.appsShown();     // apps.js
   if (name === "develop" && window.developShown) window.developShown();   // develop.js
   if (name === "settings" && settingsTab === "ai" && window.aiSettingsShown) window.aiSettingsShown();
+  if (name === "settings" && settingsTab === "updates" && window.updatesShown) window.updatesShown();
   if (name === "settings" && settingsTab === "develop" && window.devConfigShown) window.devConfigShown();
   if (name === "diagnostics" && window.diagShown) window.diagShown();   // diag.js
   if (name === "hub") {
@@ -1253,7 +1254,7 @@ async function reorderShelves(keys) {
 async function saveLayout(body) {
   try {
     // not postJSON: a refused layout answers 400 with the reason in the body
-    const response = await fetch("/api/tags/layout", {
+    const response = await fetch("api/tags/layout", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
@@ -1544,7 +1545,7 @@ function renderNearby() {
     add.addEventListener("click", async () => {
       add.disabled = true;
       try {
-        const reply = await postJSON("/api/tags/add", { id: x.id });
+        const reply = await postJSON("api/tags/add", { id: x.id });
         toast(`${x.id} is on your shelf. It gets its first picture after its next check-in.`);
         if (reply.state) render(reply.state);
       } catch (err) {
@@ -2025,8 +2026,8 @@ function renderInspector() {
   const ready = mine && (dump.bin || dump.txt);
   ui.inspectorReadFiles.hidden = !ready;
   if (ready) {
-    ui.inspectorReadBin.href = "/api/dump.bin";
-    ui.inspectorReadTxt.href = "/api/dump.txt";
+    ui.inspectorReadBin.href = "api/dump.bin";
+    ui.inspectorReadTxt.href = "api/dump.txt";
     ui.inspectorReadBin.download = dump.bin || "flash.bin";
     ui.inspectorReadTxt.download = dump.txt || "flash.txt";
   }
@@ -2037,7 +2038,7 @@ async function saveInspector(event) {
   if (!inspected) return;
   const hex = inspected;
   try {
-    const result = await postJSON(`/api/tags/${hex}`, {
+    const result = await postJSON(`api/tags/${hex}`, {
       alias: ui.inspectorAliasInput.value,
       notes: ui.inspectorNotes.value,
       grid_row: ui.inspectorRow.value,
@@ -2094,7 +2095,7 @@ function fillFirmwareSelect(select, key) {
 async function queueCommand(hex, path, body, doneText, button) {
   if (button) button.disabled = true;
   try {
-    const payload = await postJSON(`/api/tags/${hex}/${path}`, body || {});
+    const payload = await postJSON(`api/tags/${hex}/${path}`, body || {});
     render(payload.state);
     const result = payload.result || {};
     if (result.ok) {
@@ -2211,7 +2212,7 @@ async function cancelJob(job, button) {
   if (!job) return;
   button.disabled = true;
   try {
-    const payload = await postJSON("/api/queue/cancel", { id: job.id });
+    const payload = await postJSON("api/queue/cancel", { id: job.id });
     render(payload.state);
     const result = payload.result || {};
     const name = `${JOB_LABEL[job.kind] || job.kind} for ${job.addr}`;
@@ -2428,7 +2429,7 @@ function buildPane(pane) {
     const text = view.sendText.value;
     if (!text && view.sendEol.value === "none") return;
     try {
-      render(await postJSON(`/api/pane/${pane.key}/send`, {
+      render(await postJSON(`api/pane/${pane.key}/send`, {
         text, hex: view.sendHex.checked, eol: view.sendEol.value,
       }));
       if (text && sent[sent.length - 1] !== text) sent.push(text);
@@ -2474,7 +2475,7 @@ function buildPane(pane) {
 
 async function command(key, action, body) {
   try {
-    render(await postJSON(`/api/pane/${key}/${action}`, body));
+    render(await postJSON(`api/pane/${key}/${action}`, body));
   } catch (err) {
     toast(`That didn't reach the port: ${err.message}`, "bad");
   }
@@ -2626,7 +2627,7 @@ async function hubRequest(url, body, failed) {
 /** Disable a hub (its port closes and stays closed, everything else is kept) or enable it. */
 async function setHubEnabled(pane, enabled) {
   const title = paneTitle(pane);
-  const result = await hubRequest(`/api/pane/${pane.key}/enable`, { enabled },
+  const result = await hubRequest(`api/pane/${pane.key}/enable`, { enabled },
     `${title} not ${enabled ? "enabled" : "disabled"}`);
   if (!result) return;
   if (!enabled) toast(`${title} disabled. Its port is closed; its settings are kept.`);
@@ -2638,7 +2639,7 @@ async function setHubEnabled(pane, enabled) {
 let connectWatched = false;        // this page started one: say how it ended
 
 async function connectHubs() {
-  const result = await hubRequest("/api/hubs/connect", {}, "Not connected");
+  const result = await hubRequest("api/hubs/connect", {}, "Not connected");
   if (!result) return;
   connectWatched = true;
   pickHubsView("all");
@@ -2677,7 +2678,7 @@ function saveHubOrder(keys) {
   if (keys.join() === hubKeys().join()) return Promise.resolve();
   state.hub_order = keys;          // at once; the server's answer follows
   draw();
-  return hubRequest("/api/hubs/order", { keys }, "Order not saved");
+  return hubRequest("api/hubs/order", { keys }, "Order not saved");
 }
 
 function createHubSlot(pane) {
@@ -2751,7 +2752,7 @@ function updateHubSlot(slot, pane) {
 /** Remove the shown hub (or debug port): close it and forget its port and GPIO pins. */
 async function removePane(pane) {
   try {
-    const result = await postJSON(`/api/pane/${pane.key}/remove`);
+    const result = await postJSON(`api/pane/${pane.key}/remove`);
     render(result.state);
     if (!result.ok) {
       toast(`Not removed: ${result.error}`, "bad");
@@ -2790,7 +2791,7 @@ renameUi.cancel.addEventListener("click", () => renameUi.dialog.close());
 renameUi.form.addEventListener("submit", async (event) => {
   event.preventDefault();
   try {
-    const response = await fetch(`/api/pane/${renameUi.key}/rename`, {
+    const response = await fetch(`api/pane/${renameUi.key}/rename`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ label: renameUi.name.value }),
@@ -2817,6 +2818,14 @@ const addUi = {
   ports: $("add-hub-ports"),
   port: $("add-hub-port"),
   baud: $("add-hub-baud"),
+  kind: $("add-hub-kind"),
+  type: $("add-hub-type"),
+  name: $("add-hub-name"),
+  host: $("add-hub-host"),
+  tcp: $("add-hub-tcp"),
+  reset: $("add-hub-reset"),
+  boot: $("add-hub-boot"),
+  types: [],        // from the server: hub_types.py
   error: $("add-hub-error"),
   cancel: $("add-hub-cancel"),
   ok: $("add-hub-ok"),
@@ -2849,14 +2858,98 @@ function renderAddHubPorts() {
   }));
 }
 
-function addHub() {
+/** The picked type while adding; null when a listed hub moves to another port. */
+function addHubType() {
+  return addUi.mode === "add" ? addUi.types.find((type) => type.id === addUi.type.value) || null : null;
+}
+
+/** "Juno", or "Juno 2" when that name is taken. */
+function freeHubName(name) {
+  const used = new Set((state?.panes || []).filter((pane) => !pane.removed)
+    .flatMap((pane) => [pane.label, pane.name, pane.key, isHubPane(pane) ? paneTitle(pane) : null])
+    .filter(Boolean).map((text) => text.toLowerCase()));
+  if (!name || !used.has(name.toLowerCase())) return name;
+  let n = 2;
+  while (used.has(`${name} ${n}`.toLowerCase())) n += 1;
+  return `${name} ${n}`;
+}
+
+/** The free port that looks most like this type of hub. */
+function likelyHubPort(type) {
   const used = (state?.panes || []).filter((pane) => !pane.removed && pane.port && (pane.open || pane.is_hub))
     .map((pane) => pane.port.toLowerCase());
   const free = (state?.ports || []).filter(([device]) => !used.includes(device.toLowerCase()));
-  const pick = free.find(([device, text]) => device === "/dev/serial0"
-    || /ShelfKit|Juno|Voyager/.test(text)) || free[0];
-  openPortDialog(null, "add", pick ? pick[0] : "");
+  const own = /Juno|Voyager|Hubble|AXSDB/;          // boards that say who they are
+  const pick = type.board === "Galileo" ? free.find(([device, text]) => !own.test(text) && !/serial\d$/.test(device))
+    : type.board ? free.find(([, text]) => text.includes(type.board)) : free[0];
+  return pick?.[0] || "";
 }
+
+/** Fill the window for the picked type, with its usual settings. */
+function showHubType() {
+  const type = addHubType();
+  const pick = !type || type.connect === "usb";
+  addUi.kind.hidden = addUi.mode !== "add";
+  addUi.ports.hidden = !pick;
+  $("add-hub-serial").hidden = type?.connect === "wifi";
+  $("add-hub-bridge").hidden = type?.connect !== "wifi";
+  $("add-hub-pins").hidden = !(type?.connect === "pi" && type.reset);
+  addUi.error.hidden = true;
+  addUi.ok.disabled = !!type?.problem;
+  if (!type) return;
+  setText($("add-hub-text"), type.text);
+  setText($("add-hub-tags"), type.tags);
+  $("add-hub-wiring").hidden = !type.wires.length;
+  $("add-hub-wires").replaceChildren(...type.wires.map((wire) => {
+    const row = el("tr");
+    row.append(...wire.map((text) => el("td", null, text)));
+    return row;
+  }));
+  const setup = $("add-hub-setup");
+  setup.hidden = !(type.problem || type.setup);
+  setText(setup, type.problem || type.setup || "");
+  addUi.name.value = freeHubName(type.name);
+  addUi.baud.value = type.baud;
+  addUi.port.value = type.connect === "pi" ? type.port : likelyHubPort(type);
+  addUi.tcp.value = type.connect === "wifi" ? type.port : "";
+  addUi.reset.value = type.reset;
+  addUi.boot.value = type.boot;
+  renderAddHubPorts();
+}
+
+async function loadHubTypes() {
+  const { types } = await getJSON("api/hubs/types");
+  addUi.types = types;
+  const groups = new Map();
+  for (const type of types) {
+    if (!groups.has(type.group)) {
+      groups.set(type.group, el("optgroup"));
+      groups.get(type.group).label = type.group;
+    }
+    const option = el("option", null, type.title);
+    option.value = type.id;
+    groups.get(type.group).append(option);
+  }
+  addUi.type.replaceChildren(...groups.values());
+}
+
+async function addHub() {
+  try {
+    await loadHubTypes();
+  } catch (err) {
+    toast(`Couldn't load the hub types: ${err.message}`, "bad");
+    return;
+  }
+  // start with a type whose board is plugged in
+  const found = ["juno-usb", "voyager-usb"].find((id) => {
+    const type = addUi.types.find((item) => item.id === id);
+    return type && likelyHubPort(type);
+  });
+  addUi.type.value = found || "galileo-usb";
+  openPortDialog(null, "add", "");
+  addUi.type.focus();
+}
+addUi.type.addEventListener("change", showHubType);
 
 /** The add-hub dialog (no pane: the server gives the new hub one), also used to move a
  *  listed hub or debug port to another port. */
@@ -2866,7 +2959,7 @@ function openPortDialog(pane, mode, port) {
   const what = pane && !isHubPane(pane) ? "debug port" : "hub";
   setText(addUi.title, mode === "add" ? "Add hub" : `Change the ${what}'s port`);
   setText(addUi.hint, mode === "add"
-    ? "Pick the serial port the hub is connected to. It opens right away."
+    ? "Pick what you want to add. The usual settings are filled in."
     : `Now on ${portText(pane.port) || "no port"}. ${pane.disabled ? "Pick the new one; it opens when you enable the hub."
       : "Pick the new one; it opens right away, and the old one is kept if it doesn't."}`);
   setText(addUi.ok, mode === "add" ? "Add hub" : "Change port");
@@ -2874,7 +2967,9 @@ function openPortDialog(pane, mode, port) {
   addUi.ok.disabled = false;
   addUi.baud.value = pane?.baud || 115200;
   addUi.port.value = port;
+  addUi.host.value = "";
   renderAddHubPorts();
+  showHubType();
   addUi.dialog.showModal();
   addUi.port.focus();
 }
@@ -2891,19 +2986,26 @@ addUi.cancel.addEventListener("click", () => addUi.dialog.close());
 addUi.form.addEventListener("submit", async (event) => {
   event.preventDefault();
   const mode = addUi.mode;
-  const port = addUi.port.value.trim();
+  const type = addHubType();
+  const wifi = type?.connect === "wifi";
+  const port = wifi ? addUi.host.value.trim() : addUi.port.value.trim();
   if (!port) {
     addUi.error.hidden = false;
-    setText(addUi.error, "Pick or type a serial port.");
+    setText(addUi.error, wifi ? "Type the address of the Wi-Fi bridge." : "Pick or type a serial port.");
     return;
+  }
+  const body = { port, baud: Number(addUi.baud.value) || undefined };
+  if (type) {
+    Object.assign(body, { type: type.id, label: addUi.name.value, host: addUi.host.value, tcp_port: addUi.tcp.value,
+      reset: addUi.reset.value, boot: addUi.boot.value });
   }
   addUi.ok.disabled = true;
   setText(addUi.ok, "Opening…");
   try {
-    const response = await fetch(mode === "add" ? "/api/hubs/add" : `/api/pane/${addUi.key}/port`, {
+    const response = await fetch(mode === "add" ? "api/hubs/add" : `api/pane/${addUi.key}/port`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ port, baud: Number(addUi.baud.value) || undefined }),
+      body: JSON.stringify(body),
     });
     const result = await response.json();
     if (result.state) render(result.state);
@@ -2913,7 +3015,8 @@ addUi.form.addEventListener("submit", async (event) => {
       return;
     }
     addUi.dialog.close();
-    toast(mode === "add" ? `Hub added on ${portText(port)}.` : `Now on ${portText(port)}.`);
+    if (result.warning) toast(`The hub was added, but: ${result.warning}`, "bad");
+    else toast(mode === "add" ? `Hub added on ${portText(port)}.` : `Now on ${portText(port)}.`);
     pickHubsView(result.key || addUi.key, "overview");
   } catch (err) {
     addUi.error.hidden = false;
@@ -2933,6 +3036,80 @@ function paneHealth(pane) {
   if (hb.state === "checking") return { word: "Checking…", cls: "off" };
   return { word: "Connected", cls: "ok" };
 }
+/** How a hub is connected: a serial port, the Pi's own pins, or a Wi-Fi bridge. */
+function connectionText(pane) {
+  const bridge = /^\w+:\/\/(.+)$/.exec(pane.port || "");
+  if (bridge) return `Wi-Fi bridge at ${bridge[1]}`;
+  const how = pane.type?.endsWith("-pi") || /^\/dev\/(serial\d|ttyAMA\d+)$/.test(pane.port || "")
+    ? "The Raspberry Pi's pins, serial port" : "Serial port";
+  return `${how} ${portText(pane.port) || "not set yet"} at ${pane.baud} baud`;
+}
+
+// ── a Galileo on the Pi's header: its firmware over the debug wire ─────────
+const wireUi = {
+  section: $("hub-wire"), pins: $("hub-wire-pins"), problem: $("hub-wire-problem"), file: $("hub-wire-file"),
+  check: $("hub-wire-check"), flash: $("hub-wire-flash"), stop: $("hub-wire-stop"), status: $("hub-wire-status"),
+};
+function renderHubWire(pane) {
+  const flash = state?.flash;
+  const gpio = flash?.gpio;                            // null except on a Raspberry Pi
+  const wired = !!gpio && isHubPane(pane) && (gpio.pane === pane.key || pane.type === "galileo-pi");
+  wireUi.section.hidden = !wired;
+  if (!wired) return;
+  if (!flashData || (!flash.active && `${flash.log_n}|${flash.result}` !== flashFetchedFor)) refreshFlash();
+  const files = (flashData?.files || []).filter((file) => file.kind === "hub");
+  const filesSig = files.map((file) => `${file.path}|${file.build}`).join("|");
+  if (signatures.wireFiles !== filesSig || !wireUi.file.options.length) {
+    signatures.wireFiles = filesSig;
+    const keep = wireUi.file.value;
+    wireUi.file.replaceChildren(...(files.length ? files : [{ path: "", name: "No Galileo firmware in Release/" }]).map((file) => {
+      const option = el("option", null, [file.build, file.name].filter(Boolean).join("  ·  "));
+      option.value = file.path;
+      return option;
+    }));
+    if (files.some((file) => file.path === keep)) wireUi.file.value = keep;
+  }
+  setText(wireUi.pins, gpio.pins ? `Wiring: ${gpio.pins}.` : "");
+  const problem = gpio.problem || (gpio.pane !== pane.key
+    ? "This hub's RESET and BOOT are not on the debug wire's pins. Set them under Settings > Raspberry Pi GPIO." : "")
+    || (gpio.helper ? "" : "There is no C compiler on this Pi, so writing would take hours. Run: sudo apt install gcc libc6-dev");
+  wireUi.problem.hidden = !problem;
+  setText(wireUi.problem, problem);
+  const blocked = flash.active || !!gpio.problem || gpio.pane !== pane.key;
+  wireUi.check.disabled = blocked;
+  wireUi.flash.disabled = blocked || !files.length;
+  wireUi.file.disabled = flash.active;
+  const mine = flash.method === "gpio";
+  wireUi.stop.hidden = !(mine && flash.active);
+  let text = "";
+  if (mine && flash.active) {
+    const step = flash.steps.find((item) => item.state === "running");
+    text = `${step?.label || "Starting"}${step?.detail ? `: ${step.detail}` : ""}. Leave the wires and the power alone.`;
+  } else if (mine && flash.result === "ok") {
+    text = flash.check ? "The chip answers. The wiring is good." : `${flash.file} is on the hub.`;
+  } else if (mine && flash.result) {
+    text = flash.error || "Stopped.";
+  }
+  setClass(wireUi.status, mine && flash.result === "failed" && !flash.active ? "warning" : "hint");
+  setText(wireUi.status, text);
+}
+async function startWire(body) {
+  try {
+    const response = await fetch("api/flash", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ method: "gpio", ...body }),
+    });
+    const result = await response.json();
+    if (result.state) render(result.state);
+    if (!result.ok) toast(result.error || "It didn't start", "bad");
+  } catch (err) {
+    toast(`Couldn't start: ${err.message}`, "bad");
+  }
+}
+wireUi.check.addEventListener("click", () => startWire({ check: true }));
+wireUi.flash.addEventListener("click", () => arm(wireUi.flash, "Press again to erase and write",
+  () => startWire({ path: wireUi.file.value, bootloader: true })));
+wireUi.stop.addEventListener("click", () => postJSON("api/flash/cancel", {}).catch((err) => toast(err.message, "bad")));
+
 /** "answered 12 ms, 40 s ago" for the hub's last heartbeat. */
 function heartbeatText(pane) {
   const hb = pane.heartbeat || {};
@@ -3131,7 +3308,7 @@ const BAND_NAMES = { eu: "EU \u00b7 868 MHz", us: "US \u00b7 915 MHz" };
 /** Store this hub's own band and channel; the server sends them to the hub at once. */
 async function saveHubRadio(pane, options) {
   try {
-    const response = await fetch(`/api/pane/${pane.key}/radio`, {
+    const response = await fetch(`api/pane/${pane.key}/radio`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(options),
@@ -3222,6 +3399,7 @@ function renderHubDetail(pane, allRows) {
   }
   ui.hubCapsSection.hidden = !hub;
 
+  renderHubWire(pane);
   const silent = rows.filter((row) => row.status === "silent").length;
   const rowSig = JSON.stringify([pane.key, pane.port, pane.baud, pane.open, pane.disabled, pane.status, pane.dtr,
     pane.lines, rows.length, silent, heartbeatText(pane),
@@ -3237,7 +3415,7 @@ function renderHubDetail(pane, allRows) {
     const open = () => pickHubsView(pane.key, "console");
     const list = [
       hubRow("Connection",
-        `USB serial on ${portText(pane.port) || "no port yet"} at ${pane.baud} baud · ${pane.disabled ? "disabled, so it stays closed" : pane.status}${heartbeatText(pane)}`,
+        `${connectionText(pane)} · ${pane.disabled ? "disabled, so it stays closed" : pane.status}${heartbeatText(pane)}`,
         pane.disabled ? "Enable" : pane.open ? "Close" : "Open",
         () => (pane.disabled ? setHubEnabled(pane, true) : command(pane.key, pane.open ? "close" : "open", { port: pane.port, baud: pane.baud }))),
     ];
@@ -3259,8 +3437,9 @@ function renderHubDetail(pane, allRows) {
           + "Estimated from the frames sent.", null));
       }
     }
-    list.push(
-      hubRow("Handshake lines", pane.gpio
+    list.push(/^socket:/.test(pane.port || "")
+      ? hubRow("Reset", "A Wi-Fi bridge has no wires to RESET and BOOT, so the hub can't be reset or flashed from here.", null)
+      : hubRow("Handshake lines", pane.gpio
         ? `BOOT ${pane.dtr ? "held" : "released"} · reset ${pane.rts ? "held" : "released"}, on GPIO pins (${pane.gpio}). Reset pulses the pin for 100 ms.`
         : `DTR ${pane.dtr ? "held" : "released"} · RTS ${pane.rts ? "held" : "released"}. Reset pulses RTS for 100 ms.`,
         "Reset", () => command(pane.key, "reset")),
@@ -3351,7 +3530,7 @@ function renderHub() {
 
 async function saveDisplay(extra) {
   try {
-    await postJSON("/api/hub-display", {
+    await postJSON("api/hub-display", {
       enabled: ui.displayEnabled.checked,
       show_alias: ui.displayAlias.checked,
       title: ui.displayTitle.value,
@@ -3383,6 +3562,7 @@ function renderPorts(ports) {
 }
 
 function renderChrome() {
+  if (window.updateNotice) window.updateNotice(state.update);     // updates.js
   renderPorts(state.ports);
   setClass(ui.status, "status");
   setText(ui.status, state.status === "ready" ? "" : state.status);
@@ -3463,6 +3643,7 @@ function showSettingsTab(name) {
   if (name === "smarthome" && window.smartHomeShown) window.smartHomeShown();   // integrations.js
   if (name === "develop" && window.devConfigShown) window.devConfigShown(); // develop.js
   if (name === "gpio") loadGpio();
+  if (name === "updates" && window.updatesShown) window.updatesShown();    // updates.js
 }
 
 // ── settings › Raspberry Pi GPIO (only on a Pi) ───────────────────────────
@@ -3509,7 +3690,7 @@ function renderGpio(info) {
 
 async function loadGpio() {
   try {
-    renderGpio(await getJSON("/api/gpio"));
+    renderGpio(await getJSON("api/gpio"));
   } catch (err) {
     setText(gpioUi.note, `Couldn't load the pins: ${err.message}`);
   }
@@ -3528,7 +3709,7 @@ gpioUi.form.addEventListener("submit", async (event) => {
   }
   setText(gpioUi.note, "Saving…");
   try {
-    const result = await postJSON("/api/gpio", { chip: gpioUi.chip.value.trim(), panes });
+    const result = await postJSON("api/gpio", { chip: gpioUi.chip.value.trim(), panes });
     renderGpio(result);
     setText(gpioUi.note, result.ok ? "Saved."
       : result.saved ? `Saved, but the pins couldn't be claimed: ${result.error}`
@@ -3582,7 +3763,7 @@ async function refreshFlash() {
   if (flashFetching) return;
   flashFetching = true;
   try {
-    flashData = await getJSON("/api/flash");
+    flashData = await getJSON("api/flash");
     flashFetchedFor = `${flashData.flash.log_n}|${flashData.flash.result}`;
   } catch (err) {
     /* the next poll tries again */
@@ -3778,16 +3959,16 @@ function renderFlash() {
   let title = "Ready";
   let sub = "Nothing has been flashed since the server started.";
   if (flash.active) {
-    title = `Flashing ${name}`;
+    title = flash.check ? "Checking the wiring" : `Flashing ${name}`;
     sub = `With the ${METHOD_LABEL[flash.method] || flash.method}. Don't unplug anything.`;
   } else if (flash.result === "ok") {
-    title = `Flashed ${name}`;
+    title = flash.check ? "The chip answers" : `Flashed ${name}`;
     sub = `Took ${Math.round(flash.finished - flash.started)} s${flash.serial ? `. Chip serial ${flash.serial}` : ""}.`;
   } else if (flash.result === "cancelled") {
     title = "Stopped";
     sub = "The chip may be half-programmed. Flash again to recover it.";
   } else if (flash.result === "failed") {
-    title = "Flashing failed";
+    title = flash.check ? "The wiring check failed" : "Flashing failed";
     sub = `${name}, after ${Math.round(flash.finished - flash.started)} s.`;
   }
   setText(ui.flashResult, title);
@@ -3847,7 +4028,7 @@ async function startFlash(event) {
   if (ui.flashStart.disabled) return;
   arm(ui.flashStart, "Press again to erase and flash", async () => {
     try {
-      const response = await fetch("/api/flash", {
+      const response = await fetch("api/flash", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -3879,7 +4060,7 @@ function minutesText(seconds) {
 // Stored by the server (shelfkit/prefs.py), so every browser sees the same values.
 const DEFAULT_PREFS = {
   late_after_s: 330, silent_after_s: 630, forget_after_s: 900, low_battery_v: 2.5,
-  fleet_view: "wall", wall_size: "full", show_tag_port: true, hub_led: true, hub_radio: 0, hub_band: "auto",
+  fleet_view: "wall", wall_size: "full", show_tag_port: true, hub_led: true, update_check: true, hub_radio: 0, hub_band: "auto",
 };
 const settingsInputs = {
   late_after_s: [ui.setLate, 60],
@@ -3969,7 +4150,7 @@ function applyPrefs(next) {
 /** Save and return the server's answer, or null if it could not be reached. */
 async function postPrefs(change) {
   try {
-    const response = await fetch("/api/prefs", {
+    const response = await fetch("api/prefs", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(change),
@@ -4054,7 +4235,7 @@ async function importAliases(file) {
     return;
   }
   try {
-    const payload = await postJSON("/api/aliases", { csv: text });
+    const payload = await postJSON("api/aliases", { csv: text });
     const result = payload.result || {};
     render(payload.state);
     const list = result.problems || [];
@@ -4123,7 +4304,7 @@ async function tick() {
   }
   busy = true;
   try {
-    const data = await getJSON(`/api/poll?c=${encodeURIComponent(cursorQuery())}&e=${eventCursor}`);
+    const data = await getJSON(`api/poll?c=${encodeURIComponent(cursorQuery())}&e=${eventCursor}`);
     for (const [key, part] of Object.entries(data.panes || {})) {
       const previousSeq = Number((cursorState.get(key) || "0:0").split(":")[1]) || 0;
       // Cleared in the page, or the server restarted and its sequence numbers
@@ -4155,7 +4336,7 @@ async function tick() {
 async function copyLogs() {
   let text;
   try {
-    const response = await fetch("/api/log", { cache: "no-store" });
+    const response = await fetch("api/log", { cache: "no-store" });
     text = await response.text();
   } catch (err) {
     toast(`Couldn't read the log: ${err.message}`, "bad");
@@ -4243,7 +4424,7 @@ ui.fleetOpenHub.addEventListener("click", () => {
 
 ui.fleetForgetStale.addEventListener("click", () => {
   arm(ui.fleetForgetStale, "Press again to forget them", () => {
-    forget("/api/tags/forget", { not_seen_for: prefs.forget_after_s });
+    forget("api/tags/forget", { not_seen_for: prefs.forget_after_s });
   });
 });
 
@@ -4256,7 +4437,7 @@ ui.bulkService.addEventListener("click", async () => {
   let queued = 0;
   for (const hex of hexes) {
     try {
-      const payload = await postJSON(`/api/tags/${hex}/service`, {});
+      const payload = await postJSON(`api/tags/${hex}/service`, {});
       if (payload.result?.ok) queued += 1;
       else toast(`${hex}: ${payload.result?.error || "not queued"}`, "bad");
       render(payload.state);
@@ -4271,7 +4452,7 @@ ui.bulkNfc.addEventListener("click", async () => {
   let queued = 0;
   for (const hex of hexes) {
     try {
-      const payload = await postJSON(`/api/tags/${hex}/nfc`, {});
+      const payload = await postJSON(`api/tags/${hex}/nfc`, {});
       if (payload.result?.ok) queued += 1;
       else toast(`${hex}: ${payload.result?.error || "not queued"}`, "bad");
       render(payload.state);
@@ -4299,7 +4480,7 @@ ui.bulkFlash.addEventListener("click", () => {
     let queued = 0;
     for (const { row, file } of todo) {
       try {
-        const payload = await postJSON(`/api/tags/${row.hex}/flash`, { path: file.path });
+        const payload = await postJSON(`api/tags/${row.hex}/flash`, { path: file.path });
         if (payload.result?.ok) queued += 1;
         else toast(`${row.hex}: ${payload.result?.error || "not queued"}`, "bad");
         render(payload.state);
@@ -4317,7 +4498,7 @@ ui.bulkFlash.addEventListener("click", () => {
 ui.bulkForget.addEventListener("click", () => {
   arm(ui.bulkForget, `Press again to forget ${plural(picked.size, "tag")}`, async () => {
     const addrs = [...picked];
-    if (addrs.length && await forget("/api/tags/forget", { addrs })) {
+    if (addrs.length && await forget("api/tags/forget", { addrs })) {
       picked.clear();
       draw();
     }
@@ -4326,7 +4507,7 @@ ui.bulkForget.addEventListener("click", () => {
 
 ui.queueCancel.addEventListener("click", async () => {
   try {
-    const payload = await postJSON("/api/queue/cancel", {});
+    const payload = await postJSON("api/queue/cancel", {});
     render(payload.state);
     const count = payload.result?.cancelled || 0;
     toast(count ? `Cancelled ${plural(count, "command")}` : "Stopping the running command");
@@ -4418,7 +4599,7 @@ for (const control of [ui.flashFile, ui.flashPane, ui.flashPartial]) {
 }
 ui.flashCancel.addEventListener("click", async () => {
   try {
-    const result = await postJSON("/api/flash/cancel", {});
+    const result = await postJSON("api/flash/cancel", {});
     if (result.state) render(result.state);
     toast(result.ok ? "Stopping the flash. The chip may be left half-programmed." : result.error, result.ok ? null : "bad");
   } catch (err) {
@@ -4462,7 +4643,7 @@ ui.inspectorMulticast.addEventListener("click", async () => {
   const tags = (state?.tags || []).map(([addr]) => hex4(addr));
   ui.inspectorMulticast.disabled = true;
   try {
-    const payload = await postJSON("/api/firmware/multicast", { tags, path: ui.inspectorFw.value });
+    const payload = await postJSON("api/firmware/multicast", { tags, path: ui.inspectorFw.value });
     render(payload.state);
     const r = payload.result || {};
     if (r.ok) {
@@ -4483,7 +4664,7 @@ ui.setRadioMove.addEventListener("click", async () => {
   const band = chosenHubBand();
   ui.setRadioMove.disabled = true;
   try {
-    const payload = await postJSON("/api/radio/move", { profile, band });
+    const payload = await postJSON("api/radio/move", { profile, band });
     render(payload.state);
     const r = payload.result || {};
     setText(ui.setRadioNote, `${band.toUpperCase()} profile ${profile} queued for ${r.queued.length} tag(s)`
@@ -4528,7 +4709,7 @@ ui.inspectorRead.addEventListener("click", () => {
 });
 ui.inspectorForget.addEventListener("click", () => {
   arm(ui.inspectorForget, "Press again to forget", () => {
-    if (inspected) forget(`/api/tags/${inspected}/forget`, {});
+    if (inspected) forget(`api/tags/${inspected}/forget`, {});
   });
 });
 ui.inspectorWipe.addEventListener("click", () => {
@@ -4548,7 +4729,7 @@ async function boot() {
   showSettingsTab(settingsTab);
   while (!state) {
     try {
-      state = await getJSON("/api/state");
+      state = await getJSON("api/state");
     } catch (err) {
       setClass(ui.status, "status bad");
       setText(ui.status, "Can't reach the server. Is shelfkit-server.py running?");
@@ -4815,7 +4996,7 @@ function setViewing(run) {
 async function showRun(id) {
   const mine = ++vhist.seq;
   try {
-    const response = await fetch(`/api/power-runs?id=${id}`);
+    const response = await fetch(`api/power-runs?id=${id}`);
     const run = await response.json();
     if (mine !== vhist.seq || run.error || run.hex_id !== inspected) return;
     setViewing(run);
@@ -4832,7 +5013,7 @@ async function deleteRun(run) {
   if (!confirm(`Delete the archived measurement of ${fmtWhen(run.started_at)} → `
       + `${fmtWhen(run.ended_at)}? Its readings stay in the voltage history.`)) return;
   try {
-    const result = await postJSON("/api/power-runs/delete", { id: run.id });
+    const result = await postJSON("api/power-runs/delete", { id: run.id });
     if (vhist.viewing === run.id) setViewing(null);
     vhist.runs = result.runs || [];
     vhist.since = result.current_since || 0;
@@ -4850,7 +5031,7 @@ async function archiveMeasurement() {
   vui.archive.disabled = true;
   vui.msg.textContent = "";
   try {
-    const response = await fetch("/api/power-runs", {
+    const response = await fetch("api/power-runs", {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ tag: inspected, reason, note: vui.note.value }),
     });
@@ -4878,7 +5059,7 @@ async function refreshVoltage() {
   if (!inspected || inspectorTab !== "battery") return;
   const mine = ++vhist.seq;           // only the newest request may draw
   try {
-    const runsResponse = await fetch(`/api/power-runs?tag=${inspected}`);
+    const runsResponse = await fetch(`api/power-runs?tag=${inspected}`);
     const runs = await runsResponse.json();
     if (mine !== vhist.seq || runs.error || runs.hex_id !== inspected) return;
     vhist.runs = runs.runs || [];
@@ -4887,7 +5068,7 @@ async function refreshVoltage() {
     drawRuns();
     if (vhist.viewing != null) return;  // an archived measurement is on the chart
     const [since, until] = vhistWindow();
-    const response = await fetch(`/api/voltage?tag=${inspected}&since=${since}&until=${until}`);
+    const response = await fetch(`api/voltage?tag=${inspected}&since=${since}&until=${until}`);
     const data = await response.json();
     if (mine !== vhist.seq || data.error || data.hex_id !== inspected) return;
     drawVoltage(data);

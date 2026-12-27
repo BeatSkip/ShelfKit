@@ -51,7 +51,7 @@ async function refreshFleetDiag(force) {
   const until = Date.now() / 1000;
   const query = `since=${until - days * 86400}&until=${until}` + (tags ? `&tags=${tags.join(",") || "FFFF"}` : "");
   try {
-    const data = await getJSON(`/api/diag/fleet?${query}`);
+    const data = await getJSON(`api/diag/fleet?${query}`);
     if (mine !== dfl.seq) return;
     dfl.data = data;
     dfl.key = key;

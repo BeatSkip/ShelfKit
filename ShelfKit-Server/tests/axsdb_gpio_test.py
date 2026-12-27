@@ -418,7 +418,7 @@ def server_tests(make) -> None:
             result = app.flash.start("gpio", str(path))
         check("the server starts the GPIO runner without a port",
               result == {"ok": True} and started[0][0] == app.flash._run_gpio
-              and started[0][1:] == (path,) and app.flash.port is None
+              and started[0][1:] == (path, None) and app.flash.port is None
               and not app.flash.blocks_hub, (result, started))
         app.flash.active = False
 

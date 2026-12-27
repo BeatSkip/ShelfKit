@@ -60,6 +60,15 @@ class GpioConfig:
         for pane in self.app.panes.values():
             self.apply(pane)
 
+    def pins_of(self, pane) -> dict[str, str]:
+        """This pane's reset and boot pins as text ("17", "17:high", ""), from wherever they are set."""
+        if pane.spec.name in self.locked:
+            active = gpio_lines.mapped(pane.spec.port)
+            lines = active.lines if active else {}
+            return {"reset": _pin_text(lines.get("rts")), "boot": _pin_text(lines.get("dtr"))}
+        pins = self.pins.get(pane.spec.name) or {}
+        return {"reset": pins.get("reset", ""), "boot": pins.get("boot", "")}
+
     def claimed(self) -> dict[int, str]:
         """GPIO number -> "hub reset": saved for a pane, or held for one (command line too)."""
         used: dict[int, str] = {}
@@ -76,21 +85,35 @@ class GpioConfig:
                 used[line.pin] = f"{pane.spec.name} {'reset' if line_name == 'rts' else 'boot'}"
         return used
 
+    def problem(self, pins: dict[str, str], free_port: str | None = None) -> str | None:
+        """Why a new hub can't have these reset and boot pins. `free_port`: a pane that already
+        has this port is the one the hub is added on, so its own pins are no clash."""
+        used = self.claimed()
+        mine = next((p.spec.name for p in self.app.panes.values()
+                     if free_port and p.spec.port == free_port), None)
+        seen: dict[int, str] = {}
+        for role, text in pins.items():
+            try:
+                parsed = gpio_lines.parse_pin(text)
+            except gpio_lines.GpioError as exc:
+                return f"{role}: {exc}"
+            if parsed is None:
+                continue
+            owner = seen.get(parsed[0]) or used.get(parsed[0])
+            if owner and owner.rpartition(" ")[0] != mine:
+                return f"GPIO{parsed[0]} is already the {owner} pin"
+            seen[parsed[0]] = f"new hub's {role}"
+        return None
+
     # ── the Settings tab ───────────────────────────────────────────────────
     def info(self) -> dict:
         panes = []
         for pane in self.app.panes.values():
             name = pane.spec.name
             active = gpio_lines.mapped(pane.spec.port)
-            if name in self.locked:
-                reset = _pin_text(active.lines.get("rts")) if active else ""
-                boot = _pin_text(active.lines.get("dtr")) if active else ""
-            else:
-                reset = (self.pins.get(name) or {}).get("reset", "")
-                boot = (self.pins.get(name) or {}).get("boot", "")
             panes.append({
                 "key": pane.key, "name": name, "port": pane.spec.port,
-                "reset": reset, "boot": boot,
+                **self.pins_of(pane),
                 "locked": name in self.locked,
                 "active": active.describe() if active else None,
                 "error": self.errors.get(name),

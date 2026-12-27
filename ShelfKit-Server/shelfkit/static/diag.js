@@ -474,7 +474,7 @@ async function loadDiagPrev(tag) {
   const from = endAt - startAt > FW_SETTLE_S * 2 ? startAt + FW_SETTLE_S : startAt;
   if (diag.prev && diag.prev.version === version && diag.prev.to === endAt) return;
   try {
-    const data = await getJSON(`/api/voltage?tag=${tag}&since=${from}&until=${endAt}`);
+    const data = await getJSON(`api/voltage?tag=${tag}&since=${from}&until=${endAt}`);
     if (tag !== diag.tag) return;
     diag.prev = { version, from, to: endAt, data };
   } catch (error) {
@@ -488,7 +488,7 @@ async function loadDiagBand(tag, since, until) {
     return;
   }
   try {
-    const band = await getJSON(`/api/diag/band?since=${since}&until=${until}&exclude=${tag}`);
+    const band = await getJSON(`api/diag/band?since=${since}&until=${until}&exclude=${tag}`);
     if (tag === diag.tag) diag.band = band;
   } catch (error) {
     diag.band = null;
@@ -501,7 +501,7 @@ async function refreshDiagSelection() {
   const [from, to] = diag.sel;
   renderDiagStats();
   try {
-    const data = await getJSON(`/api/voltage?tag=${diag.tag}&since=${from}&until=${to}`);
+    const data = await getJSON(`api/voltage?tag=${diag.tag}&since=${from}&until=${to}`);
     if (mine !== diag.selSeq || data.hex_id !== diag.tag) return;
     diag.selStats = data;
   } catch (error) {
@@ -516,14 +516,14 @@ async function refreshDiag() {
   const mine = ++diag.seq;
   const tag = diag.tag;
   try {
-    const runs = await getJSON(`/api/power-runs?tag=${tag}`);
+    const runs = await getJSON(`api/power-runs?tag=${tag}`);
     if (mine !== diag.seq || runs.hex_id !== tag) return;
     diag.runs = runs.runs || [];
     diag.installs = runs.installs || [];
     diag.since = runs.current_since || 0;
     const [since, until] = diagWindow();
     const [data] = await Promise.all([
-      getJSON(`/api/voltage?tag=${tag}&since=${since}&until=${until}`),
+      getJSON(`api/voltage?tag=${tag}&since=${since}&until=${until}`),
       loadDiagBand(tag, since, until),
       loadDiagPrev(tag),
     ]);
@@ -568,8 +568,8 @@ async function refreshDiagExtras() {
   const until = Date.now() / 1000;
   try {
     const [detail, fleet] = await Promise.all([
-      getJSON(`/api/diag/tag?tag=${tag}`),
-      getJSON(`/api/diag/fleet?since=${until - 7 * 86400}&until=${until}`),
+      getJSON(`api/diag/tag?tag=${tag}`),
+      getJSON(`api/diag/fleet?since=${until - 7 * 86400}&until=${until}`),
     ]);
     if (mine !== diag.extrasSeq || tag !== diag.tag) return;
     diag.detail = detail;
@@ -855,7 +855,7 @@ async function loadDiagLog() {
   diag.loading = true;
   diag.logSig = "";
   try {
-    const data = await getJSON(`/api/events?tag=${tag}&limit=${DIAG_LOG_LIMIT}`);
+    const data = await getJSON(`api/events?tag=${tag}&limit=${DIAG_LOG_LIMIT}`);
     if (tag !== diag.tag) return;         // another tag was picked meanwhile
     for (const row of data.events || []) addDiagEvent(row[0], row[1], row[3], row[4]);
   } catch (error) {
