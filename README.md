@@ -33,9 +33,9 @@ battery and the exact frame it is showing.*
 | **Radio** and hub | 868 or 915 MHz, Galileo | 915 or 868 MHz, Galileo | 2.4 GHz, Juno |
 | **Batteries** | 1× CR2450 | 2× CR2450 | 4× CR2450 |
 | **Pictures, templates and apps** | ✅ | ✅ | ✅ |
-| **Full refresh** | ✅ 15 s | ✅ | ✅ 20 s, about 57 s below 15 °C |
+| **Full refresh** | ✅ 15 s | ✅ | ✅ 20 s, about 55 s below 15 °C |
 | **[Partial refresh](Documentation/partial-refresh.md)**, no flashing | ✅ 2 s, black and white | 💡 | ❌ |
-| **Greys** | 🧪 [three](Documentation/plans/2026-12-27-europa-grayscale.md) | 💡 | 🧪 [three](Documentation/ganymede-bringup.md) |
+| **Greys** | 🧪 [three](Documentation/plans/2026-12-27-europa-grayscale.md) | 💡 | 🧪 [three or more](Documentation/ganymede-bringup.md), also next to yellow and red; nearly the same at 12 and 24 °C |
 | **NFC link**, opens the tag's page on a phone | ✅ | ✅ | ✅ |
 | **NFC tap wakes the tag** | ✅ | ✅ | ✅ from 1.3.0-95 |
 | **Wireless firmware update** | ✅ | ✅ | ✅ |
@@ -362,7 +362,7 @@ web pages are the app.
 | [power-deepdive.md](Documentation/power-deepdive.md) | The CR2450 budget and power options |
 | [nfc-field-detect.md](Documentation/nfc-field-detect.md) | NFC wake-on-field: pin, EEPROM config, findings |
 | [fleet/README.md](Documentation/fleet/README.md) | **Every board by fleet name** (Europa, Io, Ganymede, Galileo, Juno, Voyager, Hubble...): which firmware, release file, programmer and hub each one needs; one page per board |
-| [ganymede-bringup.md](Documentation/ganymede-bringup.md) | Ganymede 7.4" BWRY (EFR32FG22) bring-up, SWD unlock/flashing, RAIL, multi-colour ECO, EM2 sleep and 24-bit OTA guide |
+| [ganymede-bringup.md](Documentation/ganymede-bringup.md) | Ganymede 7.4" BWRY (EFR32FG22) bring-up, SWD unlock/flashing, RAIL, multi-colour ECO, EM2 sleep and 24-bit OTA guide; the panel's waveforms and the grey tests |
 | [ganymede-power-analysis.md](Documentation/ganymede-power-analysis.md) | Ganymede battery life: estimate, possible savings, what to measure first |
 | [signal-list.md](Documentation/signal-list.md) | Pin map of the Vusion board |
 | [ShelfKit-Server/README.md](ShelfKit-Server/README.md) | The web app in depth: screens, pipeline, API, compression |
