@@ -540,7 +540,7 @@ The `_ms` fields count 1 ms polls, not a timer. Multi-byte values are little end
   can undo. The crystal only improves the clock's accuracy; it saves nothing worth having in sleep.
 - **Battery life:** [ganymede-power-analysis.md](ganymede-power-analysis.md) has the estimate, the
   changes worth making and what to measure first. None of them is built yet.
-- **Greys and extra colours (memory read 2026-12-27, nothing drawn yet):** the panel shows four colours because
+- **Greys and extra colours (first greys drawn 2026-12-27, in a test build only):** the panel shows four colours because
   its built-in waveforms do. Two public findings say more is possible with a waveform of our own:
   - [epaper-lut-research](https://github.com/jonasniesner/epaper-lut-research) loads a 535-byte table into
     register `0x20` of JD7966x controllers and reports 16 states on several four-colour panels, a 7.5" one
@@ -558,12 +558,33 @@ The `_ms` fields count 1 ms polls, not a timer. Multi-byte values are little end
   - The charge per colour adds up to nearly zero (at most 15 V x frames between 15 and 29 °C) in the research's "model B",
     which is a second sign that the decoding is right.
 
-  Not known yet: whether this controller (id `0x0D04`) accepts a table in register `0x20`. Loading one is not free of risk: a
-  wrong table can mark the panel for good. The order to try it in, each step only when the one before was right:
-  1. Read the loaded table back from register `0xA1` and compare it with the memory. Draws nothing.
-  2. Load the panel's own table for the current temperature, unchanged, and refresh. It has to look and last the same.
-  3. Load a table without any voltage: the picture has to stay, and the refresh has to end.
-  4. A normal refresh, then short pushes with a charge sum of zero on a few small patches.
+  **The controller takes a table from us** (B0CD, 2026-12-27, 22 °C, test build). Loading one is not free of risk: a wrong table can
+  mark the panel for good. So one step at a time, each only when the one before was right:
+  1. Done: read the loaded table back (`0xA1`, one dummy byte). It is the 19 to 24 °C table, all 535 bytes. Bit 0 of every byte
+     arrives one byte late, as the research found on its "x4" parts.
+  2. Done: a table of 21 frames without any voltage. The refresh took 1.63 s instead of 19.5 s, so the table was used.
+  3. Done, at the second try: the panel's own table, loaded by us and read back before the voltage went on. 20.1 s, and all four
+     colours within 0.01 of a normal refresh (photos, against the frame). At the first try **white came out yellow**: the table's
+     header has the "mode 1" white voltage (byte 2, about 7.5 V) before the black one (byte 3, 15 V), but register `0x01` wants black
+     first, so white was pushed at 15 V. In the right order the charge per colour is at most 18 V x frames, against up to 1,665 as
+     sent. Three normal refreshes later white was clean again.
+  4. Done: **greys, without dots.** On a white picture, 12 patches of 50 px: 2n frames to white at 7.5 V, then n frames to black at
+     15 V, so the charge is zero; everything else rests. 0.6 to 0.7 s per pass of three greys, at 20 ms a frame (`0x30` = `02`).
+
+  | Frames to black | 1 | 2 | 3 | 4 | 5 | 6 | 8 | 10 | 12 | the panel's black |
+  |---|---|---|---|---|---|---|---|---|---|---|
+  | L\*, with the panel's white as 100 | 73 | 51 | 44 | 40 | 37 | 36 | 30 | 28 | 27 | 31 |
+  | The same again in another pass | | 53 | | 43 | | 39 | | | | |
+
+  Frames 1, 2 and 4 make three greys at least 8 apart, from each other and from black and white. Repeats differ by 2 to 3. They have
+  the same slight purple tint as the panel's own black. One hand-held photo in warm light, 24 °C, one tag. Not known: other temperatures and tags,
+  how long the greys last, whether marks stay, and greys next to yellow and red. A shorter frame would give finer steps in the light greys.
+
+
+  How: the usual init and picture data, then `0x01` with six bytes (`07`, then header bytes 0, 1, **3, 2**, 4 unscrambled), `0x00` = `07 AB`
+  (bit 7 of the second byte: table from the register), `0x20` with the 535 bytes, `0x04`, `0x12`. `0x82` is not written, so VCOM stays
+  the panel's own.
+
   Rules for all: never send `0x91` (it writes the memory), stay within the voltages above, end every block, a time limit with a
   reset, and a normal refresh between tests.
 - **Large frames & windowed transfers:** upgrade Juno (`probes/juno`) + Ganymede (`sl_efr32.c`) to

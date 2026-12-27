@@ -35,7 +35,7 @@ battery and the exact frame it is showing.*
 | **Pictures, templates and apps** | ✅ | ✅ | ✅ |
 | **Full refresh** | ✅ 15 s | ✅ | ✅ 20 s, about 57 s below 15 °C |
 | **[Partial refresh](Documentation/partial-refresh.md)**, no flashing | ✅ 2 s, black and white | 💡 | ❌ |
-| **Greys** | 🧪 [three](Documentation/plans/2026-12-27-europa-grayscale.md) | 💡 | 💡 [research](Documentation/ganymede-bringup.md) |
+| **Greys** | 🧪 [three](Documentation/plans/2026-12-27-europa-grayscale.md) | 💡 | 🧪 [three](Documentation/ganymede-bringup.md) |
 | **NFC link**, opens the tag's page on a phone | ✅ | ✅ | ✅ |
 | **NFC tap wakes the tag** | ✅ | ✅ | ✅ from 1.3.0-95 |
 | **Wireless firmware update** | ✅ | ✅ | ✅ |
