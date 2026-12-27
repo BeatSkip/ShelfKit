@@ -22,6 +22,8 @@
 
 #ifdef EPD_PANEL_CODE
 
+#include <libmfadc.h>
+
 /* BUSY has a fixed polarity here: low while busy, high when ready. Wait up to ms for ready;
  * 1 = ready, 0 = still busy. */
 static uint8_t panel_wait_ready(uint16_t ms)
@@ -31,6 +33,19 @@ static uint8_t panel_wait_ready(uint16_t ms)
         ms--;
     }
     return EPD_BUSY ? 1 : 0;
+}
+
+/* The waveform follows the temperature we give it. The chip's own sensor is a few degrees off at
+ * most; a reading that cannot be right counts as 25 C. */
+static uint8_t panel_temp(void)
+{
+    uint8_t t = (uint8_t)((uint16_t)(adc_measure_temperature() + 128) >> 8);    /* whole degrees */
+
+    if (t & 0x80)                       /* below zero: the coldest the panel is made for */
+        return (t >= (uint8_t)-30) ? 0 : 25;
+    if (t > 70)
+        return 25;
+    return (t > 40) ? 40 : t;
 }
 
 static inline void panel_init(void)
@@ -44,8 +59,8 @@ static inline void panel_init(void)
     epd_data(0x0E);
     epd_delay_ms(5);
     (void)panel_wait_ready(2000);
-    epd_cmd(0xE5);                      /* input temperature: 25 C */
-    epd_data(0x19);
+    epd_cmd(0xE5);                      /* input temperature, 0 to 40 C */
+    epd_data(panel_temp());
     epd_cmd(0xE0);                      /* active temperature */
     epd_data(0x02);
     epd_cmd(0x00);                      /* PSR */

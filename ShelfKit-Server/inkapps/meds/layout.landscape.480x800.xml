@@ -1,0 +1,31 @@
+<!-- The 7.4" screen on its side (800 x 480): like layout.landscape.xml, with each medicine on
+     a line of its own. The sizes (data.z) come from app.py. -->
+<screen orientation="landscape" padding="0" gap="0">
+  <row bg="black" padding="8 16" gap="16">
+    <text color="white" bold="true" size="{{ data.z.head }}" fit="shrink" w="fill">{{ data.person }}</text>
+    <text color="white" bold="true" size="{{ data.z.small }}" align="right">{{ data.date }}</text>
+  </row>
+  <repeat each="data.big" as="s">
+    <row bg="{{ s.due ? 'red' : 'yellow/white' }}" padding="6 16" gap="16">
+      <icon name="{{ s.due ? 'bell' : 'clock' }}" size="36" color="{{ s.due ? 'white' : 'black' }}"/>
+      <text size="{{ data.z.head }}" bold="true" color="{{ s.due ? 'white' : 'black' }}" fit="shrink" w="fill">{{ s.label }}</text>
+    </row>
+    <col h="fill" justify="center" padding="4 24" gap="4">
+      <repeat each="s.meds" as="m">
+        <row gap="20">
+          <icon name="pill" size="36" color="{{ s.due ? 'red' : 'black' }}"/>
+          <text size="{{ data.z.text }}" bold="true" fit="shrink" w="fill">{{ m.text }}</text>
+        </row>
+      </repeat>
+    </col>
+  </repeat>
+  <col if="data.big_footer" h="fill" justify="center" align="center" gap="20">
+    <icon if="not data.errors" name="big-pill" size="96"/>
+    <text size="{{ data.z.text }}" bold="true" align="center" color="{{ data.errors ? 'red' : 'black' }}" fit="shrink" lines="3">{{ data.big_footer }}</text>
+  </col>
+  <line if="data.small" width="2"/>
+  <row if="data.small" gap="10" justify="center" padding="8 16">
+    <icon if="data.done" name="check" size="{{ data.z.small }}"/>
+    <text size="{{ data.z.small }}" bold="true" fit="shrink">{{ data.small }}</text>
+  </row>
+</screen>

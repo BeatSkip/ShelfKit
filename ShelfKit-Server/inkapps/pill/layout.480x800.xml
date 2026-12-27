@@ -1,0 +1,55 @@
+<!-- The 7.4" screen: a calendar with large days, then the last pill and today's state. -->
+<screen padding="16" gap="14">
+  <row bg="black" padding="12 16" justify="between">
+    <text color="white" bold="true" size="48">{{ data.month | upper }}</text>
+    <icon name="pill" size="48" color="white"/>
+  </row>
+
+  <grid cols="7" gap="6">
+    <repeat each="data.weekdays" as="w">
+      <text size="24" bold="true" align="center">{{ w }}</text>
+    </repeat>
+  </grid>
+  <grid cols="7" gap="6" cell-h="52">
+    <repeat each="data.cells" as="c">
+      <stack bg="{{ c.bg }}" border="{{ c.today ? '5 red' : c.border }}">
+        <text if="c.show" size="28" bold="{{ c.bold }}" align="center" color="{{ c.fg }}">{{ c.n }}</text>
+      </stack>
+    </repeat>
+  </grid>
+
+  <row gap="10">
+    <stack w="22" h="22" bg="black"/>
+    <text size="22">{{ data.taken_count }} taken</text>
+    <spacer w="16"/>
+    <stack w="22" h="22" bg="red"/>
+    <text size="22" color="{{ data.missed_count ? 'red' : 'black' }}">{{ data.missed_count }} missed</text>
+  </row>
+
+  <spacer h="fill"/>
+  <line width="2"/>
+  <row justify="between">
+    <col gap="4">
+      <text size="22">LAST TAKEN</text>
+      <text size="32" bold="true">{{ data.last_date }}</text>
+    </col>
+    <text size="72" bold="true" color="red">{{ data.last_time }}</text>
+  </row>
+
+  <row if="data.status == 'taken'" gap="16" padding="14" bg="black">
+    <icon name="check" size="36" color="white"/>
+    <text size="36" bold="true" color="white">Taken today</text>
+  </row>
+  <row if="data.status == 'late'" gap="16" padding="14" bg="red">
+    <icon name="bell" size="36" color="white"/>
+    <text size="36" bold="true" color="white">Take your pill</text>
+  </row>
+  <row if="data.status == 'due'" gap="16" padding="14" border="4 red" bg="yellow/white">
+    <icon name="clock" size="36"/>
+    <text size="36" bold="true">Due by {{ data.remind_at }}</text>
+  </row>
+  <row if="data.status == 'break'" gap="16" padding="14" border="3 black">
+    <icon name="moon" size="36"/>
+    <text size="36" bold="true">Pill-free day</text>
+  </row>
+</screen>

@@ -15,7 +15,7 @@ from __future__ import annotations
 from datetime import datetime
 
 from .. import displays
-from . import icons
+from . import icons, widgets
 from .engine import ALLOWED_SIZES, ATTRS, FONTS, PATTERNS, _width, render
 from ..service_image import font as _font
 
@@ -44,20 +44,41 @@ ATTR_DOCS = {
     "font": f"{' or '.join(FONTS)}",
     "bold": "true for bold",
     "color": "a colour of the display; 'yellow/red' = the first one the display has",
-    "fit": "ellipsis (default: cut with …), shrink (smaller sizes until it fits), wrap (as many lines as fit)",
+    "fit": "text: ellipsis (default: cut with …), shrink (smaller sizes until it fits), wrap (as many lines as fit); "
+           "an image: contain (all of it) or cover (fill the box), scaled smoothly to its w and h",
+    "dither": "true for a photo: an <image> with fit= gets its greys as dots",
+    "style": f"the look. gauge: {', '.join(widgets.GAUGE_STYLES)} (default round); bar: {', '.join(widgets.BAR_STYLES)} "
+             "(default solid); chart: smooth or steps for a line or area, round or lollipop for bars",
+    "track": "what the part that is not filled looks like: a colour or pattern (dots, hatch, checker), or none; "
+             "with style=\"round\" on a bar chart, a column behind each bar",
+    "ink": "the colour of outlines, ticks, the axis and words of a gauge, bar or chart (default black); "
+           "ink=\"white\" for one on a black background",
+    "dir": "a bar's direction: right (default) or up, for a tank or a thermometer",
+    "segments": "how many parts a segments, steps, battery, ticks, dots or needle look has",
+    "caption": "small words under a gauge's label, e.g. 'humidity'",
+    "icon": "an icon inside a gauge, above its label",
+    "fill": "a line or area chart: the colour or pattern under the line, e.g. dots",
+    "points": "a line chart's points: none (default), all, last, or value (the last one with its number; also on bars)",
+    "grid": "a chart: this many dotted lines across",
+    "goal": "a chart: a dashed line at this value",
     "lines": "maximum number of lines (default 1; with fit=wrap: as many as fit)",
     "name": "the icon's name",
-    "src": "an <image>'s file in the app's folder: name.png or name.sprite",
+    "src": "an <image>'s file: name.png or name.sprite, from the app's folder or added to the template",
     "scale": "an <image>'s whole-number zoom, 1 to 8 (default 1)",
-    "type": "a chart's kind: line (default), bar, area or dots",
+    "type": "a chart's kind: line (default), bar, area or dots; a gauge's: half (default), arc (three quarters) or ring",
     "values": "a chart's numbers: a data path (data.temps) or a list written out (3, 5, 2)",
     "labels": "a chart's labels under the points or bars: a data path or a list",
-    "min": "a chart's bottom value (default: the lowest value; 0 for bars)",
+    "min": "a chart's bottom value (default: the lowest value; 0 for bars); a bar's or gauge's (default 0)",
+    "label": "words in a gauge, or on a solid or round bar, as large as fits, e.g. '{{ data.level }}%'",
+    "red-from": "a bar or gauge turns red at this value and above, and a gauge shows where that starts; "
+                "in a chart, only the values that do",
+    "red-below": "the same, under this value",
     "mark": "a chart's point or bar shown in red, counted from 1 (e.g. today)",
-    "axis": "a chart's axis: line (default, the base line), full (also the scale on the left) or none",
-    "value": "the bar's value",
-    "max": "the bar's full value (default 1); a chart's top value (default: the highest)",
-    "width": "line thickness in pixels (a chart's line too)",
+    "axis": "a chart's axis: line (default, the base line), full (also the scale on the left) or none; "
+            "a half gauge's: full writes min and max under it",
+    "value": "the bar's or gauge's value; the text or web address in a <qr>",
+    "max": "the bar's full value (default 1); a gauge's (default 100); a chart's top value (default: the highest)",
+    "width": "line thickness in pixels (a chart's line and a gauge's ring too)",
     "dash": "dash length in pixels (0 = solid)",
     "each": "a list (or a count) to repeat for, e.g. each=\"data.items\"",
     "as": "the name for the current item (default item); loop.index, loop.first, loop.last also exist",
@@ -74,9 +95,11 @@ ELEMENT_DOCS = {
     "icon": f"a built-in pixel icon, size a multiple of {icons.BASE} (big- pictures: of {icons.BIG})",
     "chart": "a line, bar, area or dot chart of a list of numbers; the renderer scales it, "
              "draws the axis and places the labels",
-    "image": "a picture from the app's own folder (a .png, or .sprite pixel art), "
+    "image": "a picture of the app or template (a .png, or .sprite pixel art), "
              "reduced to the display's colours; color recolours all its ink",
-    "bar": "a horizontal gauge, filled value/max",
+    "qr": "a QR code of value=, a web address or text of up to 271 characters, as large as fits its w and h",
+    "bar": "a bar filled from min to value, in one of several looks (style=)",
+    "gauge": "a round dial filled from min to value, in one of several looks (style=), with words inside",
     "line": "a rule: horizontal in a col, vertical in a row",
     "spacer": "empty space; h=\"fill\" pushes what follows to the bottom",
     "repeat": "repeats its children for each item of a list; draws nothing itself",
@@ -229,7 +252,7 @@ draws it pixel-sharp, and tells you in words what did not fit.
 
 ## Elements
 """]
-    for el in ("screen", "col", "row", "grid", "stack", "text", "icon", "image", "chart", "bar",
+    for el in ("screen", "col", "row", "grid", "stack", "text", "icon", "image", "qr", "chart", "gauge", "bar",
                "line", "spacer", "repeat"):
         attrs = sorted(ATTRS[el] - {"id"})
         out.append(f"- **`<{el}>`**: {ELEMENT_DOCS[el]}. Attributes: "
@@ -254,7 +277,10 @@ Fonts: {' and '.join(FONTS)}. How many characters fit across the screen (with 6 
 - Filters: `| upper`, `| lower`, `| title`, `| time:"%H:%M"`, `| date:"%a %d %b"`,
   `| round:1`, `| fixed:2` (always 2 decimals: 2.50), `| int`, `| count`, `| default:"-"`.
 - Conditions: `a ? 'x' : 'y'`, `==`, `!=`, `<`, `>`, `<=`, `>=`, `and`, `or`, `not`.
-- No arithmetic; ask for the value you need in the data instead.
+- Dates: `| relative` (today, tomorrow, in 3 days, 12 days ago), `| days` (days from today, a number),
+  `| ago` (days since). The screen is drawn again every day when a layout uses them.
+- Arithmetic: `+ - * / %` on numbers and `+` to join texts: `{{{{ data.price / data.kilos | fixed:2 }}}}`.
+  A filter works on the whole sum before it. A sum with something empty in it is empty. `| abs`.
 
 ## Icons
 
@@ -284,12 +310,45 @@ data (e.g. data.temps = [12, 14, 9, 11]), not in the layout.
   bottom values on the left), none.
 - `min` / `max` fix the scale (default: the data's own; bars start at 0). `mark` shows
   one point or bar in red, counted from 1. `width` thickens the line.
+- For a nicer look: `style="smooth" width="2" fill="dots" points="value"` on a line, or
+  `style="round" track="dots"` on bars. `goal` draws a dashed line at a target, `grid="3"` dotted
+  lines across, and `red-from` / `red-below` make only the values past a limit red.
 - Give it a height (`h="60"` is the default) and let it take the width. Short labels
   (Mo, Tu, 12h) fit best; labels that do not fit are left out.
 
-## Pictures (sprites)
+## Gauges and bars
 
-For a picture no icon covers, put a file next to layout.xml and show it with
+```xml
+<gauge type="arc" value="{{{{ data.hum }}}}" label="{{{{ data.hum }}}}%" caption="humidity" icon="drop" w="120"/>
+<gauge type="ring" style="segments" segments="8" value="{{{{ data.done }}}}" max="8" label="{{{{ data.done }}}}/8" w="80"/>
+<gauge style="needle" value="{{{{ data.bar }}}}" max="4" red-from="3" label="{{{{ data.bar }}}}" axis="full" w="110"/>
+<bar style="round" value="{{{{ data.level }}}}" max="100" h="18" label="{{{{ data.level }}}}%"/>
+<bar style="battery" value="{{{{ data.batt }}}}" max="100" red-below="20" w="44" h="18"/>
+<bar style="segments" dir="up" value="{{{{ data.level }}}}" max="100" w="20" h="80"/>
+<gauge value="{{{{ data.level }}}}" label="{{{{ data.level }}}}%" red-below="20" w="100"/>
+```
+
+Give a gauge a `w`, the height follows. Choose the look that suits the subject, and one look per
+screen:
+
+- gauge: `round` (a thick line on a thin one, the default), `segments` for steps or a count,
+  `ticks` and `dots` for a fine scale, `needle` for pressure or speed (its label stands under it),
+  `solid` for small sizes.
+- bar: `round` (a pill, can hold a label), `segments`, `steps` (rising, for signal or strength),
+  `battery`, `knob` (a slider, for a position between two ends), `ticks` (a ruler), `solid`.
+
+## QR codes
+
+`<qr value="https://example.com" w="70"/>` is drawn as large as whole pixels allow. A short text
+gives larger blocks: up to 26 characters needs 58 px, 62 characters 74 px. Keep it at two pixels a
+block or more; the renderer warns when it is too small for a phone.
+
+## Pictures
+
+A photo or logo: `<image src="logo.png" w="fill" h="80" fit="contain"/>`; `dither="true"` for a photo.
+Only use a file you are told exists.
+
+For small pixel art no icon covers, put a file next to layout.xml and show it with
 `<image src="bin.sprite" scale="3"/>`. A `.sprite` file is pixel art as text, one
 character per pixel: `#` black, `r` red, `y` yellow, `w` white, `.` nothing (see-through); lines
 starting with `;` are comments. Keep it small (8 to 24 pixels a side) and let `scale`

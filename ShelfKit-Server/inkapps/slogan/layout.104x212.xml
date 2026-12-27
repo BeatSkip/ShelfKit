@@ -1,0 +1,12 @@
+<!-- The 2.2" screen (212 x 104): one symbol, so the slogan gets the height. -->
+<screen orientation="landscape" padding="2 3" gap="1">
+  <row justify="center" gap="6">
+    <line w="fill" color="red"/>
+    <text size="{{ data.symbol_size }}" color="red">{{ data.symbol }}</text>
+    <line w="fill" color="red"/>
+  </row>
+  <col if="data.short" h="fill" justify="center">
+    <text size="{{ data.text_size }}" bold="true" align="center" fit="shrink" lines="2">{{ data.text }}</text>
+  </col>
+  <text if="not data.short" size="{{ data.text_size }}" bold="true" align="center" fit="shrink" lines="3" h="fill">{{ data.text }}</text>
+</screen>

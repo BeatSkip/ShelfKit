@@ -35,6 +35,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime
 from typing import Callable, Literal
 
+from .. import series
 from ..displays import DisplayPreset
 
 LOG_KEEP = 200
@@ -134,6 +135,8 @@ class ConfigField:
     max: float | None = None
     step: float | None = None
     help: str = ""
+    keep: int = 0                                   # number: how many past values to remember
+    every: int = 60                                 # ... and the minutes between them
 
     def clean(self, value) -> str | bool:
         """The value as it is stored, or ValueError saying what is wrong with it."""
@@ -180,7 +183,7 @@ class ConfigField:
     def as_dict(self) -> dict:
         return {"key": self.key, "label": self.label, "default": self.default, "type": self.type,
                 "options": self.options, "min": self.min, "max": self.max, "step": self.step,
-                "help": self.help}
+                "help": self.help, "keep": self.keep, "every": self.every}
 
 
 @dataclass
@@ -232,6 +235,33 @@ class TagContext:
     def screen_number(self) -> int:
         return self.screen_index + 1
 
+    def keep(self, name: str, value, points: int = 24, every: int = 60) -> None:
+        """Remember a value for a chart: the last `points` ones, `every` minutes apart. For timers,
+        buttons and texts. Call it as often as you like; within one step the newest counts, and
+        a step without a call has the value from before it.
+            @app.every(minutes=30)
+            def update(tag): tag.keep("temp", tag.fetch_json(URL)["temp"])
+            @app.data
+            def data(tag): return {"temps": tag.history("temp")}     # <chart values="data.temps"/>"""
+        points, every = series.check(points, every)
+        self.data.setdefault(HISTORY, {})[name] = {
+            "keep": points, "every": every,
+            "points": series.add((self.data.get(HISTORY, {}).get(name) or {}).get("points"), value,
+                                 self.now.timestamp(), points, every)}
+
+    def history(self, name: str) -> list:
+        """The values kept under this name, oldest first, None for the time before the first. Also
+        those of a setting made with config_field(..., keep=24)."""
+        kept = (self.data.get(HISTORY) or {}).get(name)
+        if not kept:
+            return []
+        return series.read(kept["points"], self.now.timestamp(), kept["keep"], kept["every"])
+
+    def history_times(self, name: str) -> list[str]:
+        """Labels for a chart of history(name): an hour, weekday or date here and there."""
+        kept = (self.data.get(HISTORY) or {}).get(name)
+        return series.times(self.now.timestamp(), kept["keep"], kept["every"]) if kept else []
+
     def log(self, msg: str) -> None:
         """A line in the app's log (Apps tab), stamped with the tag's id by the host."""
         self.logs.append([time.time(), str(msg)])
@@ -277,6 +307,7 @@ class TagContext:
         return self.token(name)
 
 
+HISTORY = "_history"         # in tag.data: what tag.keep() and settings with keep= remember
 PAGE_LIMIT = 60          # blocks on a phone page
 
 
@@ -374,7 +405,8 @@ class InkApp:
     # ── declarations ───────────────────────────────────────────────────────
     def config_field(self, key: str, label: str = "", default: str | bool = "", type: str = "text",  # noqa: A002
                      options=None, min: float | None = None, max: float | None = None,  # noqa: A002
-                     step: float | None = None, help: str = "") -> None:  # noqa: A002
+                     step: float | None = None, help: str = "",  # noqa: A002
+                     keep: int = 0, every: int = 60) -> None:
         """A per-tag setting the user fills in on the Apps tab. type picks the input and
         what may be saved:
             "text"    anything
@@ -384,7 +416,9 @@ class InkApp:
             "choice"  one of options: ["a", "b"] or [("c", "Celsius"), ("f", "Fahrenheit")]
             "toggle"  a switch
         tag.config[key] is a string (call int() or float() on a number), except a toggle,
-        which is True or False. A setting left empty is the default. help is a line under it."""
+        which is True or False. A setting left empty is the default. help is a line under it.
+        keep=24, every=60 on a number remembers its last 24 values, an hour apart, for a chart:
+        tag.history(key). Useful when the setting follows a sensor (its Link button)."""
         if any(f.key == key for f in self.config_fields):
             raise ValueError(f"config field {key!r} declared twice")
         if type not in FIELD_TYPES:
@@ -393,7 +427,10 @@ class InkApp:
                    for o in options or []]
         if type == "choice" and not choices:
             raise ValueError(f"config field {key!r}: a choice needs options=[...]")
-        made = ConfigField(key, label or key, default, type, choices, min, max, step, help)
+        if keep and type != "number":
+            raise ValueError(f"config field {key!r}: only a number can keep its last values")
+        made = ConfigField(key, label or key, default, type, choices, min, max, step, help,
+                           *(series.check(keep, every) if keep else (0, 60)))
         if type == "toggle":
             made.default = made.clean(default) if default != "" else False
         elif type != "text" and default != "":

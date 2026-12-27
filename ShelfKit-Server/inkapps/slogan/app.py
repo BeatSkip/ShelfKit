@@ -150,7 +150,8 @@ def data(tag):
     symbol, text = split(slogan, len(slogan))
     short_side = min(tag.display.width, tag.display.height)
     sizes = (56, 96) if short_side >= 400 else (32, 64) if short_side >= 250 else (18, 32)
-    return {"symbol": symbol, "text": text, "symbol_size": sizes[0], "text_size": sizes[1]}
+    return {"symbol": symbol, "text": text, "symbol_size": sizes[0], "text_size": sizes[1],
+            "short": len(text) <= 26}
 
 
 @app.every(minutes=5)

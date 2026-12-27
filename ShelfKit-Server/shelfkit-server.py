@@ -165,6 +165,7 @@ def main(argv: list[str] | None = None) -> int:
     if inkhost is not None:
         inkhost.start_scheduler()          # @app.every timers; stopped by inkhost.close()
         app.start_integrations()           # Settings > Smart home
+    app.redraw.start()                     # Settings > Screen updates: a refresh now and then
 
     try:
         server = webapp.make_server(app, args.host, args.port)

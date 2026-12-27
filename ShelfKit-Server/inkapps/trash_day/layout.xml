@@ -1,14 +1,13 @@
 <screen padding="6" gap="6">
-  <row bg="black" padding="4 6" radius="3">
-    <icon name="trash" color="white"/>
-    <text color="white" bold="true" size="16">{{ tag.alias }}</text>
+  <row bg="black" padding="6 8" gap="12">
+    <icon name="trash" size="24" color="white"/>
+    <text color="white" bold="true" size="18" fit="shrink" w="fill">{{ data.title }}</text>
   </row>
-  <text size="18" bold="true" fit="shrink" lines="2">{{ data.title }}</text>
-  <text size="12" fit="shrink">Street: {{ data.street }}</text>
-  <text size="12" fit="shrink">Postcode: {{ data.postcode }}</text>
-  <text size="12" fit="shrink">Number: {{ data.number }}</text>
-  <text size="12" fit="shrink">City: {{ data.city }}</text>
-  <spacer h="fill"/>
+  <col h="fill" justify="center" gap="6">
+    <text if="data.street" size="18" bold="true" fit="shrink">{{ data.street }} {{ data.number }}</text>
+    <text if="data.city" size="18" fit="shrink">{{ data.postcode }} {{ data.city }}</text>
+    <text if="not data.street" size="18" fit="shrink" lines="2">Fill in the address on the Apps page</text>
+  </col>
   <line/>
-  <text size="11" align="center">Edit inkapps/trash_day/</text>
+  <text size="11" align="center" fit="shrink">No collection dates yet: edit app.py</text>
 </screen>

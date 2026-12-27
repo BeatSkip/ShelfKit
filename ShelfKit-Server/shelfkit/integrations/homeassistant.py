@@ -83,6 +83,10 @@ def value_for(state: dict | None, source: dict, var: dict):
     attributes = state.get("attributes") or {}
     name = source.get("attribute")
     raw = attributes.get(name) if name else state.get("state")
+    if var["type"] == "list":
+        if isinstance(raw, (list, dict)) or isinstance(raw, str) and raw.lstrip()[:1] == "[":
+            return raw
+        raise SourceError("is not a list")
     if raw is None or isinstance(raw, (dict, list)) or raw in ("unavailable", "unknown", ""):
         raise SourceError("has no value right now")
     kind = var["type"]

@@ -48,7 +48,7 @@ Primary sources in the repo (read them when a detail matters, since they win ove
 - Reference pictures and links in both AI chats: `ai/refs.py`, `static/airefs.js`.
 - Model and effort picker in both AI chats: `static/aimodel.js`, `ai.choices` / `ai.choose` / `ai.set_favourite`; one choice, shared with Settings.
 - Develop screen: `inkservices/develop.py`, `static/develop.js`. Install, update and remove: `inkservices/install.py`. New app wizard: `inkservices/scaffold.py`.
-- Example apps: `ShelfKit-Server/inkapps/{hello,pill,weather,meds,slogan}/`. `meds` draws in Python to pick
+- Example apps: `ShelfKit-Server/inkapps/{hello,pill,weather,meds,slogan,door,plant}/`, each with a layout per panel size (`plant` draws in Python). `meds` draws in Python to pick
   one of two layouts per tag (a per-tag orientation) and the largest print in which everything fits; `slogan` is the smallest timer app.
 
 ## The model in one picture

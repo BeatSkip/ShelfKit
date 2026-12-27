@@ -30,7 +30,8 @@ battery and the exact frame it is showing.*
   instead of 3,432 — automatically falling back to plain chunks for heavily dithered photos.
 - **Run apps on tags.** Small Python apps (*InkServices*) own a tag's screen: they draw it, update it
   on a timer and react when someone taps the tag with a phone. A pill tracker, weather with the moon
-  phase, and a hello-world counter come with it.
+  phase, a door tag that says what to take with you, a plant that droops until you water it, and a hello-world counter come with it, each with
+  a layout for the 2.2", 2.6" and 7.4" panels.
 - **Tap a tag, get its page.** Each tag's NFC chip holds a link to `/tag/<ID>` on your server. A
   phone tap opens that tag's app page with its buttons, and the tag shows the result.
 - **Design screens as text.** *InkLayout* is a small XML layout language made for this panel:
@@ -178,10 +179,11 @@ address).
 | Tag firmware | **Europa (2.6" BWR)** and **Ganymede (7.4" BWRY)** working on hardware: adaptive polling with back-off, raw & multi-colour ECO images, persistent identity in SPI flash, wireless OTA, deep sleep (AX8052 sleep / EFR32FG22 EM2) |
 | Hub firmware | **Galileo** (AX8052, 868 MHz) and **Juno** (CC2531 USB stick, 2.4 GHz IEEE 802.15.4 ch 25) working on hardware: relays polls, images, batches and flash read-backs over the same serial command channel |
 | OTA updates | **Working on hardware for both Europa and Ganymede.** SPI-flash staging with CRC & `SKBD` board-ID verification, real chip reset, flashed by each board's bootloader ([design](Documentation/ota-update.md), [Ganymede bring-up](Documentation/ganymede-bringup.md)) |
-| Server | Fleet, Queue, Logs, Diagnostics, Templates (label layouts with variables, drafted by AI and filled in per tag), Apps, Develop, Flash, Hubs and Settings screens; a tag inspector reachable from anywhere |
-| Smart home | Tags as devices in Home Assistant and Gladys over MQTT, apps with their sensors, events, buttons and settings, and template fields that follow a value in Home Assistant, on an MQTT topic or at a web address, and webhooks both ways |
+| Server | Fleet, Queue, Logs, Diagnostics, Templates (label layouts with variables, lists, sums, rules, pictures and schedules, drafted by AI and filled in per tag), Apps, Develop, Flash, Hubs and Settings screens; a tag inspector reachable from anywhere |
+| Contrast | A tag whose picture never changes draws it again once a week, because e-paper greys slowly ([panel-contrast.md](Documentation/panel-contrast.md)) |
+| Smart home | Tags as devices in Home Assistant and Gladys over MQTT, apps with their sensors, events, buttons and settings, and template fields and app settings that follow a value in Home Assistant, on an MQTT topic or at a web address, and webhooks both ways |
 | Yours only | Hubs answer your own tags, new ones are offered on a card, and a tag can be locked to your ShelfKit with a key exchange |
-| InkServices | App SDK, per-app SQLite stores, timers, NFC-tap hooks, phone pages at `/tag/<ID>`, duplicate-push suppression; pill, weather, meds (medicine reminders), slogan and hello apps |
+| InkServices | App SDK, per-app SQLite stores, timers, NFC-tap hooks, phone pages at `/tag/<ID>`, duplicate-push suppression; pill, weather, meds (medicine reminders), slogan, door (what to take with you), plant and hello apps |
 | InkLayout | Layout language, renderer with overflow warnings, playground, model skill file, CLI (`python -m shelfkit.inklayout render`) |
 | Develop | In-browser editor, virtual tag and phone page, checkpoints, app variables and secrets, and an AI agent (your Claude or Mistral plan through their command line programs, or an API key for Claude, OpenAI, DeepSeek, Mistral) that proposes changes you review |
 | Storage | One SQLite file: tags, aliases, shelf positions, last frames, battery history, power measurements, settings and the event log |
@@ -304,7 +306,6 @@ gh release create v1.2.0 <files> --title "ShelfKit 1.2.0" --notes-file notes.md
   and drivers for the G1 and SoluM tags.
 - **Wireless security**: an own network number, and proven check-ins and taps
   ([plan](Documentation/plans/2026-12-25-security.md)).
-- **Integrations**: app settings that follow a value, like template fields do.
 
 Deliberately out of scope: multi-user accounts, a drag-and-drop editor and a native mobile app. The
 web pages are the app.
@@ -316,6 +317,7 @@ web pages are the app.
 | [AGENTS.md](AGENTS.md) | For AI agents: boards, rules, where things are, and the `shelfkit` MCP that controls the running server |
 | [InkServices.md](Documentation/InkServices.md) | The apps vision: what InkServices are for, the app ideas |
 | [InkLayout.md](Documentation/InkLayout.md) | The layout language, renderer, skill file and status |
+| [templates.md](Documentation/templates.md) | Labels without code: variables, lists, rules, pictures, several sizes, schedules, export |
 | [plans/2026-11-11-inkservices.md](Documentation/plans/2026-11-11-inkservices.md) | The implementation plan, progress and roadmap |
 | [plans/2026-12-25-screen-sets.md](Documentation/plans/2026-12-25-screen-sets.md) | Several tags as one view of an app, the next taking what doesn't fit on the first: how it works |
 | [integrations.md](Documentation/integrations.md) | Home Assistant, Gladys, MQTT and webhooks: setup, examples, topics |
@@ -325,6 +327,9 @@ web pages are the app.
 | [Demo/README.md](Demo/README.md) | The browser demo: building, checking and publishing it |
 | [wireless-link.md](Documentation/wireless-link.md) | Radio protocol, frame format, retries, image transfer |
 | [partial-refresh.md](Documentation/partial-refresh.md) | Europa's 2 s refresh: when the server uses it, the waveform and how it was measured |
+| [plans/2026-12-27-europa-grayscale.md](Documentation/plans/2026-12-27-europa-grayscale.md) | Three greys on Europa: the plan, and what the first test showed |
+| [plans/2026-12-27-plant-app.md](Documentation/plans/2026-12-27-plant-app.md) | The plant app: how it looks and works |
+| [panel-contrast.md](Documentation/panel-contrast.md) | Why panels lose contrast, what helps, and what ShelfKit could do better |
 | [ota-update.md](Documentation/ota-update.md) | How an over-the-air update is stored, verified and applied |
 | [tag-identity.md](Documentation/tag-identity.md) | The identity record and flash sector map |
 | [power-deepdive.md](Documentation/power-deepdive.md) | The CR2450 budget and power options |

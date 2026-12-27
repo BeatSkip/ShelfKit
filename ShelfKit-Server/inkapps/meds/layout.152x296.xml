@@ -1,0 +1,36 @@
+<!-- The 2.6" screen: layout.xml with the closing words in the middle, under a picture.
+     The sizes (data.z) come from app.py. -->
+<screen orientation="portrait" padding="{{ data.z.pad }}" gap="2">
+  <row bg="black" padding="2 3" justify="center">
+    <text color="white" bold="true" size="{{ data.z.head }}" align="center" fit="shrink" w="fill">{{ data.person }}</text>
+  </row>
+  <text size="{{ data.z.text }}" bold="true" align="center" fit="shrink">{{ data.date }}</text>
+  <line color="black"/>
+  <repeat each="data.focus" as="s">
+    <col if="s.due" gap="0">
+      <row bg="red" padding="1 2">
+        <text size="{{ data.z.text }}" bold="true" color="white" align="center" fit="shrink" w="fill">{{ s.label }}</text>
+      </row>
+      <repeat each="s.meds" as="m">
+        <text size="{{ data.z.text }}" color="red" fit="wrap" lines="4">{{ m.text }}</text>
+      </repeat>
+    </col>
+    <col if="s.later" gap="0">
+      <text size="{{ data.z.text }}" bold="true" fit="shrink">{{ s.label }}</text>
+      <repeat each="s.meds" as="m">
+        <text size="{{ data.z.text }}" fit="wrap" lines="4">{{ m.text }}</text>
+      </repeat>
+    </col>
+  </repeat>
+  <col if="data.footer" h="fill" justify="center" align="center" gap="8">
+    <icon if="not data.errors" name="big-pill" size="64"/>
+    <text size="{{ data.z.text }}" bold="true" align="center" color="{{ data.errors ? 'red' : 'black' }}" fit="wrap" lines="2">{{ data.footer }}</text>
+  </col>
+  <spacer if="not data.footer" h="fill"/>
+  <text if="data.also" size="{{ data.z.small }}" bold="true" color="red" fit="wrap" lines="2">{{ data.also }}</text>
+  <text if="data.later" size="{{ data.z.small }}" fit="shrink">{{ data.later }}</text>
+  <row if="data.done" gap="2">
+    <icon name="check" size="{{ data.z.small }}"/>
+    <text size="{{ data.z.small }}" fit="shrink" w="fill">{{ data.done }}</text>
+  </row>
+</screen>

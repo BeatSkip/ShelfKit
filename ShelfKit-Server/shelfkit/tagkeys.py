@@ -497,15 +497,16 @@ def restore_picture(app, addr: int, folder: Path) -> bool:
     return resend_picture(app, addr, folder)
 
 
-def resend_picture(app, addr: int, folder: Path) -> bool:
-    """Queue the stored picture a tag was last sent, pixel for pixel."""
+def resend_picture(app, addr: int, folder: Path, source: str | None = None) -> bool:
+    """Queue the stored picture a tag was last sent, pixel for pixel. It keeps its file name: that is
+    how a template knows its picture is still on the tag."""
     hex_id = f"{addr:04X}"
     push = app.tag_push.get(addr)
     png = app.bitmap_png(push[2], "device") if push and push[2] else None
     if png is None:
         return False
-    folder.mkdir(parents=True, exist_ok=True)
-    path = folder / f"again-{hex_id}.png"
+    path = folder / "again" / hex_id / Path(push[0]).name
+    path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(png)
-    return bool(app.enqueue("image", addr, "its picture again", path=str(path), fit="stretch",
-                            dither="threshold").get("ok", True))
+    return bool(app.enqueue("image", addr, "its picture again", path=str(path), fit="stretch", dither="threshold",
+                            **({"source": source} if source else {})).get("ok", True))

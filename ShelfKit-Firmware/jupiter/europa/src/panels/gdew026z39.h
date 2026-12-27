@@ -40,6 +40,17 @@ static void panel_partial_luts(void)
     for (lut_t = 0; lut_t < 5; lut_t++) {
         epd_cmd((uint8_t)(0x20 + lut_t));
         for (lut_i = 0; lut_i < (lut_t ? 42 : 44); lut_i++) {
+#ifdef SHELF_GREY_TEST
+            if (epd_partial == 2) {
+                if (lut_i == 0)
+                    epd_data(epd_wave[11]);
+                else if (lut_i == 1)        /* 0x22: 0 then 1, 0x23: 1 then 0, 0x24: both 0 */
+                    epd_data(lut_t < 2 ? 0x00 : epd_wave[4 + lut_t]);
+                else
+                    epd_data(lut_i < LUT_BYTES ? epd_wave[lut_i - 2] : 0x00);
+                continue;
+            }
+#endif
             if (lut_i == 1)
                 epd_data(part_levels[lut_t]);
             else
@@ -53,8 +64,14 @@ static void panel_partial_init(void)
     epd_cmd(0x01);                      /* source voltages: +/-11 V, red 3 V */
     epd_data(0x03);
     epd_data(0x00);
+#ifdef SHELF_GREY_TEST
+    lut_i = epd_partial == 2 ? epd_wave[9] : 0x2B;
+    epd_data(lut_i);
+    epd_data(lut_i);
+#else
     epd_data(0x2B);
     epd_data(0x2B);
+#endif
     epd_data(0x03);
     epd_cmd(0x06);
     epd_data(0x17);
@@ -70,7 +87,11 @@ static void panel_partial_init(void)
     epd_data((uint8_t)(EPD_H >> 8));
     epd_data((uint8_t)EPD_H);
     epd_cmd(0x82);                      /* VCOM -1.0 V */
+#ifdef SHELF_GREY_TEST
+    epd_data(epd_partial == 2 ? epd_wave[10] : 0x12);
+#else
     epd_data(0x12);
+#endif
     epd_cmd(0x50);                      /* border floating: it stays as it is */
     epd_data(0x17);
 }

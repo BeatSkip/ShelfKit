@@ -80,10 +80,14 @@ def take(tag):
 
 **Controls a phone can use:** only `button` and `text_input`. There is no checklist, select, number, date or confirmation control yet.
 
-**Config fields:** `app.config_field(key, label, default, type=, options=, min=, max=, step=, help=)`.
+**Config fields:** `app.config_field(key, label, default, type=, options=, min=, max=, step=, help=, keep=, every=)`.
 - `type` is `text` (default), `time` ("20:00"), `date` ("2026-12-31"), `number`, `choice` (needs `options=["a", ("c", "Celsius")]`) or `toggle`.
 - The value in `tag.config` is a string, also for a number; only a toggle is a bool. Empty means the default.
 - Saving a value that doesn't fit is refused with a message (`ConfigField.clean`). Values already in the app's database are not checked again (a toggle is always read as a bool), so an app should still survive a bad one.
+- The owner can **Link** a setting to Home Assistant, an MQTT topic or a web address, exactly like a template field. The app sees a normal setting that changes; the host redraws. Links are rows in the main store's `links` with `template_id = "app:<id>"`, on the first tag of a set; a linked setting can't be changed by the form or from outside.
+- `keep=24, every=60` (numbers only) remembers its last 24 values, an hour apart: `tag.history("level")`.
+
+**Histories** (`shelfkit/series.py`, shared with templates): `tag.keep("temp", value, points=24, every=60)` in a timer or button, `tag.history("temp")` in `@app.data`, `<chart values="data.temps"/>`; `tag.history_times("temp")` gives its labels. Oldest first, `None` before the first value; a step without a call has the value before it. The host redraws when a step passes, so each step can cost a picture. Stored in `tag.data["_history"]`.
 
 ## Lifecycle (AppHost)
 
@@ -136,3 +140,10 @@ python tests/inkservices_test.py ; python tests/inklayout_test.py
   - The moon phase is computed locally.
   - When the forecast is stale, the screen says so.
   - Settings: place, latitude, longitude. Nothing is fetched until they are set.
+- **plant:** a plant that stands, droops and hangs as the days since the last watering pass; a tap waters it.
+  - Drawn in Python (`@app.render`) for any panel and both orientations: the example to follow for free drawing.
+  - The day turns at 06:00, so there is one picture a day, or a few per watering with "Count the days" off.
+- **door:** what to take with you, from the hourly forecast: umbrella, coat, slippery roads, sun cream, bike lights.
+  - The most important note is large, the others are a list; from 21:00 it is about tomorrow.
+  - Own reminders by weekday ("Mon Wed: gym bag; daily: keys") and one note left from a phone.
+  - A good example of saving pictures: whole hours, temperature steps instead of the temperature, and no change before 05:00.

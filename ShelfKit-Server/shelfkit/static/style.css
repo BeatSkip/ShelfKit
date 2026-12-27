@@ -2575,3 +2575,25 @@ button.tpl-shot:hover:not(:disabled) { background: var(--case); border-color: va
 .app-card-buttons { display: inline-flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
 .app-set-n { flex: none; width: 20px; height: 20px; display: inline-grid; place-items: center; border: 1px solid var(--rule); border-radius: 50%; font-size: var(--t-small); }
 [aria-checked="true"] > .app-set-n { background: var(--accent); border-color: var(--accent); color: var(--surface); }
+
+/* templates: lists, rules, pictures and schedules */
+.tpl-rows { display: block; width: 100%; min-height: 84px; padding: 8px 10px; border: 1px solid var(--rule); border-radius: var(--radius); background: var(--surface); color: var(--ink); font-family: var(--mono, monospace); font-size: var(--t-small); resize: vertical; }
+.tpl-rule { display: flex; flex-direction: column; gap: 8px; }
+.tpl-rule > button { align-self: flex-start; }
+.tpl-case { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 8px; border: 1px solid var(--rule-soft); border-radius: 6px; }
+.tpl-case input { flex: 1 1 90px; min-width: 0; width: auto; }
+.tpl-case select { flex: 0 1 auto; min-width: 0; width: auto; max-width: 150px; }
+.tpl-case-word { font-size: var(--t-small); color: var(--ink-2, inherit); }
+.tpl-pics { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 12px; }
+.tpl-pics figure { margin: 0; display: flex; flex-direction: column; gap: 6px; }
+.tpl-pics img { width: 100%; height: 110px; object-fit: contain; background: #fff; border: 1px solid var(--rule-soft); border-radius: 6px; }
+.tpl-pics figcaption { display: flex; align-items: center; gap: 6px; }
+.tpl-pic-name { flex: 1; min-width: 0; overflow-wrap: anywhere; font-weight: 600; font-size: 0.85rem; }
+.tpl-pics .tpl-var-token { white-space: normal; overflow-wrap: anywhere; text-align: left; }
+.tpl-steps-list { display: flex; flex-direction: column; gap: 10px; margin-block: 12px; }
+.tpl-step { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 10px; border: 1px solid var(--rule-soft); border-radius: 6px; }
+.tpl-step input { width: auto; }
+.tpl-step select { flex: 1 1 140px; min-width: 0; width: auto; }
+.tpl-days { display: flex; gap: 3px; }
+.tpl-days button { min-width: 34px; min-height: 32px; padding: 0 4px; font-size: var(--t-small); }
+.tpl-days button.on { background: var(--ink); color: var(--surface); border-color: var(--ink); }

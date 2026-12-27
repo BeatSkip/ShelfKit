@@ -89,9 +89,18 @@ def _var(name: str, default, kind: str = "text", label: str = "") -> dict:
 def forecast(_url: str = "", _params: dict | None = None, _timeout: float = 0) -> dict:
     """Weather that could be real, for when Open-Meteo can't be reached."""
     days = [(date.today() + timedelta(days=n)).isoformat() for n in range(3)]
+    hours = range(48)
     return {"current": {"temperature_2m": 18.4, "weather_code": 2, "wind_speed_10m": 12, "is_day": 1},
             "daily": {"time": days, "weather_code": [2, 61, 0], "temperature_2m_max": [20.1, 17.2, 22.0],
-                      "temperature_2m_min": [11.3, 12.1, 10.4]}}
+                      "temperature_2m_min": [11.3, 12.1, 10.4],
+                      "sunset": [f"{day}T18:40" for day in days]},
+            # rain from 15:00 to 18:00, for the door app
+            "hourly": {"time": [f"{days[n // 24]}T{n % 24:02d}:00" for n in hours],
+                       "apparent_temperature": [9 + min(n % 24, 24 - n % 24) for n in hours],
+                       "precipitation": [1.1 if 15 < n % 24 <= 18 else 0 for n in hours],
+                       "precipitation_probability": [75 if 15 < n % 24 <= 18 else 10 for n in hours],
+                       "snowfall": [0] * 48, "weather_code": [61 if 15 < n % 24 <= 18 else 2 for n in hours],
+                       "wind_gusts_10m": [22] * 48, "uv_index": [2 if 10 < n % 24 < 16 else 0 for n in hours]}}
 
 
 def history(app, ours: list[Tag]) -> None:
@@ -157,7 +166,8 @@ def seed(world) -> None:
     done(host.bind("4F97", "pill", {"pack_start": (date.today() - timedelta(days=9)).isoformat()}))
     done(host.bind("5C1E", "meds", {"person": "Sam", "med1": "Vitamin D | am 1000 IU",
                                     "med2": "Metformin | am 500 mg, pm 1000 mg", "med3": "Magnesium | bed 1 tab"}))
-    done(host.bind("2A31", "hello", {"greeting": "Welcome home"}))
+    done(host.bind("2A31", "plant", {"name": "Monstera", "days": "7", "winter_days": "7"}))
+    done(host.run_action("2A31", "on", "5 days ago"))       # nearly due: a tap makes it stand up
     done(host.bind("7A20", "weather", {"place": "Amsterdam", "latitude": "52.37", "longitude": "4.90"}))
     done(app.enqueue("service", 0x5E08, "service label"))
     world.until_idle()

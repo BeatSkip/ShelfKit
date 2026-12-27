@@ -353,6 +353,45 @@
     }
     return `<label>${esc(f.label)}${input}</label>${help}`;
   }
+  /** Under each setting: what it follows, or a button to let it follow something (integrations.js). */
+  async function paintLinks(a, tag) {
+    let links;
+    try { links = (await window.integrationsApi("")).links[tag] || {}; } catch { return; }
+    const box = $("app-config-fields");
+    if (!box || A.view !== a.id || A.tag[a.id] !== tag) return;
+    const refill = async () => {
+      const form = $("app-config");
+      if (form) delete form.dataset.filled;
+      A.data = null;
+      await load();
+    };
+    for (const row of box.querySelectorAll(".tpl-link-row")) row.remove();
+    for (const f of a.config_fields) {
+      const input = box.querySelector(`[name="${CSS.escape(f.key)}"]`);
+      if (!input) continue;
+      const now = links[f.key];
+      input.disabled = Boolean(now);
+      const row = document.createElement("div");
+      row.className = "tpl-link-row";
+      row.innerHTML = `${now ? `<span class="hint${now.error ? " dev-bad" : ""}">Follows ${esc(now.title)}${
+        now.error ? `, but not now: ${esc(now.error)}` : ""}</span>` : ""}
+        <button type="button" class="quiet" aria-label="${now ? "Unlink" : "Link"} ${esc(f.label)}"
+          title="${now ? "It keeps its last value" : "Let it follow Home Assistant, an MQTT topic or a web address"}">${now ? "Unlink" : "Link"}</button>`;
+      row.querySelector("button").addEventListener("click", async () => {
+        const type = { toggle: "bool", time: "text" }[f.type] || f.type;
+        const found = now ? null : await window.pickLink(`app:${a.id}`, { name: f.key, label: f.label, type });
+        if (!now && !found) return;
+        try {
+          await window.integrationsApi(now ? "/unlink" : "/link", { tags: [tag], name: f.key, ...(found ? found.link : {}) });
+          toast(now ? `${f.label} keeps its last value.` : `${f.label} follows ${found.title}.`);
+          await refill();
+        } catch (err) { toast(err.message, true); }
+      });
+      const field = input.closest("label") || input, help = field.nextElementSibling;
+      (help?.classList.contains("hint") ? help : field).after(row);
+    }
+  }
+
   // What the form holds, as the server takes it. null: the browser found a value that does not fit
   // (and has said so next to it).
   function settingValues(form) {
@@ -801,6 +840,7 @@
         return settingField(f, f.type !== "toggle" && value === f.default ? "" : value);
       }).join("");
       form.dataset.filled = "1";
+      paintLinks(a, tag);
     }
 
     const msg = $("app-msg");

@@ -20,7 +20,7 @@ import threading
 import time
 from pathlib import Path
 
-SCHEMA_VERSION = 17
+SCHEMA_VERSION = 18
 MAX_EVENTS = 5000      # keep the newest N; the Logs screen never shows more
 MAX_BITMAPS = 64       # content store ceiling (each row ~15 KB of blobs)
 
@@ -136,6 +136,8 @@ CREATE TABLE IF NOT EXISTS templates (  -- label layouts with variables (templat
     display    TEXT NOT NULL,          -- the one display preset it is drawn for
     layout     TEXT NOT NULL,          -- InkLayout; variables are read as data.<name>
     variables  TEXT NOT NULL,          -- JSON [{name, label, type, default, options}]
+    layouts    TEXT NOT NULL DEFAULT '{}',   -- JSON {display: layout} for other panels
+    pictures   TEXT NOT NULL DEFAULT '{}',   -- JSON {name.png: base64}, for <image>
     rev        INTEGER NOT NULL,       -- goes up when the layout or the variables change
     created_at REAL NOT NULL,
     updated_at REAL NOT NULL
@@ -148,12 +150,25 @@ CREATE TABLE IF NOT EXISTS tag_templates ( -- the template that owns a tag's scr
     rev         INTEGER NOT NULL       -- the template's rev its last queued picture was drawn from
 );
 
-CREATE TABLE IF NOT EXISTS links (      -- template fields that follow a value in Home Assistant
-    hex_id      TEXT NOT NULL,         -- (integrations/links.py). A link lives as long as the tag
-    name        TEXT NOT NULL,         -- shows that template
-    template_id TEXT NOT NULL,
+CREATE TABLE IF NOT EXISTS links (      -- template fields and app settings that follow a value in
+    hex_id      TEXT NOT NULL,         -- Home Assistant, on a topic or at an address. A link lives
+    name        TEXT NOT NULL,         -- as long as the tag shows that template or runs that app
+    template_id TEXT NOT NULL,         -- of an app: "app:<its id>"
     source      TEXT NOT NULL,         -- JSON {entity, attribute, title, round, unit, urgent}
-    PRIMARY KEY (hex_id, name)
+    PRIMARY KEY (hex_id, name, template_id)
+);
+
+CREATE TABLE IF NOT EXISTS schedules (  -- which template or app a tag shows when (templates/schedule.py)
+    hex_id      TEXT PRIMARY KEY,
+    steps       TEXT NOT NULL,         -- JSON [{days: [0 = Monday], at: "07:00", show: id or "app:<id>"}]
+    applied     TEXT                   -- the moment last acted on: what the owner does after it stays
+);
+
+CREATE TABLE IF NOT EXISTS tag_kept (   -- the values of the templates in a tag's schedule while another
+    hex_id      TEXT NOT NULL,         -- one is shown. Also keeps their links
+    template_id TEXT NOT NULL,
+    vals        TEXT NOT NULL,
+    PRIMARY KEY (hex_id, template_id)
 );
 
 CREATE TABLE IF NOT EXISTS house_keys ( -- the secret every tag's key follows from (tagkeys.py),
@@ -236,6 +251,18 @@ class Store:
                 columns = {row[1] for row in self._db.execute("PRAGMA table_info(jobs)")}
                 if columns and "params" not in columns:
                     self._db.execute("ALTER TABLE jobs ADD COLUMN params TEXT")
+            if version <= 17:
+                columns = {row[1] for row in self._db.execute("PRAGMA table_info(templates)")}
+                for column in ("layouts", "pictures"):
+                    if columns and column not in columns:
+                        self._db.execute(f"ALTER TABLE templates ADD COLUMN {column} TEXT NOT NULL DEFAULT '{{}}'")
+                keyed = [row[1] for row in self._db.execute("PRAGMA table_info(links)") if row[5]]
+                if keyed and "template_id" not in keyed:         # one field name per template now, not per tag
+                    self._db.execute("ALTER TABLE links RENAME TO links_17")
+                    self._db.execute("CREATE TABLE links (hex_id TEXT NOT NULL, name TEXT NOT NULL, template_id "
+                                     "TEXT NOT NULL, source TEXT NOT NULL, PRIMARY KEY (hex_id, name, template_id))")
+                    self._db.execute("INSERT INTO links SELECT hex_id, name, template_id, source FROM links_17")
+                    self._db.execute("DROP TABLE links_17")
             for column in added:
                 if column.split()[0] not in have:
                     self._db.execute(f"ALTER TABLE tags ADD COLUMN {column}")
@@ -463,6 +490,9 @@ class Store:
                 "DELETE FROM app_bindings WHERE hex_id=? AND EXISTS "
                 "(SELECT 1 FROM tag_templates WHERE hex_id=?)", (new_hex, new_hex)
             )
+            for table in ("schedules", "tag_kept"):
+                self._db.execute(f"UPDATE OR IGNORE {table} SET hex_id=? WHERE hex_id=?", (new_hex, old_hex))
+                self._db.execute(f"DELETE FROM {table} WHERE hex_id=?", (old_hex,))
             if not owned:                       # else the new id keeps its own fields and links
                 self._db.execute("UPDATE OR REPLACE links SET hex_id=? WHERE hex_id=?",
                                  (new_hex, old_hex))
@@ -487,6 +517,8 @@ class Store:
                 self._db.execute("DELETE FROM fw_reports WHERE hex_id=?", (hex_id,))
                 self._db.execute("DELETE FROM app_bindings WHERE hex_id=?", (hex_id,))
                 self._db.execute("DELETE FROM tag_templates WHERE hex_id=?", (hex_id,))
+                self._db.execute("DELETE FROM schedules WHERE hex_id=?", (hex_id,))
+                self._db.execute("DELETE FROM tag_kept WHERE hex_id=?", (hex_id,))
                 self._db.execute("UPDATE jobs SET params=NULL WHERE hex_id=?", (hex_id,))   # not queued again
             self._prune_links()
             self._db.commit()
@@ -497,28 +529,35 @@ class Store:
         with self._lock:
             rows = self._db.execute(
                 "SELECT * FROM templates ORDER BY name COLLATE NOCASE, id").fetchall()
-        return [{**dict(row), "variables": json.loads(row["variables"])} for row in rows]
+        return [self._template_row(row) for row in rows]
+
+    @staticmethod
+    def _template_row(row) -> dict:
+        return {**dict(row), **{k: json.loads(row[k]) for k in ("variables", "layouts", "pictures")}}
 
     def template(self, template_id: str) -> dict | None:
         with self._lock:
             row = self._db.execute("SELECT * FROM templates WHERE id=?", (template_id,)).fetchone()
-        return {**dict(row), "variables": json.loads(row["variables"])} if row else None
+        return self._template_row(row) if row else None
 
     def put_template(self, t: dict) -> None:
         with self._lock:
             self._db.execute(
-                "INSERT INTO templates(id, name, display, layout, variables, rev, created_at, "
-                "updated_at) VALUES(:id, :name, :display, :layout, :variables, :rev, :created_at, "
-                ":updated_at) ON CONFLICT(id) DO UPDATE SET name=excluded.name, "
+                "INSERT INTO templates(id, name, display, layout, variables, layouts, pictures, rev, created_at, "
+                "updated_at) VALUES(:id, :name, :display, :layout, :variables, :layouts, :pictures, :rev, "
+                ":created_at, :updated_at) ON CONFLICT(id) DO UPDATE SET name=excluded.name, "
                 "display=excluded.display, layout=excluded.layout, variables=excluded.variables, "
+                "layouts=excluded.layouts, pictures=excluded.pictures, "
                 "rev=excluded.rev, updated_at=excluded.updated_at",
-                {**t, "variables": json.dumps(t["variables"])})
+                {**t, "variables": json.dumps(t["variables"]), "layouts": json.dumps(t.get("layouts") or {}),
+                 "pictures": json.dumps(t.get("pictures") or {})})
             self._db.commit()
 
     def delete_template(self, template_id: str) -> None:
         with self._lock:
             self._db.execute("DELETE FROM tag_templates WHERE template_id=?", (template_id,))
             self._db.execute("DELETE FROM templates WHERE id=?", (template_id,))
+            self._db.execute("DELETE FROM tag_kept WHERE template_id=?", (template_id,))
             self._prune_links()
             self._db.commit()
 
@@ -541,6 +580,7 @@ class Store:
     def set_tag_template(self, hex_id: str, template_id: str, values: dict, rev: int) -> None:
         """Give a tag's screen to a template, replacing the app or template it had."""
         with self._lock:
+            self._keep_values(hex_id)
             self._db.execute("DELETE FROM app_bindings WHERE hex_id=?", (hex_id,))
             self._db.execute(
                 "INSERT OR REPLACE INTO tag_templates(hex_id, template_id, vals, rev) "
@@ -550,8 +590,57 @@ class Store:
 
     def clear_tag_template(self, hex_id: str) -> None:
         with self._lock:
+            self._keep_values(hex_id)
             self._db.execute("DELETE FROM tag_templates WHERE hex_id=?", (hex_id,))
             self._prune_links()
+            self._db.commit()
+
+    # ── schedules: another template or app by time ────────────────────────
+    def _keep_values(self, hex_id: str) -> None:
+        """Before a scheduled template leaves the tag: its values wait for the next time. Under the lock."""
+        self._db.execute(
+            "UPDATE tag_kept SET vals=(SELECT t.vals FROM tag_templates t WHERE t.hex_id=tag_kept.hex_id) "
+            "WHERE hex_id=? AND template_id=(SELECT t.template_id FROM tag_templates t WHERE t.hex_id=?)",
+            (hex_id, hex_id))
+
+    def kept_values(self) -> dict[str, dict[str, dict]]:
+        """{tag: {template: values}} of what is not shown now."""
+        with self._lock:
+            rows = self._db.execute("SELECT * FROM tag_kept").fetchall()
+        out: dict[str, dict] = {}
+        for row in rows:
+            out.setdefault(row["hex_id"], {})[row["template_id"]] = json.loads(row["vals"])
+        return out
+
+    def set_kept(self, hex_id: str, template_id: str, values: dict) -> None:
+        with self._lock:
+            self._db.execute("UPDATE tag_kept SET vals=? WHERE hex_id=? AND template_id=?",
+                             (json.dumps(values), hex_id, template_id))
+            self._db.commit()
+
+    def schedules(self) -> dict[str, dict]:
+        with self._lock:
+            rows = self._db.execute("SELECT * FROM schedules ORDER BY hex_id").fetchall()
+        return {r["hex_id"]: {"steps": json.loads(r["steps"]), "applied": r["applied"]} for r in rows}
+
+    def set_schedule(self, hex_id: str, steps: list[dict]) -> None:
+        """No steps: no schedule. What it shows keeps its values and links from now on."""
+        with self._lock:
+            self._db.execute("DELETE FROM schedules WHERE hex_id=?", (hex_id,))
+            if steps:
+                self._db.execute("INSERT INTO schedules(hex_id, steps) VALUES(?,?)", (hex_id, json.dumps(steps)))
+            shown = {s["show"] for s in steps}
+            for row in self._db.execute("SELECT template_id FROM tag_kept WHERE hex_id=?", (hex_id,)).fetchall():
+                if row["template_id"] not in shown:
+                    self._db.execute("DELETE FROM tag_kept WHERE hex_id=? AND template_id=?", (hex_id, row["template_id"]))
+            for show in shown:
+                self._db.execute("INSERT OR IGNORE INTO tag_kept(hex_id, template_id, vals) VALUES(?,?,'{}')", (hex_id, show))
+            self._prune_links()
+            self._db.commit()
+
+    def schedule_applied(self, hex_id: str, moment: str) -> None:
+        with self._lock:
+            self._db.execute("UPDATE schedules SET applied=? WHERE hex_id=?", (moment, hex_id))
             self._db.commit()
 
     # ── the tags' keys (tagkeys.py) ───────────────────────────────────────
@@ -579,17 +668,24 @@ class Store:
             self._db.execute("DELETE FROM tag_keys WHERE hex_id=?", (hex_id,))
             self._db.commit()
 
-    # ── links: template fields that follow a value elsewhere ──────────────
+    # ── links: fields and settings that follow a value elsewhere ──────────
     def _prune_links(self) -> None:
-        """A link ends when its tag stops showing the template. Called under the lock."""
+        """A link ends when its tag stops showing the template or running the app, unless that is in
+        the tag's schedule. Called under the lock."""
         self._db.execute(
             "DELETE FROM links WHERE NOT EXISTS (SELECT 1 FROM tag_templates t WHERE "
-            "t.hex_id=links.hex_id AND t.template_id=links.template_id)")
+            "t.hex_id=links.hex_id AND t.template_id=links.template_id) AND NOT EXISTS (SELECT 1 FROM "
+            "app_bindings b WHERE b.hex_id=links.hex_id AND 'app:' || b.app_id=links.template_id) AND NOT EXISTS "
+            "(SELECT 1 FROM tag_kept k WHERE k.hex_id=links.hex_id AND k.template_id=links.template_id)")
 
     def links(self) -> list[dict]:
+        """`shown`: false while the tag's schedule shows something else."""
         with self._lock:
-            rows = self._db.execute("SELECT * FROM links ORDER BY hex_id, name").fetchall()
-        return [{**dict(row), "source": json.loads(row["source"])} for row in rows]
+            rows = self._db.execute(
+                "SELECT l.*, EXISTS (SELECT 1 FROM tag_templates t WHERE t.hex_id=l.hex_id AND t.template_id="
+                "l.template_id) OR EXISTS (SELECT 1 FROM app_bindings b WHERE b.hex_id=l.hex_id AND "
+                "'app:' || b.app_id=l.template_id) AS shown FROM links l ORDER BY l.hex_id, l.name").fetchall()
+        return [{**dict(row), "source": json.loads(row["source"]), "shown": bool(row["shown"])} for row in rows]
 
     def put_link(self, hex_id: str, name: str, template_id: str, source: dict) -> None:
         with self._lock:
@@ -598,9 +694,10 @@ class Store:
             self._prune_links()
             self._db.commit()
 
-    def drop_link(self, hex_id: str, name: str) -> bool:
+    def drop_link(self, hex_id: str, name: str, template_id: str) -> bool:
         with self._lock:
-            gone = self._db.execute("DELETE FROM links WHERE hex_id=? AND name=?", (hex_id, name))
+            gone = self._db.execute("DELETE FROM links WHERE hex_id=? AND name=? AND template_id=?",
+                                    (hex_id, name, template_id))
             self._db.commit()
         return bool(gone.rowcount)
 
@@ -617,6 +714,7 @@ class Store:
         happens to look like the old one's last.
         """
         with self._lock:
+            self._keep_values(hex_id)
             self._db.execute("DELETE FROM tag_templates WHERE hex_id=?", (hex_id,))
             self._db.execute(
                 "INSERT INTO app_bindings(hex_id, app_id, last_hash, last_push_at) "
@@ -630,6 +728,7 @@ class Store:
     def unbind_app(self, hex_id: str) -> None:
         with self._lock:
             self._db.execute("DELETE FROM app_bindings WHERE hex_id=?", (hex_id,))
+            self._prune_links()
             self._db.commit()
 
     def app_binding(self, hex_id: str) -> dict | None:

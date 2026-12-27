@@ -86,6 +86,9 @@ static uint8_t epd_cmd_wait(uint8_t cmd, uint16_t start_ms, uint16_t done_ms)
 }
 
 uint8_t __xdata epd_partial;
+#ifdef SHELF_GREY_TEST
+uint8_t __xdata epd_wave[14];
+#endif
 uint16_t __xdata epd_crc;
 
 /* ── this target's panel (SHELF_PANEL, see epd.h) ─────────────────────── */

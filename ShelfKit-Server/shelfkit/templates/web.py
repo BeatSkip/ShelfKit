@@ -5,9 +5,13 @@
     GET  /api/templates/ai?job=           an AI request: {status, step, steps, draft, summary, raw,
                                            model, effort, usage, repairs, problems, seconds, error}
     POST /api/templates/ai/stop {job}     stop a running AI request
-    POST /api/templates/render  {display, layout, variables, id?, values?, tag?}
+    GET  /api/templates/picture?id=&name=   one of a template's pictures, as PNG
+    POST /api/templates/render  {display, layout, variables, layouts?, pictures?, id?, values?, tag?}
                                           -> {ok, png (base64), size, diagnostics}; saves nothing
-    POST /api/templates/save    {id?, rev?, name, display, layout, variables}   sends nothing
+    POST /api/templates/save    {id?, rev?, name, display, layout, variables, layouts? {display: layout},
+                                 pictures? {name.png: base64, or true to keep it}}   sends nothing
+    POST /api/templates/schedule {tags, steps: [{days: [0 = Monday], at: "07:00", show: template id or
+                                 "app:<id>"}]}   no steps: no schedule
     POST /api/templates/delete  {id}      its tags keep their picture
     POST /api/templates/apply   {tags, id, values?, source?}   show it on these tags
     POST /api/templates/values  {tags, values, source?}        set variables on tags that show a
@@ -29,6 +33,7 @@ import io
 from http import HTTPStatus
 
 from .. import ai
+from ..inklayout import icons
 from . import draft
 from .service import TemplateError
 
@@ -87,10 +92,12 @@ def handle_get(handler, path: str, query: dict) -> bool:
     try:
         if path == "/api/templates":
             home = getattr(handler.app, "integrations", None)
-            handler._json({**service.listing(), "ai": ai.describe(handler.app.store),
+            handler._json({**service.listing(), "icons": icons.names(), "ai": ai.describe(handler.app.store),
                            "links": home.links_view() if home else {}})
         elif path == "/api/templates/ai":
             handler._json(draft.view((query.get("job") or [""])[0]))
+        elif path == "/api/templates/picture":
+            handler._send(HTTPStatus.OK, service.picture((query.get("id") or [""])[0], (query.get("name") or [""])[0]), "image/png")
         else:
             handler._error(f"no such path {path}", HTTPStatus.NOT_FOUND)
     except TemplateError as exc:
@@ -118,7 +125,8 @@ def handle_post(handler, path: str, body: dict) -> bool:
         if path == "/api/templates/render":
             out = _render(service, body)
         elif path == "/api/templates/save":
-            out = {"ok": True, "template": service.save(body)}
+            saved = service.save(body)
+            out = {"ok": True, "template": {**saved, "pictures": sorted(saved["pictures"])}}
         elif path == "/api/templates/delete":
             out = {"ok": True, "released": service.delete(body.get("id"))}
         elif path == "/api/templates/apply":
@@ -128,6 +136,8 @@ def handle_post(handler, path: str, body: dict) -> bool:
             out = _results(service.set_values(_tags(body), _values(body), _source(body)))
         elif path == "/api/templates/update":
             out = _results(service.update(body.get("id")))
+        elif path == "/api/templates/schedule":
+            out = _results(service.set_schedule(_tags(body), body.get("steps")))
         elif path == "/api/templates/release":
             service.release(_tag(body.get("tag")))
             out = {"ok": True}

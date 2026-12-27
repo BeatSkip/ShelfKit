@@ -111,6 +111,15 @@
 #define SM_IMG_PARTIAL      1
 #define SM_IMG_PARTIAL_LEN  4
 
+/* EXPERIMENT, only in a build with SHELF_GREY_TEST (Documentation/plans/2026-12-27-europa-grayscale.md):
+ * [BEGIN, SM_IMG_GREY, 14 bytes] drives pixels on top of the picture that is there. The two planes
+ * pick a table per pixel (plane 0, plane 1): 11 leave alone, 10, 01 and 00 the three greys.
+ * The bytes: tA, tB, nAB, tC, tD, nCD in frames of ~6.2 ms, the levels of the tables for 01, 10 and
+ * 00 (2 bits a phase, A in the top ones: 01 to black, 10 to white), source voltage, VCOM, n, 0, 0.
+ * Older firmware ignores the bytes and draws the planes as an ordinary picture. */
+#define SM_IMG_GREY         2
+#define SM_IMG_GREY_LEN     16
+
 #define SM_PLANE_BW         0
 #define SM_PLANE_RED        1
 #define SM_PLANE_YELLOW     2       /* 4-colour BWRY (Ganymede) and multi-colour ECO planes */

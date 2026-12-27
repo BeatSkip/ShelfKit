@@ -31,6 +31,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import io
+import re
 import threading
 import time
 import traceback
@@ -42,15 +43,16 @@ from typing import Callable
 
 from PIL import Image
 
-from .. import displays
+from .. import displays, series
 from .appstore import AppStore, app_db_path
 from . import scaffold
 from .loader import INKAPPS_DIR, LoadedApp, load_app, load_apps
 from .screen import AppError, LayoutError, draw_screen, screen_orientation
 from . import appsettings
-from .sdk import ORIENTATIONS, InkApp, TagContext, http_json, page_blocks, pick_layout
+from .sdk import HISTORY, ORIENTATIONS, InkApp, TagContext, http_json, page_blocks, pick_layout
 
 LOG_LINES = 200
+_DAY_WORDS = re.compile(r"\|\s*(?:days|ago|relative)\b")
 DISABLED_KEY = "inkapps.disabled"     # main store settings: {app_id: {title, description, icon, at}}
 INSTALLED_KEY = "inkapps.installed"   # {app_id: unix time first seen}
 ORIENT_KEY = "inkapps.orientation"     # {app_id: orientation the owner picked on the Apps page}
@@ -74,6 +76,7 @@ class AppHost:
         self.fetch = fetch or http_json
         self.clock = clock
         self._due: dict[tuple[str, str, str], float] = {}     # (app, tag, timer) -> when
+        self._slots: dict[str, tuple] = {}                    # tag -> where its histories were last seen
         # for the smart home; both are called on the thread that ran the app and return at once
         self.on_emit: Callable = lambda hex_id, app_id, event, details: None
         self.on_change: Callable = lambda hex_id: None
@@ -508,7 +511,7 @@ class AppHost:
         if before and before["app_id"] != app_id:
             self.unbind(hex_id)
         if config is not None:
-            self.store_of(app_id).set_config(self._set_of(app_id, hex_id)[0], config)
+            self._put_config(app_id, self._set_of(app_id, hex_id)[0], config)
         self.store.bind_app(hex_id, app_id)
         self._log(app_id, f"[{hex_id}] bound")
         self._forget_due(hex_id)
@@ -538,7 +541,15 @@ class AppHost:
             config = self._app(binding["app_id"]).check_config(config)
         except (AppError, ValueError) as exc:
             return {"ok": False, "error": str(exc)}
-        self.store_of(binding["app_id"]).set_config(self._set_of(binding["app_id"], hex_id)[0], config)
+        home, members = self._set_of(binding["app_id"], hex_id)
+        # what follows a value elsewhere is not the form's to change: it may be an old page
+        now = self.store_of(binding["app_id"]).config(home)
+        for link in self.store.links():
+            if link["hex_id"] in members and link["template_id"] == f"app:{binding['app_id']}":
+                config.pop(link["name"], None)
+                if link["name"] in now:
+                    config[link["name"]] = now[link["name"]]
+        self._put_config(binding["app_id"], home, config)
         self._stale(binding["app_id"], hex_id)
         return self.refresh(hex_id)
 
@@ -559,9 +570,56 @@ class AppHost:
             new = {**kept, **app.check_config(changes)}
             if app.read_config(new) == app.read_config(old):
                 return False
-            st.set_config(home, new)
+            self._put_config(app_id, home, new)
         self._stale(app_id, hex_id)
         return True
+
+    def _put_config(self, app_id: str, home: str, config: dict) -> None:
+        """Store settings; one declared with keep= also remembers its new value."""
+        app, st = self._app(app_id), self.store_of(app_id)
+        with self._app_lock(app_id):
+            old = st.config(home)
+            st.set_config(home, config)
+            changed = [f for f in app.config_fields if f.keep and config.get(f.key) not in (None, "")
+                       and config[f.key] != old.get(f.key)]
+            if not changed:
+                return
+            state, now = st.state(home), self.clock().timestamp()
+            for f in changed:
+                try:
+                    value = float(config[f.key])
+                except (TypeError, ValueError):
+                    continue
+                kept = state.setdefault(HISTORY, {})
+                kept[f.key] = {"keep": f.keep, "every": f.every, "points": series.add(
+                    (kept.get(f.key) or {}).get("points"), value, now, f.keep, f.every)}
+            st.set_state(home, state)
+
+    def moved_on(self) -> list[str]:
+        """Tags whose histories are a step behind: time went by, also when no new value came in."""
+        out, now = [], self.clock().timestamp()
+        for b in self.store.app_bindings():
+            app_id, hex_id = b["app_id"], b["hex_id"]
+            if self.app_of(hex_id) is None:
+                continue
+            kept = self.store_of(app_id).state(self._set_of(app_id, hex_id)[0]).get(HISTORY) or {}
+            slots = tuple(sorted((name, series.slot(now, k["every"])) for name, k in kept.items()))
+            if self._reads_today(hex_id):
+                slots += (("day", series.slot(now, 1440)),)
+            if slots and slots != self._slots.get(hex_id):
+                self._slots[hex_id] = slots
+                out.append(hex_id)
+        return out
+
+    def _reads_today(self, hex_id: str) -> bool:
+        """The layout says how long ago or how far off a date is, so it is drawn again every day."""
+        app = self.app_of(hex_id)
+        path = app.layout_path(displays.preset((self.tag_info(hex_id) or {}).get("display"))) \
+            if app and app.render_fn is None else None
+        try:
+            return path is not None and bool(_DAY_WORDS.search(path.read_text(encoding="utf-8")))
+        except OSError:
+            return False
 
     # ── what the smart home sees ───────────────────────────────────────────
     READ_S = 60.0           # a sensor may follow the clock, so look again this often

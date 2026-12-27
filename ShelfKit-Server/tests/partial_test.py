@@ -184,6 +184,47 @@ def run(tmp: Path) -> None:
     wait_for(lambda: EUROPA not in app.partial.glass)
     push("after a restart of the tag", p[6], "full")
 
+    print("a picture that never changes")
+    push("a new picture", p[7], "partial")
+    now, name = time.time(), app.tag_push[EUROPA][0]
+    day, good = 24 * 3600, {"load": {"temp_c": 21}}
+    app.tag_meta[EUROPA].update(good)
+    app.tags[0x0777], app.tag_push[0x0777] = 1, ("x.png", now - 90 * day, "gone")    # silent for ever
+    step = lambda days, **k: app.redraw.step(now + days * day)  # noqa: E731
+    presence = mock.patch.object(app, "presence", lambda a, _now=None: "online" if a == EUROPA else "silent")
+    with presence, mock.patch.object(app, "_vdd_of", lambda a, _n: {"volts": app.volts}):
+        app.volts = 3.0
+        check("not within a week", step(6.9) is None)
+        app.prefs["redraw_days"] = 0
+        check("never, when that is the setting", step(30) is None)
+        app.prefs["redraw_days"] = 7
+        app.volts = 2.4
+        check("not on a weak cell", step(8) is None)
+        app.volts = 3.0
+        app.tag_meta[EUROPA]["load"] = {"temp_c": 9}
+        check("a cool tag waits", step(8) is None and app.redraw.last == 0)
+        app.tag_meta[EUROPA]["load"] = {"temp_c": -3}
+        check("a freezing one keeps waiting", step(20) is None)
+        app.tag_meta[EUROPA]["load"] = {"temp_c": 9}
+        with mock.patch.object(app, "airtime", lambda _k: {"percent": 80}):
+            check("not when the hub is short of air time", step(11) is None)
+        check("but not for ever", step(11) == EUROPA)
+        check("one waits at a time", step(12) is None and len(mh.jobs(app, EUROPA, "pending")) == 1)
+        app.enqueue("image", EUROPA, "newer", path=str(p[8]), fit="stretch", dither="threshold")
+        check("a newer picture takes its place", [j["label"] for j in mh.jobs(app, EUROPA, "pending")] == ["newer"])
+        n = len(tag.kinds)
+        deliver(app, hub, EUROPA, 0x11)
+        check("and is a full refresh", tag.kinds[n:] == ["full"], tag.kinds[n:])
+        now, name = time.time(), app.tag_push[EUROPA][0]
+        app.redraw.last, app.redraw.tried = 0.0, {}         # the clock here went back
+        check("a week after that one", step(5) is None and step(11) == EUROPA)
+        n, before = len(tag.kinds), (tag.bw, tag.red)
+        deliver(app, hub, EUROPA, 0x11)
+        check("the same pixels, in full, under the same name", tag.kinds[n:] == ["full"] and (tag.bw, tag.red) == before
+              and app.tag_push[EUROPA][0] == name, (tag.kinds[n:], app.tag_push[EUROPA]))
+        check("and then it is done", step(1) is None)
+    app.tag_push.pop(0x0777)
+
     print("the picture goes with a new id")
     app._rename_tag(EUROPA, 0x0222)
     check("what it shows is kept", 0x0222 in app.partial.glass and EUROPA not in app.partial.glass)

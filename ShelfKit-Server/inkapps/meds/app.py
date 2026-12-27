@@ -312,7 +312,7 @@ def tick(tag):
 # landscape heading, the medicines, the small lines). A panel starts at its first row and steps down.
 PORTRAIT_SIZES = [(400, 48, 40, 28), (400, 40, 32, 24), (250, 32, 24, 20), (250, 24, 18, 16),
                   (0, 20, 14, 12), (0, 16, 12, 11)]
-LANDSCAPE_SIZES = [(400, 48, 72, 32), (250, 32, 48, 22), (0, 20, 28, 14)]    # these also shrink
+LANDSCAPE_SIZES = [(400, 48, 72, 32), (400, 40, 48, 28), (400, 32, 32, 24), (400, 28, 24, 20), (250, 32, 48, 22), (0, 20, 28, 14)]    # these also shrink
 
 
 def _ladder(landscape: bool, short_side: int) -> list[dict]:
@@ -408,20 +408,24 @@ def _spread(tag, d: dict, landscape: bool, draw):
 
 @app.render
 def render(tag, canvas):
-    """Draws layout.xml (portrait) or layout.landscape.xml (extra-large print). The tag's
-    "screen" setting picks; left at auto, the canvas says which way the app is set to face."""
+    """Draws layout.xml (portrait) or layout.landscape.xml (extra-large print), or the panel's own
+    one (layout.landscape.480x800.xml). The tag's "screen" setting picks; left at auto, the
+    canvas says which way the app is set to face."""
     from pathlib import Path
 
     from shelfkit import inklayout
+    from shelfkit.inkservices.sdk import pick_layout
     from shelfkit.inkservices.screen import LayoutError, tag_view
 
     chosen = _screen_setting(tag.config)
     if chosen not in ("portrait", "landscape"):
         chosen = "landscape" if canvas.width > canvas.height else "portrait"
     name = "layout.landscape.xml" if chosen == "landscape" else "layout.xml"
-    source = (Path(__file__).parent / name).read_text(encoding="utf-8")
+    folder = Path(__file__).parent
 
     def draw(d, display):
+        own = pick_layout(name, display, lambda n: (folder / n).is_file())
+        source = (folder / own).read_text(encoding="utf-8")
         result = inklayout.render(source, d, tag=tag_view(tag), display=display.id,
                                   now=tag.now, shared=tag.shared, orientation=chosen)
         if not result.ok:

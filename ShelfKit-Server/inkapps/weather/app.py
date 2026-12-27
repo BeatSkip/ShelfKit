@@ -58,6 +58,15 @@ def _sky(code) -> tuple[str, str]:
     return "Unknown", "cloud"
 
 
+def _big(code, night: bool = False) -> str:
+    """The large picture for a weather code, for a screen with room for it."""
+    words, icon = _sky(code)
+    if icon == "sun":
+        return "big-moon" if night else "big-sun"
+    return {"Partly cloudy": "big-partly", "Snow": "big-snow", "Snow showers": "big-snow",
+            "Thunderstorm": "big-storm"}.get(words, "big-rain" if icon == "rain" else "big-cloud")
+
+
 def _place(tag):
     """(latitude, longitude) or the reason there is none."""
     lat, lon = tag.config.get("latitude", ""), tag.config.get("longitude", "")
@@ -128,10 +137,12 @@ def data(tag):
     days = []
     for i, day in enumerate(daily.get("time", [])[:3]):
         label = "Today" if i == 0 else datetime.fromisoformat(day).strftime("%a")
-        days.append({"day": label, "icon": _sky(daily["weather_code"][i])[1],
+        code = daily["weather_code"][i]
+        days.append({"day": label, "icon": _sky(code)[1], "sky": _sky(code)[0], "big": _big(code),
                      "hi": round(daily["temperature_2m_max"][i]),
                      "lo": round(daily["temperature_2m_min"][i])})
     out.update(setup=False, temp=round(current.get("temperature_2m", 0)), sky=words, icon=icon,
+               big=_big(current.get("weather_code"), current.get("is_day") == 0),
                wind=round(current.get("wind_speed_10m", 0)), days=days)
 
     fetched = tag.data.get("fetched_at")

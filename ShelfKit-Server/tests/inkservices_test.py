@@ -3,14 +3,18 @@
 
     python ShelfKit-Server/tests/inkservices_test.py
 
+The tests run in a few processes at the same time; names behind it (plant_app panels) run only those.
 No pytest, no hardware, same style as smoke.py. Exit code 0 = everything passed.
 """
 
 from __future__ import annotations
 
+import os
 import sqlite3
+import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 SERVER = Path(__file__).resolve().parents[1]
@@ -580,6 +584,63 @@ def test_timers(tmp: Path) -> None:
     s.close()
 
 
+def test_history(tmp: Path) -> None:
+    print("values an app remembers (tag.keep, config_field keep=)")
+    from datetime import datetime, timedelta
+
+    from shelfkit.inkservices.host import AppHost
+    from shelfkit.inkservices.sdk import InkApp
+    root = tmp / "history-apps"
+    write_app(root, "hist", """
+from shelfkit.inkservices import InkApp
+app = InkApp("hist", layout="layout.xml")
+app.config_field("level", "Level", type="number", default=0, keep=4, every=60)
+
+@app.button("Add", id="add")
+def add(tag):
+    tag.data["n"] = tag.data.get("n", 0) + 1
+    tag.keep("n", tag.data["n"], points=3, every=60)
+
+@app.data
+def data(tag):
+    return {"n": tag.history("n"), "level": tag.history("level"), "none": tag.history("nope")}
+""")
+    (root / "hist" / "layout.xml").write_text(
+        '<screen><chart if="data.n" values="data.n" h="60"/>'
+        '<chart values="data.level" h="60"/></screen>', encoding="utf-8")
+    clock = [datetime(2026, 11, 12, 8, 0)]
+    s = store_mod.Store(tmp / "history.db")
+    h = AppHost(s, enqueue=lambda *a, **k: {"ok": True}, tag_info=lambda hx: {}, root=root,
+                image_dir=tmp / "history-img", clock=lambda: clock[0])
+    drawn = []
+    data_fn = h.loaded["hist"].app.data_fn
+    h.loaded["hist"].app.data_fn = lambda tag: drawn.append(data_fn(tag)) or drawn[-1]
+    r = h.bind("0101", "hist", {"level": 7})
+    check("the app runs", r.get("ok") and not _layout_noise(h, "hist"), (r, h.log("hist")))
+    check("a setting is remembered from the start", drawn[-1]["level"] == [None, None, None, 7], drawn[-1])
+    check("a name never kept is empty", drawn[-1]["n"] == [] == drawn[-1]["none"])
+    h.run_action("0101", "add")
+    clock[0] += timedelta(hours=1)
+    h.run_action("0101", "add")
+    h.set_config("0101", {"level": 9})
+    check("both go on", (drawn[-1]["n"], drawn[-1]["level"]) == ([None, 1, 2], [None, None, 7, 9]), drawn[-1])
+    h.moved_on()
+    check("still in the same step", h.moved_on() == [])
+    clock[0] += timedelta(hours=1)
+    check("the next step asks for a new picture, once", (h.moved_on(), h.moved_on()) == (["0101"], []))
+    h.refresh("0101")
+    check("which has moved on", drawn[-1]["n"] == [1, 2, 2], drawn[-1])
+    app = InkApp("x")
+    for bad in ({"type": "text", "keep": 5}, {"type": "number", "keep": 1}, {"type": "number", "keep": 5, "every": 1}):
+        try:
+            app.config_field("f", **bad)
+            check(f"refused: {bad}", False)
+        except ValueError:
+            check(f"refused: {bad}", True)
+    h.close()
+    s.close()
+
+
 FORECAST = {   # the shape Open-Meteo answers with (trimmed)
     "current": {"time": "2026-11-12T08:30", "temperature_2m": 7.6, "weather_code": 61,
                 "wind_speed_10m": 18.4, "is_day": 1},
@@ -601,7 +662,7 @@ def _reference_host(tmp: Path, name: str, clock, fetch=None):
     from shelfkit.inkservices.host import AppHost
     from shelfkit.inkservices.loader import INKAPPS_DIR
     root = tmp / name
-    for app_id in ("pill", "weather", "meds", "slogan"):
+    for app_id in ("pill", "weather", "meds", "slogan", "door", "plant"):
         shutil.copytree(INKAPPS_DIR / app_id, root / app_id,
                         ignore=shutil.ignore_patterns("data", "__pycache__"))
     s = store_mod.Store(tmp / f"{name}.db")
@@ -701,12 +762,18 @@ def data(tag):
     s = store_mod.Store(tmp / "bundled.db")
     apps = tmp / "bundled"
     import shutil
-    for name in ("hello", "pill", "weather", "slogan"):
+    for name in ("hello", "pill", "weather", "slogan", "meds", "trash_day", "door", "plant"):
         shutil.copytree(INKAPPS_DIR / name, apps / name, ignore=shutil.ignore_patterns("data", "__pycache__"))
     h = AppHost(s, lambda *a, **k: {"ok": True}, lambda hx: {}, root=apps, image_dir=tmp / "b-img")
-    for name in ("hello", "pill", "weather", "slogan"):
+    for name in ("hello", "pill", "weather", "slogan", "meds", "trash_day", "door", "plant"):
         bad = [(r["display"], r["error"], r["cut"]) for r in h.sizes(name) if r["error"] or r["cut"]]
         check(f"{name} fits every panel", not bad, bad)
+        if name == "plant":      # drawn in Python, for every size
+            continue
+        files = {p.name for p in (apps / name).glob("layout*.xml")}
+        check(f"{name} has a layout for the small panel",
+              any("104x212" in f for f in files) or name == "meds", files)      # meds' layout.xml is the 2.2" one
+        check(f"{name} has one for the large panel", any("480x800" in f for f in files), files)
     h.close()
     s.close()
 
@@ -1150,6 +1217,239 @@ def test_weather_app(tmp: Path) -> None:
     h.store_of("weather").set_config("0202", {"place": "X", "latitude": "north", "longitude": "5"})
     d = app.data_fn(h._context(app, "0202"))
     check("a bad latitude asks for numbers", d.get("setup") and "number" in d.get("why", ""), d)
+    h.close()
+    s.close()
+
+
+def _hourly(day, **series) -> dict:
+    """Two days as Open-Meteo answers, each series a function of the hour of the day. As there, rain,
+    snow, gusts and UV belong to the hour before their time."""
+    from datetime import timedelta
+    all_ = {"apparent_temperature": lambda h: 18, "precipitation": lambda h: 0, "precipitation_probability": lambda h: 0,
+            "snowfall": lambda h: 0, "weather_code": lambda h: 2, "wind_gusts_10m": lambda h: 15,
+            "uv_index": lambda h: 0, **series}
+    return {"utc_offset_seconds": 3600,
+            "hourly": {"time": [(day + timedelta(hours=i)).isoformat(timespec="minutes") for i in range(48)],
+                       **{k: [f(i % 24) for i in range(48)] for k, f in all_.items()}},
+            "daily": {"sunset": [(day + timedelta(days=d, hours=16, minutes=32)).isoformat(timespec="minutes")
+                                 for d in range(2)]}}
+
+
+def test_door_app(tmp: Path) -> None:
+    print("reference app: door tag")
+    from datetime import datetime, timedelta, timezone
+    cet = timezone(timedelta(hours=1))
+    day = datetime(2026, 12, 28)                                        # a Monday
+    clock, answer, fetched = [day.replace(hour=7, minute=40, tzinfo=cet)], [_hourly(day)], []
+
+    def fetch(url, params, timeout):
+        fetched.append((url, params))
+        if answer[0] is None:
+            raise OSError("offline")
+        return answer[0]
+
+    h, s, calls = _reference_host(tmp, "door-apps", clock, fetch)
+    check("door app loads", h.loaded["door"].error is None, h.loaded["door"].error)
+    app, st = h.loaded["door"].app, h.store_of("door")
+    code = app.data_fn.__globals__
+    home = {"latitude": "52.0912", "longitude": "5.1187"}
+
+    def notes(at=None, series=None, **config):
+        """[(text, why)] at a time of this Monday, with this weather."""
+        clock[0] = at or day.replace(hour=7, minute=40, tzinfo=cet)
+        st.set_config("0301", {**home, **config})
+        ctx = h._context(app, "0301")
+        ctx.shared["forecasts"] = {"52.09,5.12": {"at": clock[0].timestamp(), "data": _hourly(day, **(series or {}))}}
+        v = code["view"](ctx)
+        return [(n["text"], n["why"]) for n in v["notes"]]
+
+    r = h.bind("0301", "door")
+    check("without a place it asks for one and fetches nothing", r.get("ok") and not fetched
+          and app.data_fn(h._context(app, "0301"))["setup"], r)
+    r = h.bind("0301", "door", home)
+    check("it sends only a rounded place", r.get("ok") and len(fetched) == 1 and "open-meteo.com" in fetched[0][0]
+          and (fetched[0][1]["latitude"], fetched[0][1]["longitude"]) == (52.09, 5.12), fetched)
+    h.bind("0302", "door", home)
+    check("a second tag at the same place uses the same forecast", len(fetched) == 1, len(fetched))
+
+    check("a mild dry day asks for nothing", notes() == [], notes())
+    wet = {"precipitation": lambda i: 1.2 if 8 < i <= 11 else 0, "precipitation_probability": lambda i: 80 if 8 < i <= 11 else 5}
+    check("rain names the hours it falls in, not the times it is reported at",
+          notes(series=wet) == [("Umbrella", "Rain 8:00-11:00")], notes(series=wet))
+    check("rain that is over is not mentioned", notes(day.replace(hour=11, minute=5, tzinfo=cet), wet) == [])
+    check("while it rains: until when", notes(day.replace(hour=9, minute=5, tzinfo=cet), wet)[0][1] == "Rain until 11:00")
+    check("by bike no umbrella", notes(series=wet, bike=True)[0][0] == "Rain gear")
+    windy = {**wet, "wind_gusts_10m": lambda i: 60}
+    check("in hard wind no umbrella either", notes(series=windy)[0][0] == "Raincoat")
+    maybe = {"precipitation": lambda i: 0.3, "precipitation_probability": lambda i: 30}
+    check("a small chance of drizzle is no umbrella", notes(series=maybe) == [], notes(series=maybe))
+    showers = {"precipitation": lambda i: 1 if i in (9, 13, 18) else 0, "precipitation_probability": lambda i: 70}
+    check("showers", notes(series=showers) == [("Umbrella", "Rain on and off")], notes(series=showers))
+
+    def coldest(t, **config):
+        return notes(series={"apparent_temperature": lambda i: t if i == 8 else 18}, **config)
+
+    check("clothes by how cold it feels, one note", [[n[0] for n in coldest(t)] for t in (-8, 2, 9, 15, 17)]
+          == [["Hat, scarf, gloves"], ["Hat and gloves"], ["Warm coat"], ["Jacket"], []])
+    check("in Fahrenheit", coldest(9, units="f") == [("Warm coat", "50°F or colder")], coldest(9, units="f"))
+    ice = {"weather_code": lambda i: 66 if i == 9 else 3, "apparent_temperature": lambda i: -3, **wet}
+    check("slippery roads come first", notes(series=ice)[0] == ("Slippery roads", "Ice 8:00-9:00"), notes(series=ice))
+    snow = {"snowfall": lambda i: 1 if i > 14 else 0, "precipitation": lambda i: 1 if i > 14 else 0,
+            "precipitation_probability": lambda i: 90, "weather_code": lambda i: 73 if i > 14 else 3}
+    check("snow is boots, not an umbrella", notes(series=snow) == [("Good boots", "Snow from 14:00")], notes(series=snow))
+    sun = {"uv_index": lambda i: 5 if 11 < i <= 15 else 0, "apparent_temperature": lambda i: 28 if i == 14 else 20}
+    check("summer", notes(series=sun) == [("Bottle of water", "27°C or more"), ("Sun cream", "Sun 11:00-15:00")], notes(series=sun))
+    check("bike lights when it gets dark, and once it is", notes(bike=True) == [("Bike lights", "Dark from 16:32")]
+          and notes(day.replace(hour=18, tzinfo=cet), bike=True) == [("Bike lights", "It is dark")]
+          and notes(day.replace(hour=18, tzinfo=cet)) == [], notes(bike=True))
+
+    text = "Mon Wed: gym bag; weekend: football; daily: keys; at 8:30: call mum; laptop"
+    got = {d: code["reminders"](text, day + timedelta(days=d)) for d in (0, 1, 5)}
+    check("reminders on their days", got == {0: ["Gym bag", "Keys", "At 8:30: call mum", "Laptop"],
+          1: ["Keys", "At 8:30: call mum", "Laptop"], 5: ["Football", "Keys", "At 8:30: call mum", "Laptop"]}, got)
+    evening = notes(day.replace(hour=21, minute=5, tzinfo=cet), wet, reminders="Mon: gym bag; Tue: library books")
+    check("in the evening it is about tomorrow", evening == [("Umbrella", "Rain 8:00-11:00"), ("Library books", "")], evening)
+    late = [notes(day.replace(hour=hr, minute=mi, tzinfo=cet), wet, until=u) for u, hr, mi in
+            (("22:50", 22, 48), ("23:59", 23, 50), ("nonsense", 20, 0))]
+    check("late in the evening", late == [[], [], []], late)
+
+    # a whole day, with the timer: how many pictures does it cost?
+    st.set_config("0301", {**home, "reminders": "daily: keys"})
+    answer[0] = _hourly(day, **wet, apparent_temperature=lambda i: 2 + abs(12 - i) * -0.4 + 5)
+    pushes, shown = [], []
+    clock[0] = day.replace(tzinfo=cet)
+    h.update_now("0301")
+    calls.clear()
+    for step in range(1, 49):
+        clock[0] = day.replace(tzinfo=cet) + timedelta(minutes=30 * step)
+        if h.update_now("0301").get("pushed"):
+            pushes.append(clock[0].strftime("%H:%M"))
+        shown.append(app.data_fn(h._context(app, "0301"))["title"])
+    check("a day of steady weather costs a few pictures, none at night", 2 <= len(pushes) <= 5
+          and all("05:00" <= p <= "22:00" for p in pushes), pushes)
+    clock[0] = (day + timedelta(days=1)).replace(hour=2, tzinfo=cet)
+    h.run_action("0301", "note", "Back at six")
+    check("a note is shown at night too", app.data_fn(h._context(app, "0301"))["note"] == "Back at six")
+
+    answer[0] = None
+    clock[0] = (day + timedelta(days=1)).replace(hour=11, tzinfo=cet)
+    h.update_now("0301")
+    check("offline for a while: the last forecast", not app.data_fn(h._context(app, "0301"))["unknown"])
+    clock[0] = (day + timedelta(days=1)).replace(hour=20, tzinfo=cet)
+    r = h.update_now("0301")
+    d = app.data_fn(h._context(app, "0301"))
+    check("offline for long: no weather advice, but still the reminders", r.get("ok") and d["unknown"]
+          and d["first"]["text"] == "Keys", d)
+
+    # everything at once, on every panel, in both temperature units
+    worst = {"weather_code": lambda i: 66 if i in (9, 10) else 95 if i == 15 else 3, "wind_gusts_10m": lambda i: 90,
+             "apparent_temperature": lambda i: -12, "precipitation": lambda i: 2, "precipitation_probability": lambda i: 90,
+             "uv_index": lambda i: 4 if i == 12 else 0}
+    clock[0] = day.replace(hour=7, minute=40, tzinfo=cet) + timedelta(days=2)
+    note = "Back at six, dinner is in the fridge. Feed the cat please!!!"
+    for hx in ("0301", "0A22", "0A74"):
+        for series in (worst, wet, sun, snow, {}):
+            answer[0] = _hourly(day + timedelta(days=2), **series)
+            for left in ("", note):
+                h.bind(hx, "door", {**home, "units": "f", "bike": True, "reminders": "Wed: gym bag; keys and the garage key"})
+                ctx = h._context(app, hx)
+                ctx.data["note"] = left
+                ctx.shared["forecasts"] = {"52.09,5.12": {"at": clock[0].timestamp(), "data": answer[0]}}
+                ctx.data.pop("screen", None)
+                h._draw(app, ctx)
+        check(f"{hx}: every kind of day fits", not _layout_noise(h, "door"), _layout_noise(h, "door"))
+    page = h.page_blocks(app, h._context(app, "0301"))
+    check("the phone page has the notes and says whose forecast it is",
+          any("Open-Meteo" in b["text"] for b in page) and any(b["kind"] == "fact" for b in page), page)
+    h.close()
+    s.close()
+
+
+def test_plant_app(tmp: Path) -> None:
+    print("reference app: plant")
+    from datetime import date, datetime, timedelta
+    clock = [datetime(2026, 7, 6, 9, 0)]
+    h, s, calls = _reference_host(tmp, "plant-apps", clock)
+    check("plant app loads", h.loaded["plant"].error is None, h.loaded["plant"].error)
+    app, st = h.loaded["plant"].app, h.store_of("plant")
+    fn = app.render_fn.__globals__
+    state = lambda: fn["_state"](h._context(app, "0401"))  # noqa: E731
+    red = lambda: (255, 0, 0) in {c for _, c in h._draw(app, h._context(app, "0401"))[0].getcolors()}  # noqa: E731
+    sensors = lambda: [x.read(h._context(app, "0401")) for x in app.sensors]  # noqa: E731
+
+    r = h.bind("0401", "plant", {"name": "Monstera", "days": "7", "winter_days": "12"})
+    check("no watering yet: a plant and a hint", r.get("ok") and state()["state"] == "new" and sensors() == [None, None], r)
+    r = h.tapped("0401")
+    h.opened("0401")
+    check("a tap waters it, once", r.get("pushed") and st.state("0401")["watered"] == ["2026-07-06T09:00"], st.state("0401"))
+
+    pushed, states = [], []
+    for day in range(7, 16):                             # nine days, and the moments that could matter
+        for hour, minute in ((0, 0), (5, 45), (6, 0), (6, 15), (13, 0), (23, 45)):
+            clock[0] = datetime(2026, 7, day, hour, minute)
+            if h.update_now("0401").get("pushed"):
+                pushed.append(clock[0])
+                states.append(state()["state"])
+    check("one picture a day, at six", len(pushed) == 9 and all((p.hour, p.minute) == (6, 0) for p in pushed), pushed)
+    check("it droops from two thirds, and hangs when it is due", states == ["fresh"] * 4 + ["thirsty"] * 2 + ["dry"] * 3, states)
+    check("red when it is due, and the smart home knows", red() and sensors() == [True, 9], sensors())
+    h.set_config("0401", {"name": "Monstera", "count": False})
+    pushed = [n for n in range(1, 30) if clock.__setitem__(0, datetime(2026, 7, 15, 9) + timedelta(days=n))
+              or h.update_now("0401").get("pushed")]
+    check("without counting the picture stays", not pushed, pushed)
+    h.set_config("0401", {"name": "Monstera", "days": "7", "winter_days": "12"})
+
+    clock[0] = datetime(2026, 8, 20, 9, 0)
+    h.run_action("0401", "watered")
+    check("the button waters it too", state()["ago"] == 0 and not red())
+    h.run_action("0401", "undo")
+    clock[0] += timedelta(seconds=20)
+    h.tapped("0401")
+    check("undo, and the tap that opened the page does not water it again", len(st.state("0401")["watered"]) == 1)
+    r = h.run_action("0401", "on", "yesterday")
+    check("a day that was forgotten", r.get("ok") and state()["ago"] == 1, r)
+    for text, word in (("tomorrow", "not a day"), ("2026-08-25", "to come")):
+        r = h.run_action("0401", "on", text)
+        check(f"{text!r} is refused", not r.get("ok") and word in r["error"] and state()["ago"] == 1, r)
+    h.run_action("0401", "on", "1 Aug")
+    check("an older day changes the list, not the plant", state()["ago"] == 1 and len(st.state("0401")["watered"]) == 3)
+    page = h.page_blocks(app, h._context(app, "0401"))
+    check("the phone page has the last times, newest first",
+          [b["text"] for b in page if b["kind"] == "fact"][2:] == ["Wed 19 Aug", "Sat 1 Aug", "Mon 6 Jul"], page)
+    today = date(2026, 1, 3)                             # a Saturday
+    for text, day in (("Today", today), ("3 days ago", date(2025, 12, 31)), ("2", date(2026, 1, 1)), ("saturday", date(2025, 12, 27)),
+                      ("Friday", date(2026, 1, 2)), ("25 Dec", date(2025, 12, 25)), ("December 25", date(2025, 12, 25)),
+                      ("Thu 25 Dec", date(2025, 12, 25)), ("25-12", date(2025, 12, 25)), ("2025-12-25", date(2025, 12, 25))):
+        got = fn["read_day"](text, today)
+        check(f"reads {text!r}", got == day, got)
+    for text in ("", "31 Feb", "soon", "0-0", "99999999"):
+        try:
+            check(f"refuses {text!r}", fn["read_day"](text, today) is None)
+        except ValueError as exc:
+            check(f"refuses {text!r}", "is not a day" in str(exc), exc)
+
+    st.set_state("0401", {"watered": ["2026-11-30T20:00", "rubbish"]})
+    clock[0] = datetime(2026, 12, 8, 9, 0)
+    check("winter has its own number of days", state()["every"] == 12 and state()["state"] == "thirsty", state())
+    clock[0] = datetime(2027, 3, 2, 3, 0)
+    check("before six it is still yesterday", state()["ago"] == 91 and state()["every"] == 7, state())
+
+    from shelfkit.inkservices.screen import draw_screen
+    long = ("Grandma Riet's favourite maidenhair fern by the window", "Schwiegermutterzungenpflanze", "X", "🌵 Spike")
+    bad = []
+    for hx in ("0401", "0A22", "0A74"):
+        for kind in fn["KINDS"]:
+            for ago in (0, 5, 40, None):
+                for name in long if kind == "leafy" and ago == 0 else ("Monstera",):   # the pot is the same for all
+                    for way in ("portrait", "landscape"):
+                        ctx = h._context(app, hx)
+                        ctx.config.update(kind=kind, name=name, days="7")
+                        ctx.data = {} if ago is None else {"watered": [(clock[0] - timedelta(days=ago)).isoformat()]}
+                        image = draw_screen(app, ctx, way)[0]
+                        allowed = set(ctx.display.colors.values())
+                        if (image.width > image.height) != (way == "landscape") or {c for _, c in image.getcolors(9999)} - allowed:
+                            bad.append((hx, kind, ago, name, way))
+    check("every kind, state, name and panel draws in the panel's own colours", not bad, bad[:3])
     h.close()
     s.close()
 
@@ -1940,21 +2240,49 @@ def opened(tag):
         s.close()
 
 
-def main() -> int:
+TESTS = (test_store, test_appstore, test_displays, test_sdk, test_loader, test_host, test_timers, test_history,
+         test_pill_app, test_weather_app, test_meds_app, test_slogan_app, test_door_app, test_plant_app,
+         test_layout_apps, test_panels, test_sets, test_wiring, test_web, test_develop, test_manage, test_phone)
+PARTS = 4                       # processes at the same time
+
+
+def run(tests) -> int:
     # a failed test can leave a database open, which Windows will not delete
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
-        tmp = Path(d)
-        for test in (test_store, test_appstore, test_displays, test_sdk, test_loader,
-                     test_host, test_timers, test_pill_app, test_weather_app, test_meds_app,
-                     test_slogan_app, test_layout_apps, test_panels, test_sets,
-                     test_wiring, test_web, test_develop, test_manage,
-                     test_phone):
+        for test in tests:
+            started = time.monotonic()
             try:
-                test(tmp)
+                test(Path(d))
             except Exception as exc:  # noqa: BLE001 - report and keep going
                 check(f"{test.__name__} ran", False, f"{type(exc).__name__}: {exc}")
+            print(f"  ({test.__name__}: {time.monotonic() - started:.1f} s)")
     print("FAILED: " + ", ".join(FAILED) if FAILED else "ALL PASS")
     return 1 if FAILED else 0
+
+
+def main() -> int:
+    """Everything, in a few processes at the same time; or only the tests named behind it (plant_app)."""
+    names = sys.argv[1:]
+    if names:
+        chosen = [t for t in TESTS if t.__name__.removeprefix("test_") in names]
+        if len(chosen) != len(names):
+            print("no such test; there are: " + " ".join(t.__name__.removeprefix("test_") for t in TESTS))
+            return 2
+        return run(chosen)
+    env = {**os.environ, "PYTHONIOENCODING": "utf-8"}
+    parts = []
+    for n in range(PARTS):
+        out = tempfile.TemporaryFile()
+        mine = [t.__name__.removeprefix("test_") for t in TESTS[n::PARTS]]
+        parts.append((out, subprocess.Popen([sys.executable, __file__, *mine], stdout=out, stderr=subprocess.STDOUT, env=env)))
+    bad = 0
+    for out, process in parts:
+        bad += process.wait() != 0
+        out.seek(0)
+        print(out.read().decode("utf-8", "replace"), end="")
+        out.close()
+    print("SOME PARTS FAILED" if bad else "ALL PASS")
+    return 1 if bad else 0
 
 
 if __name__ == "__main__":

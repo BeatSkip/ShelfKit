@@ -1,0 +1,12 @@
+<!-- The 7.4" screen (800 x 480): a yellow bar with one large symbol, the slogan beside it. -->
+<screen orientation="landscape" padding="0" gap="0">
+  <row h="fill" align="stretch">
+    <col w="150" bg="yellow/white" align="center" justify="center">
+      <text size="96" color="red">{{ data.symbol }}</text>
+    </col>
+    <line width="4"/>
+    <col w="fill" h="fill" padding="12 24" justify="center">
+      <text size="{{ data.text_size }}" bold="true" align="center" fit="shrink" lines="4">{{ data.text }}</text>
+    </col>
+  </row>
+</screen>

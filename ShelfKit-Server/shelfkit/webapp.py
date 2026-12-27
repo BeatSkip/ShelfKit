@@ -95,6 +95,7 @@ shelfkit-server.py passes 0.0.0.0 by default so the LAN can reach the page.
 
 from __future__ import annotations
 
+import base64
 import json
 import mimetypes
 import sys
@@ -512,6 +513,20 @@ class Handler(BaseHTTPRequestHandler):
                 result = self.app.enqueue("service", addr, "service label",
                                           note=body.get("note"), alias=body.get("alias"))
                 return self._json({"result": result, "state": self.app.state()})
+            if len(parts) == 4 and parts[1] == "tags" and parts[3] == "greytest":
+                # EXPERIMENT (Documentation/plans/2026-12-27-europa-grayscale.md), only for a tag with a
+                # SHELF_GREY_TEST build: {path, planes?: [base64, base64], wave?: 14 bytes}
+                if not self._is_local_admin():
+                    return self._error("only on this computer", HTTPStatus.FORBIDDEN)
+                grey = None
+                if body.get("planes"):
+                    one, two = (base64.b64decode(p) for p in body["planes"])
+                    grey = (one, two, bytes(body["wave"]))
+                    if len(one) != 5624 or len(two) != 5624 or len(grey[2]) != 14:
+                        return self._error("two planes of 5624 bytes and a wave of 14")
+                return self._json({"result": self.app.enqueue(
+                    "image", int(parts[2], 16), "grey test", path=str(body.get("path") or ""),
+                    fit="stretch", dither="threshold", grey=grey)})
             if len(parts) == 4 and parts[1] == "tags" and parts[3] == "wipe":
                 try:
                     addr = int(parts[2], 16)

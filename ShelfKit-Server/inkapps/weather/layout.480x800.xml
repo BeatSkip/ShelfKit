@@ -1,0 +1,39 @@
+<!-- The 7.4" screen: a big picture of the sky, and room for the words of each day. -->
+<screen padding="16" gap="18">
+  <row bg="black" padding="12 16">
+    <text color="white" bold="true" size="40" fit="shrink" w="fill">{{ data.place | upper }}</text>
+  </row>
+
+  <text if="data.setup" size="32" fit="wrap" lines="8">{{ data.why }}</text>
+
+  <col if="not data.setup" gap="18">
+    <row gap="28" justify="center">
+      <icon name="{{ data.big }}" size="96"/>
+      <text size="96" bold="true" color="red">{{ data.temp }}°</text>
+    </row>
+    <col gap="6" align="center">
+      <text size="40" bold="true" align="center">{{ data.sky }}</text>
+      <text size="28">Wind {{ data.wind }} km/h</text>
+    </col>
+    <repeat each="data.days" as="d">
+      <line width="2"/>
+      <row gap="16">
+        <text size="32" bold="true" w="104">{{ d.day }}</text>
+        <icon name="{{ d.big }}" size="64"/>
+        <text size="22" w="fill" fit="shrink" lines="2">{{ d.sky }}</text>
+        <text size="36" bold="true">{{ d.hi }}°</text>
+        <text size="28" w="68" align="right">{{ d.lo }}°</text>
+      </row>
+    </repeat>
+  </col>
+
+  <spacer h="fill"/>
+  <row bg="yellow/white" border="3 black" padding="12 16" gap="20">
+    <icon name="big-moon" size="64"/>
+    <col gap="4" w="fill">
+      <text size="32" bold="true" fit="shrink">{{ data.moon.name }}</text>
+      <text size="24">{{ data.moon.lit }}% lit</text>
+    </col>
+  </row>
+  <text if="data.stale" size="24" color="red">{{ data.stale }}</text>
+</screen>

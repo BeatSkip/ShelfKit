@@ -1,0 +1,33 @@
+<!-- The 2.2" screen: the days under each other, and the moon on one line. -->
+<screen padding="4" gap="4">
+  <row bg="black" padding="3 4" gap="4">
+    <text color="white" bold="true" size="12" fit="shrink" w="fill">{{ data.place }}</text>
+  </row>
+
+  <text if="data.setup" size="11" fit="wrap" lines="8">{{ data.why }}</text>
+
+  <col if="not data.setup" gap="3">
+    <row gap="4" justify="between">
+      <text size="36" bold="true" color="red">{{ data.temp }}°</text>
+      <icon name="{{ data.icon }}" size="24"/>
+    </row>
+    <text size="12" bold="true" fit="shrink">{{ data.sky }}</text>
+    <text size="11">Wind {{ data.wind }} km/h</text>
+    <repeat each="data.days" as="d">
+      <line/>
+      <row gap="4">
+        <text size="10" bold="true" w="32">{{ d.day }}</text>
+        <icon name="{{ d.icon }}"/>
+        <text size="10" align="right" w="fill" fit="shrink">{{ d.hi }}/{{ d.lo }}°</text>
+      </row>
+    </repeat>
+  </col>
+
+  <spacer h="fill"/>
+  <line/>
+  <row gap="4">
+    <icon name="moon"/>
+    <text size="10" fit="shrink" lines="2" w="fill">{{ data.moon.name }}, {{ data.moon.lit }}%</text>
+  </row>
+  <text if="data.stale" size="10" color="red" fit="shrink">{{ data.stale }}</text>
+</screen>

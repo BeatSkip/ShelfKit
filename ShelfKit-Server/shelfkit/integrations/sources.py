@@ -64,7 +64,8 @@ def read(raw: bytes):
         return text.strip()
 
 
-def pick(value, path: list):
+def pick(value, path: list, lists: bool = False):
+    """One value out of a message, or with `lists` a whole list."""
     for key in path:
         if isinstance(value, dict) and str(key) in value:
             value = value[str(key)]
@@ -72,25 +73,45 @@ def pick(value, path: list):
             value = value[int(key)]
         else:
             raise SourceError(f"has no {'.'.join(map(str, path))} right now")
-    if isinstance(value, (dict, list)):
+    if isinstance(value, (dict, list)) and not lists:
         raise SourceError("choose one value out of the message")
     return value
 
 
-def choices(value) -> list[dict]:
-    """Every single value in a message: [{path, label, value}]."""
+def _keys(row, before: str = "") -> list[str]:
+    """title, start.dateTime, ...: the single values in one row of a list."""
+    if not isinstance(row, dict):
+        return []
+    out: list[str] = []
+    for key, value in row.items():
+        if isinstance(value, dict) and before.count(".") < 3:
+            out += _keys(value, f"{before}{key}.")
+        elif not isinstance(value, dict):
+            out.append(f"{before}{key}")
+    return out[:60]
+
+
+def choices(value, lists: bool = False) -> list[dict]:
+    """Every single value in a message: [{path, label, value}]. `lists`: every list instead, with
+    what its first row looks like and `keys`, what a column can be filled from."""
     out: list[dict] = []
 
     def walk(at, path: list) -> None:
         if len(out) >= MAX_CHOICES or len(path) > 20:
             return
+        if lists and isinstance(at, list) and at:
+            out.append({"path": path, "label": ".".join(map(str, path)) or "the whole message",
+                        "value": f"{len(at)} rows, the first: {json.dumps(at[0], ensure_ascii=False)}"[:160],
+                        "keys": _keys(at[0])})
+            if len(path) >= 6:
+                return
         if isinstance(at, dict):
             for key, below in at.items():
                 walk(below, [*path, key])
         elif isinstance(at, list):
             for n, below in enumerate(at):
                 walk(below, [*path, n])
-        else:
+        elif not lists:
             out.append({"path": path, "label": ".".join(map(str, path)) or "the whole message",
                         "value": "" if at is None else str(at)[:80]})
 

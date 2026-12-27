@@ -1,0 +1,22 @@
+<!-- The 7.4" screen: the count across the middle, the message in large print. -->
+<screen padding="16" gap="20">
+  <row bg="black" padding="12 16" gap="12">
+    <text color="white" bold="true" size="40" fit="shrink" w="fill">{{ tag.alias }}</text>
+    <icon name="message" size="36" color="white"/>
+  </row>
+  <text size="40" bold="true" fit="shrink" lines="2">{{ data.greeting }}</text>
+  <col border="3 black" bg="yellow/white" padding="16" gap="4" align="center">
+    <text size="24" bold="true">PRESSED</text>
+    <text size="96" bold="true" fit="shrink">{{ data.n }}</text>
+  </col>
+  <col if="data.message" gap="12" h="fill">
+    <row gap="10">
+      <icon name="message" size="24" color="red"/>
+      <text size="24" bold="true" color="red">MESSAGE</text>
+    </row>
+    <text size="40" fit="shrink" lines="7" h="fill">{{ data.message }}</text>
+  </col>
+  <spacer if="not data.message" h="fill"/>
+  <line width="2"/>
+  <text size="24" align="center">{{ now | date:"%A %d %B %H:%M" }}</text>
+</screen>

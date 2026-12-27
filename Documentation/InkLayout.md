@@ -104,11 +104,26 @@ Every element also takes:
 |---|---|---|
 | `<text>` | A line or paragraph | `size`, `font` (sans/mono/pixel), `bold`, `color`, `align`, `fit` (ellipsis/shrink/wrap), `lines` |
 | `<icon>` | A built-in pixel icon | `name`, `size` (one of the icon's drawn sizes), `color` |
-| `<chart>` | A line, bar, area or dot chart of a list of numbers; the engine scales it and places axis and labels | `type`, `values` (a data path or `3, 5, 2`), `labels`, `min`, `max`, `mark` (one point in red), `axis` (line/full/none), `color`, `width`, `size` |
-| `<bar>` | A horizontal gauge | `value`, `max`, `color`, `bg` |
+| `<chart>` | A line, bar, area or dot chart of a list of numbers; the engine scales it and places axis and labels | `type`, `values` (a data path or `3, 5, 2`), `labels`, `min`, `max`, `mark` (one point in red), `axis` (line/full/none), `color`, `width`, `size`, and the looks below |
+| `<bar>` | A level | `value`, `min`, `max`, `label`, `dir` (right/up), `color`, `red-from`, `red-below`, and the looks below |
+| `<gauge>` | A dial with words inside | `type` (half/arc/ring), `value`, `min`, `max`, `label`, `caption`, `icon`, `color`, `red-from`, `red-below`, `width`, `axis` (full: min and max at the ends), `size`, and the looks below |
+| `<qr>` | A QR code of a web address or text, up to 271 characters | `value`, `w`, `h`, `color` |
 | `<line>` | A rule | `color`, `width`, `dash` |
 | `<spacer>` | Empty space | `w`, `h` (`fill` pushes the following content to the end) |
-| `<image>` | A picture from the app's own folder: a `.png`, or a `.sprite` (pixel art as text: `#` black, `r` red, `y` yellow, `w` white, `.` see-through, `;` comments), reduced to the display's colours | `src` (a file name next to `layout.xml`), `scale` (whole factor 1-8), `color` (recolours all its ink) |
+| `<image>` | A picture from the app's own folder: a `.png`, or a `.sprite` (pixel art as text: `#` black, `r` red, `y` yellow, `w` white, `.` see-through, `;` comments), reduced to the display's colours | `src` (a file name next to `layout.xml`), `scale` (whole factor 1-8) or `fit` (contain/cover, to its `w` and `h`), `dither` (a photo's greys as dots), `color` (recolours all its ink) |
+
+**Looks.** Every example here is drawn by the renderer in a panel's real pixels:
+
+![Gauges, bars and charts in every look](images/widget-looks.png)
+
+| Element | `style` | Also |
+|---|---|---|
+| `<gauge>` | `round` (default), `solid`, `segments`, `ticks`, `dots`, `needle` | `track` (the part not filled: a colour, a pattern or none), `segments` (how many) |
+| `<bar>` | `solid` (default), `round`, `segments`, `steps`, `battery`, `knob`, `ticks` | the same |
+| `<chart>` line, area | `smooth`, `steps` | `fill` (a colour or pattern under the line), `points` (all, last, value), `grid`, `goal` |
+| `<chart>` bar | `round`, `lollipop` | `track` (a column behind each bar), `points="value"`, `goal`, `red-from`, `red-below` |
+
+`ink="white"` draws outlines, ticks and words for use on a black background.
 
 `<rect>`, `<circle>` and `<path>` from SVG are deliberately absent at first. They are
 what invites a model to compute coordinates. They can be added later inside a
@@ -132,6 +147,8 @@ programming language: there are dotted paths and a few filters, and nothing else
 
 - **Paths:** `tag.*` (id, alias, battery, and `tag.colors.yellow`: does this panel have it), `data.*` (the app's data), `now`.
 - **Filters:** `upper`, `lower`, `time:"fmt"`, `date:"fmt"`, `round:n`, `fixed:n` (always n decimals), `default:"x"`, `count`.
+- **Dates:** `relative` (today, tomorrow, in 3 days, 12 days ago), `days` (days to go), `ago` (days since). A tag that uses them is looked at again each day.
+- **Sums:** `+ - * / %` and brackets: `{{ (data.price / data.weight) * 1000 | fixed:2 }}`. `abs` drops the sign.
 - **The one conditional form:** `a ? 'x' : 'y'`.
 - **A missing path renders empty** and is reported in the diagnostics. It never stops the render.
 
@@ -258,7 +275,7 @@ Still planned: a **pixel** font, a true bitmap one for 8–16 px (for example Te
 **Built** (`ShelfKit-Server/shelfkit/inklayout/`, tests in `tests/inklayout_test.py`):
 - **L1:**
   - Parse and validation (DOCTYPE/entities refused, size and node caps)
-  - `col`/`row`/`grid`/`stack`/`text`/`icon`/`image`/`chart`/`bar`/`line`/`spacer`
+  - `col`/`row`/`grid`/`stack`/`text`/`icon`/`image`/`qr`/`chart`/`bar`/`gauge`/`line`/`spacer` (the looks of the widgets: `inklayout/widgets.py`, QR: `inklayout/qr.py`)
   - 74 pixel icons and 31 32 px black-and-red `big-` pictures (`inklayout/icons.py`); `<image>` sprites from the app's folder (`inklayout/sprites.py`, tests in `tests/sprites_test.py`)
   - `w`/`h` as px, %, `fill`, `fill:N`, `auto`; `padding`, `gap`, `align`, `justify`
   - `border`, `radius`, colours, and the `checker`/`dots`/`hatch` patterns

@@ -27,6 +27,7 @@ DEFAULTS = {
     "show_tag_port": True,    # the optional tag debug serial pane on the Hub screen
     "hub_led": True,          # the hub's green flash per tag check-in (sent as G0/G1)
     "partial_refresh": True,  # Europa: only the changed black/white pixels when that will do (partial.py)
+    "redraw_days": 7,         # a tag without a refresh for this long draws its picture again (redraw.py); 0 = never
     "own_only": True,         # hubs answer only our own tags (own_tags.py)
     "hub_radio": 0,           # the hub's radio profile (hubhost.RADIO_PROFILES, sent as F<hh>)
     "hub_band": "auto",       # eu (868 MHz) | us (915 MHz) | auto: what the hub was built with
@@ -43,6 +44,7 @@ RANGES = {
     "forget_after_s": (300, 86400),
     "low_battery_v": (2.0, 3.2),
     "hub_radio": (0, 6),
+    "redraw_days": (0, 30),
 }
 BOOLS = ("show_tag_port", "hub_led", "own_only", "partial_refresh")
 STRINGS = {"axsdb_path": 400}      # name -> longest value

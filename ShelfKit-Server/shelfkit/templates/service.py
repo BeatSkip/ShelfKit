@@ -1,13 +1,20 @@
 """TemplateService: templates, the values each tag has for them, and the way to the panel.
 
-A template is an InkLayout document for one display plus a list of variables. The layout
-reads a variable as `data.<name>`. A tag that shows a template keeps its own values:
+A template is an InkLayout document plus a list of variables (variables.py). It is made for one
+display, and can have a layout of its own for others. The layout reads a variable as
+`data.<name>`. A tag that shows a template keeps its own values:
 
     {name: {"value": ..., "source": "manual", "at": unix time}}
+
+A number can also remember its last values ("keep": 24, "every": 60 minutes). The layout reads
+those as `data.<name>_history`, for a <chart>; they are stored with the value, as "history".
 
 A variable without a value of its own shows the template's default, so changing a default
 reaches every tag that never set it. `source` says who set the value. Everything that sets
 values (the Fleet popout today, integrations later) goes through set_values() or apply().
+
+A tag can have a schedule: another template or app by day and time (schedule.py). The values of
+what is not shown now wait in the store.
 
 Saving a template never sends anything: each tag remembers the revision its picture was
 drawn from, and update() redraws those that are behind. A picture the tag already shows, or
@@ -18,35 +25,36 @@ The service is given its collaborators instead of reaching for the App:
     enqueue(kind, addr, label, **params) -> dict     App.enqueue
     tag_info(hex_id) -> {"alias", "notes", "battery", "display"}
     showing(hex_id) -> the file name of the picture on the tag or queued for it, or None
+    show_app(hex_id, app_id) -> {"ok", "error"}      give a tag to an app, for a schedule
 """
 
 from __future__ import annotations
 
+import base64
+import binascii
 import hashlib
-import math
+import io
 import re
 import threading
 import time
 import uuid
-from datetime import date
+from datetime import datetime
 from pathlib import Path
 from typing import Callable
 
-from .. import displays, inklayout
+from PIL import Image
 
-TYPES = ("text", "number", "date", "bool", "choice")
+from .. import displays, inklayout, series
+from ..inklayout import sprites
+from . import schedule
+# used by the web API, the AI, the smart home side and the tests under this module's name
+from .variables import (HISTORY, MAX_VARIABLES, TYPES, WORKED_OUT, TemplateError, check_value,  # noqa: F401
+                        check_variables, daily, data_of, layout_data, variable_problems, variables_read)
+
 IMAGE_DIR = Path(__file__).resolve().parents[2] / "data" / "templates"
-MAX_VARIABLES = 40
-MAX_TEXT = 500
-_NAME = re.compile(r"[a-z][a-z0-9_]{0,31}")
-# the places a layout reads data from: {{ ... }}, and the attributes that take a bare path
-_READS = re.compile(r"""\{\{(.*?)\}\}|\b(?:if|each|values|labels|mark)\s*=\s*(?:"([^"]*)"|'([^']*)')""", re.S)
-_QUOTED = re.compile(r"'[^']*'|\"[^\"]*\"")
-_PATH = re.compile(r"(?<![\w.])data\.([A-Za-z_]\w*)")
-
-
-class TemplateError(Exception):
-    """Something to show the owner."""
+APP = "app:"                     # in a schedule: "app:<id>" shows an app
+MAX_PICTURES, MAX_PICTURE_BYTES = 12, 300_000
+_PICTURE = re.compile(r"[a-z0-9_-]{1,40}\.png")
 
 
 def usable_displays() -> list[dict]:
@@ -54,120 +62,20 @@ def usable_displays() -> list[dict]:
     return [d for d in displays.presets() if d["encoding"] in ("bwr", "bwry")]
 
 
-# ── variables ─────────────────────────────────────────────────────────────────
-def check_value(var: dict, value):
-    """`value` as this variable stores it; TemplateError when it does not fit. An empty
-    text, number, date or choice is a blank, which a layout can test with if=."""
-    kind, label = var["type"], var["label"]
-    if kind == "bool":
-        if isinstance(value, bool):
-            return value
-        word = str("" if value is None else value).strip().lower()
-        if word in ("1", "true", "yes", "on"):
-            return True
-        if word in ("", "0", "false", "no", "off"):
-            return False
-        raise TemplateError(f"{label} is yes or no")
-    if value is None:
-        return ""
-    if isinstance(value, (dict, list)):
-        raise TemplateError(f"{label} is a single value, not a list")
-    if kind == "number":
-        if isinstance(value, str):
-            value = value.strip()
-        if value == "":
-            return ""
-        try:
-            number = float(value)
-        except (TypeError, ValueError):
-            raise TemplateError(f"{label} is a number, such as 12 or 2.50") from None
-        if not math.isfinite(number):
-            raise TemplateError(f"{label} is a number, such as 12 or 2.50")
-        return int(number) if number.is_integer() else number
-    text = str(value)
-    if len(text) > MAX_TEXT:
-        raise TemplateError(f"{label} is at most {MAX_TEXT} characters")
-    if kind == "date" and text:
-        try:
-            return date.fromisoformat(text.strip()).isoformat()
-        except ValueError:
-            raise TemplateError(f"{label} is a date such as 2026-12-31") from None
-    if kind == "choice" and text and text not in var["options"]:
-        raise TemplateError(f"{label} is one of: {', '.join(var['options'])}")
-    return text
-
-
-def check_variables(raw) -> list[dict]:
-    if not isinstance(raw, list) or len(raw) > MAX_VARIABLES:
-        raise TemplateError(f"variables is a list of at most {MAX_VARIABLES}")
-    out, seen = [], set()
-    for item in raw:
-        if not isinstance(item, dict):
-            raise TemplateError("each variable has a name, a label and a type")
-        name = str(item.get("name") or "").strip()
-        if not _NAME.fullmatch(name):
-            raise TemplateError(f"{name or 'a variable'!r}: a variable name starts with a small letter "
-                                "and has small letters, digits and _ only")
-        if name in seen:
-            raise TemplateError(f"there are two variables called {name}")
-        seen.add(name)
-        kind = str(item.get("type") or "text")
-        if kind not in TYPES:
-            raise TemplateError(f"{name}: the type is one of {', '.join(TYPES)}")
-        var = {"name": name, "type": kind, "options": [],
-               "label": str(item.get("label") or "").strip()[:60] or name.replace("_", " ").capitalize()}
-        if kind == "choice":
-            raw_options = item.get("options")
-            options = [str(o).strip()[:80] for o in raw_options] if isinstance(raw_options, list) else []
-            var["options"] = list(dict.fromkeys(o for o in options if o))[:50]
-            if not var["options"]:
-                raise TemplateError(f"{var['label']} needs at least one option to choose from")
-        var["default"] = check_value(var, item.get("default"))
-        out.append(var)
-    return out
-
-
-def variables_read(layout: str) -> set[str]:
-    """The variable names a layout reads."""
-    found = set()
-    for match in _READS.finditer(layout):
-        expr = next((g for g in match.groups() if g is not None), "")
-        found |= set(_PATH.findall(_QUOTED.sub("''", expr)))
-    return found
-
-
-def variable_problems(layout: str, variables: list[dict]) -> list[dict]:
-    """What the renderer cannot see: names on only one side, as layout diagnostics."""
-    have, read = {v["name"] for v in variables}, variables_read(layout)
-    return ([{"level": "warn", "at": "variables", "msg": f"the layout reads data.{n}, but there is no "
-              f"variable {n}: it stays empty"} for n in sorted(read - have)]
-            + [{"level": "warn", "at": "variables", "msg": f"the layout never uses the variable {n}"}
-               for n in sorted(have - read)])
-
-
-def data_of(variables: list[dict], values: dict) -> dict:
-    """What the layout gets as `data`. `values` are the tag's stored ones; one that no longer
-    fits (the variable's type or options changed) falls back to the default."""
-    data = {}
-    for var in variables:
-        data[var["name"]] = var["default"]
-        if var["name"] in values:
-            try:
-                data[var["name"]] = check_value(var, values[var["name"]]["value"])
-            except TemplateError:
-                pass
-    return data
-
-
 class TemplateService:
     def __init__(self, store, enqueue: Callable[..., dict], tag_info: Callable[[str], dict],
-                 showing: Callable[[str], str | None], image_dir: Path = IMAGE_DIR) -> None:
+                 showing: Callable[[str], str | None], image_dir: Path = IMAGE_DIR,
+                 show_app: Callable[[str, str], dict] | None = None,
+                 apps: Callable[[], dict[str, str]] = dict, clock=datetime.now) -> None:
         self.store = store
         self.enqueue = enqueue
         self.tag_info = tag_info
         self.showing = showing
         self.image_dir = Path(image_dir)
+        self.show_app, self.apps, self.clock = show_app, apps, clock
         self._lock = threading.RLock()       # one change of templates or values at a time
+        self._slots: dict[str, tuple] = {}   # tag -> which part of its histories, and day, it was drawn in
+        self._failed: dict[str, str] = {}    # tag -> why its schedule could not do its last step
 
     # ── looking ────────────────────────────────────────────────────────────
     def get(self, template_id) -> dict:
@@ -179,7 +87,8 @@ class TemplateService:
     def listing(self) -> dict:
         """Everything the page needs: the templates with their tags, each tag's values, and
         which tags run an app (applying a template stops it)."""
-        templates = {t["id"]: {**t, "tags": [], "stale": []} for t in self.store.templates()}
+        templates = {t["id"]: {**t, "pictures": sorted(t["pictures"]), "tags": [], "stale": []}
+                     for t in self.store.templates()}
         tags = {}
         for row in self.store.tag_templates():
             t = templates.get(row["template_id"])
@@ -190,34 +99,57 @@ class TemplateService:
             if stale:
                 t["stale"].append(row["hex_id"])
             tags[row["hex_id"]] = {"template": t["id"], "values": row["values"], "stale": stale}
+        now, plans = self.clock(), {}
+        for hex_id, plan in self.store.schedules().items():
+            after = schedule.upcoming(plan["steps"], now)
+            plans[hex_id] = {"steps": plan["steps"], "next": after[0].isoformat() if after else None,
+                             "error": self._failed.get(hex_id)}
         return {"templates": list(templates.values()), "tags": tags, "displays": usable_displays(),
+                "app_names": self.apps(), "schedules": plans, "kept": self.store.kept_values(),
                 "apps": {b["hex_id"]: b["app_id"] for b in self.store.app_bindings()}}
 
     def _info(self, hex_id: str | None) -> dict:
         return (self.tag_info(hex_id) or {}) if hex_id else {}
 
-    def _draw(self, t: dict, values: dict, hex_id: str | None = None):
+    @staticmethod
+    def _layouts(t: dict) -> dict[str, str]:
+        """{display: layout}, the one the template was made for first."""
+        return {t["display"]: t["layout"], **(t.get("layouts") or {})}
+
+    def picture(self, template_id, name: str) -> bytes:
+        found = self.get(template_id)["pictures"].get(str(name))
+        if found is None:
+            raise TemplateError("the template has no such picture")
+        return base64.b64decode(found)
+
+    def _draw(self, t: dict, values: dict, hex_id: str | None = None, sample: bool = False,
+              display: str | None = None):
+        display = display or t["display"]
         info = self._info(hex_id)
         tag = {"hex_id": hex_id or "0000", "id": hex_id or "0000",
                "alias": info.get("alias") or hex_id or "0000", "notes": info.get("notes") or "",
-               "battery": info.get("battery"), "display": t["display"]}
-        return inklayout.render(t["layout"], data_of(t["variables"], values), tag=tag,
-                                display=t["display"])
+               "battery": info.get("battery"), "display": display}
+        files = {name: base64.b64decode(data) for name, data in (t.get("pictures") or {}).items()}
+        return inklayout.render(self._layouts(t)[display], layout_data(t["variables"], values, time.time(), sample),
+                                tag=tag, display=display, assets=sprites.Assets(files=files))
 
     def preview(self, draft: dict, values: dict | None = None, hex_id: str | None = None):
         """(layout result, problems) of a template that may be unsaved. `values` are plain
         {name: value}, on top of what the tag has for this template."""
         t = {"display": self._display(draft.get("display")), "layout": str(draft.get("layout") or ""),
-             "variables": check_variables(draft.get("variables") or [])}
+             "layouts": self._others(draft), "variables": check_variables(draft.get("variables") or []),
+             "pictures": self._pictures(draft)}
         stored = {}
         row = self.store.tag_template(hex_id) if hex_id else None
         if row and row["template_id"] == draft.get("id"):
             stored = dict(row["values"])
+        elif hex_id and draft.get("id"):
+            stored = dict(self._waiting(hex_id, draft["id"]))
         stored = self._merge(t, stored, values or {}, "preview")
-        result = self._draw(t, stored, hex_id)
+        result = self._draw(t, stored, hex_id, sample=True)
         # the renderer's own words for a missing variable would say the same thing twice
         drawn = [d for d in result.diagnostics if not d["msg"].startswith("no data at data.")]
-        return result, drawn + variable_problems(t["layout"], t["variables"])
+        return result, drawn + variable_problems([*self._layouts(t).values()], t["variables"])
 
     # ── saving ─────────────────────────────────────────────────────────────
     @staticmethod
@@ -225,6 +157,42 @@ class TemplateService:
         if display not in {d["id"] for d in usable_displays()}:
             raise TemplateError("pick the tag size the template is for")
         return display
+
+    def _others(self, draft: dict) -> dict[str, str]:
+        """The layouts for other panels."""
+        raw = draft.get("layouts") or {}
+        if not isinstance(raw, dict):
+            raise TemplateError("layouts is an object of display: layout")
+        return {self._display(d): str(layout or "") for d, layout in raw.items() if d != draft.get("display")}
+
+    def _pictures(self, draft: dict) -> dict[str, str]:
+        """{name.png: base64}. A picture the template already has can be given as `true`, or as
+        its name in a list: the page does not carry them around."""
+        raw = draft.get("pictures") or {}
+        raw = {n: True for n in raw} if isinstance(raw, list) else raw
+        if not isinstance(raw, dict) or len(raw) > MAX_PICTURES:
+            raise TemplateError(f"a template has at most {MAX_PICTURES} pictures")
+        have = (self.store.template(str(draft["id"])) or {}).get("pictures", {}) if draft.get("id") else {}
+        out = {}
+        for name, data in raw.items():
+            if data is True:
+                if name in have:
+                    out[name] = have[name]
+                continue
+            if not _PICTURE.fullmatch(str(name)):
+                raise TemplateError(f"{str(name)[:60]!r}: a picture's name has small letters, digits, - and _, and ends in .png")
+            try:
+                blob = base64.b64decode(str(data).split(",")[-1], validate=True)
+                with Image.open(io.BytesIO(blob)) as img:
+                    fine = img.format == "PNG" and max(img.size) <= sprites.MAX_SIDE
+                    img.load()
+            except (binascii.Error, ValueError, OSError, SyntaxError, Image.DecompressionBombError):
+                fine = False
+            if not fine or len(blob) > MAX_PICTURE_BYTES:
+                raise TemplateError(f"{name} is not a PNG of at most {sprites.MAX_SIDE} pixels a side and "
+                                    f"{MAX_PICTURE_BYTES // 1000} KB")
+            out[name] = base64.b64encode(blob).decode("ascii")
+        return out
 
     def save(self, draft: dict) -> dict:
         """Create or change a template. With an id, `rev` must be the one the caller edited,
@@ -241,13 +209,16 @@ class TemplateService:
             now = time.time()
             t = {"id": old["id"] if old else uuid.uuid4().hex[:12], "name": name,
                  "display": old["display"] if old else self._display(draft.get("display")),
-                 "layout": layout, "variables": variables, "rev": 1,
+                 "layout": layout, "variables": variables, "rev": 1, "pictures": self._pictures(draft),
                  "created_at": old["created_at"] if old else now, "updated_at": now}
-            errors = [d for d in self._draw(t, {}).diagnostics if d["level"] == "error"]
-            if errors:
-                raise TemplateError(f"the layout has an error: {errors[0]['msg']}")
+            t["layouts"] = self._others({**draft, "display": t["display"]})
+            for display in self._layouts(t):
+                errors = [d for d in self._draw(t, {}, sample=True, display=display).diagnostics if d["level"] == "error"]
+                if errors:
+                    where = f" for {displays.preset(display).name}" if t["layouts"] else ""
+                    raise TemplateError(f"the layout{where} has an error: {errors[0]['msg']}")
             if old:
-                same = old["layout"] == layout and old["variables"] == variables
+                same = all(old[k] == t[k] for k in ("layout", "layouts", "variables", "pictures"))
                 t["rev"] = old["rev"] + (0 if same else 1)
             self.store.put_template(t)
             return t
@@ -257,6 +228,12 @@ class TemplateService:
         with self._lock:
             t = self.get(template_id)
             tags = [r["hex_id"] for r in self.store.tag_templates() if r["template_id"] == t["id"]]
+            for hex_id, plan in self.store.schedules().items():
+                left = [s for s in plan["steps"] if s["show"] != t["id"]]
+                if len(left) < len(plan["steps"]):
+                    self.store.set_schedule(hex_id, left)
+                    if left and plan["applied"]:
+                        self.store.schedule_applied(hex_id, plan["applied"])
             self.store.delete_template(t["id"])
             return tags
 
@@ -276,7 +253,10 @@ class TemplateService:
             value = check_value(var, value)
             if name in out and out[name]["value"] == value and out[name]["source"] == source:
                 continue                             # nothing new: keep when it was set
-            out[name] = {"value": value, "source": source, "at": time.time()}
+            now, before = time.time(), out.get(name) or {}
+            out[name] = {"value": value, "source": source, "at": now}
+            if var.get("keep") and value != "":
+                out[name]["history"] = series.add(before.get("history"), value, now, var["keep"], var["every"])
         return out
 
     def _put(self, hex_id: str, t: dict, values: dict, force: bool = False,
@@ -284,16 +264,18 @@ class TemplateService:
         """Draw the tag's label, queue it unless the tag has it, and remember all of it.
         `force` sends the same picture again; `only_over` only replaces a picture whose file
         name starts with it."""
-        if (self._info(hex_id).get("display") or displays.DEFAULT_PRESET) != t["display"]:
-            return {"ok": False, "error": f"{t['name']} is made for another tag size"}
-        result = self._draw(t, values, hex_id)
+        display = self._info(hex_id).get("display") or displays.DEFAULT_PRESET
+        if display not in self._layouts(t):
+            return {"ok": False, "error": f"{t['name']} has no layout for this tag size yet: add the size in the template"}
+        self._slots[hex_id] = self._slots_of(t, values, display)
+        result = self._draw(t, values, hex_id, display=display)
         errors = [d for d in result.diagnostics if d["level"] == "error"]
         if errors:
             return {"ok": False, "error": f"the layout has an error: {errors[0]['msg']}"}
         from .. import preview
 
-        image = preview.turn_for_panel(result.image.convert("RGB"), displays.preset(t["display"]))
-        digest = hashlib.sha1(repr((t["display"], image.size)).encode()
+        image = preview.turn_for_panel(result.image.convert("RGB"), displays.preset(display))
+        digest = hashlib.sha1(repr((display, image.size)).encode()
                               + image.tobytes()).hexdigest()[:12]
         path = self.image_dir / f"template-{hex_id}-{digest}.png"
         showing = self.showing(hex_id)
@@ -329,7 +311,7 @@ class TemplateService:
             out = {}
             for hex_id in hexes:
                 row = self.store.tag_template(hex_id)
-                stored = row["values"] if row and row["template_id"] == t["id"] else {}
+                stored = row["values"] if row and row["template_id"] == t["id"] else self._waiting(hex_id, t["id"])
                 out[hex_id] = self._put(hex_id, t, self._merge(t, stored, values, source))
             return out
 
@@ -351,18 +333,24 @@ class TemplateService:
             return out
 
     # ── for integrations: store now, draw when the pacer says so ──────────────
-    def store_values(self, hex_id: str, values: dict, source: str) -> bool:
-        """Remember values without drawing them. -> whether one is different from before."""
+    def store_values(self, hex_id: str, values: dict, source: str, template_id: str | None = None) -> bool:
+        """Remember values without drawing them. -> whether one is different from before.
+        `template_id`: for that template, also when the tag's schedule shows another now."""
         with self._lock:
             row = self.store.tag_template(hex_id)
+            if template_id and (row is None or row["template_id"] != template_id):
+                kept = self._waiting(hex_id, template_id)
+                self.store.set_kept(hex_id, template_id, self._merge(self.get(template_id), kept, values, source))
+                return False
             if row is None:
                 raise TemplateError(f"tag {hex_id} shows no template")
             t = self.get(row["template_id"])
-            before = data_of(t["variables"], row["values"])
+            now = time.time()
+            before = data_of(t["variables"], row["values"], now)
             merged = self._merge(t, row["values"], values, source)
             if merged != row["values"]:
                 self.store.set_tag_template(hex_id, t["id"], merged, row["rev"])
-            return data_of(t["variables"], merged) != before
+            return data_of(t["variables"], merged, now) != before
 
     def redraw(self, hex_id: str, force: bool = False, only_over: str = "") -> dict:
         """Send the picture for the stored values, unless the tag has it (or `force`)."""
@@ -374,6 +362,34 @@ class TemplateService:
                 return self._put(hex_id, self.get(row["template_id"]), row["values"], force, only_over)
             except TemplateError as exc:
                 return {"ok": False, "error": str(exc)}
+
+    def _slots_of(self, t: dict, values: dict, display: str) -> tuple:
+        """The time slots this tag's histories are in now, and the day when its layout looks at the
+        date ("in 3 days"); () when time changes nothing."""
+        layout, now = self._layouts(t).get(display, ""), time.time()
+        read = variables_read(layout)
+        slots = tuple(series.slot(now, v["every"]) for v in t["variables"]
+                      if v.get("keep") and v["name"] + HISTORY in read
+                      and (values.get(v["name"]) or {}).get("history"))
+        return slots + ((f"day {series.slot(now, 1440)}",) if daily(layout, t["variables"]) else ())
+
+    def moved_on(self) -> list[str]:
+        """Tags whose chart is a step behind, or whose "in 3 days" is from yesterday: time went by,
+        also when no new value came in. Only those that still show their template, not a picture the owner put over it."""
+        with self._lock:
+            templates = {t["id"]: t for t in self.store.templates()
+                         if any(v.get("keep") for v in t["variables"])
+                         or any(daily(layout, t["variables"]) for layout in self._layouts(t).values())}
+            out = []
+            for row in self.store.tag_templates() if templates else []:
+                hex_id, t = row["hex_id"], templates.get(row["template_id"])
+                slots = self._slots_of(t, row["values"], self._info(hex_id).get("display")
+                                       or displays.DEFAULT_PRESET) if t else ()
+                if slots and slots != self._slots.get(hex_id) \
+                        and (self.showing(hex_id) or "").startswith(f"template-{hex_id}-"):
+                    self._slots[hex_id] = slots
+                    out.append(hex_id)
+            return out
 
     def update(self, template_id) -> dict:
         """Redraw the tags whose picture is from an older version of the template."""
@@ -387,3 +403,59 @@ class TemplateService:
         """The tag keeps its picture, but no template owns its screen any more."""
         with self._lock:
             self.store.clear_tag_template(hex_id)
+
+    # ── schedules ──────────────────────────────────────────────────────────
+    def _waiting(self, hex_id: str, template_id: str) -> dict:
+        """A tag's values for a template in its schedule that it does not show now."""
+        return self.store.kept_values().get(hex_id, {}).get(template_id, {})
+
+    def set_schedule(self, hexes: list[str], steps) -> dict:
+        """The same schedule for these tags; no steps: none. The step that counts now is done at
+        once. -> {tag: {ok, error}}"""
+        steps = schedule.check(steps or [])
+        with self._lock:
+            for show in {s["show"] for s in steps}:
+                if show.startswith(APP):
+                    if show[len(APP):] not in self.apps():
+                        raise TemplateError(f"the app {show[len(APP):]} is not loaded")
+                    continue
+                t = self.get(show)
+                for hex_id in hexes:
+                    if (self._info(hex_id).get("display") or displays.DEFAULT_PRESET) not in self._layouts(t):
+                        raise TemplateError(f"{t['name']} has no layout for the size of tag {hex_id}")
+            for hex_id in hexes:
+                self._failed.pop(hex_id, None)
+                self.store.set_schedule(hex_id, steps)
+            self.run_schedules(hexes)
+            return {h: {"ok": h not in self._failed, "error": self._failed.get(h)} for h in hexes}
+
+    def run_schedules(self, only: list[str] | None = None) -> list[tuple[str, str]]:
+        """Do the steps whose time has come. Called every minute. -> [(tag, what went wrong)], each
+        problem once; the step is tried again every minute until it works or the next one comes."""
+        news = []
+        for hex_id, plan in self.store.schedules().items():
+            if only is not None and hex_id not in only:
+                continue
+            with self._lock:
+                now = schedule.current(plan["steps"], self.clock())
+                if now is None or now[0].isoformat() == plan["applied"]:
+                    continue
+                show = now[1]["show"]
+                try:
+                    if not show.startswith(APP):
+                        done = self.apply([hex_id], show, {})[hex_id]
+                    elif (self.store.app_binding(hex_id) or {}).get("app_id") == show[len(APP):]:
+                        done = {"ok": True}
+                    elif self.show_app is None:
+                        done = {"ok": False, "error": "apps are off"}
+                    else:
+                        done = self.show_app(hex_id, show[len(APP):])
+                except TemplateError as exc:
+                    done = {"ok": False, "error": str(exc)}
+                if done.get("ok"):
+                    self.store.schedule_applied(hex_id, now[0].isoformat())
+                    self._failed.pop(hex_id, None)
+                elif self._failed.get(hex_id) != done.get("error"):
+                    self._failed[hex_id] = str(done.get("error") or "it did not work")
+                    news.append((hex_id, self._failed[hex_id]))
+        return news

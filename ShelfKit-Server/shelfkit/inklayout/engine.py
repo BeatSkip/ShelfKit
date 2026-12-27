@@ -26,7 +26,7 @@ from PIL import Image, ImageDraw
 
 from .. import displays
 from ..service_image import font as _load_font
-from . import icons, sprites
+from . import icons, qr, sprites, widgets
 from .expr import MISSING, ExprError, as_text, evaluate, interpolate
 
 MAX_SOURCE = 64 * 1024
@@ -48,10 +48,15 @@ ATTRS = {
     "stack": COMMON | {"align"},
     "text": COMMON | {"size", "font", "bold", "color", "align", "fit", "lines"},
     "icon": COMMON | {"name", "size", "color"},
-    "image": COMMON | {"src", "scale", "color"},
+    "image": COMMON | {"src", "scale", "color", "fit", "dither"},
+    "qr": COMMON | {"value", "color"},
     "chart": COMMON | {"type", "values", "labels", "min", "max", "color", "mark", "axis", "width",
-                       "size"},
-    "bar": COMMON | {"value", "max", "color"},
+                       "size", "style", "ink", "track", "fill", "points", "grid", "goal", "red-from",
+                       "red-below"},
+    "bar": COMMON | {"value", "min", "max", "color", "red-from", "red-below", "style", "track", "ink", "dir",
+                     "segments", "label"},
+    "gauge": COMMON | {"type", "value", "min", "max", "color", "red-from", "red-below", "width", "label",
+                       "axis", "size", "style", "track", "ink", "segments", "caption", "icon"},
     "line": COMMON | {"color", "width", "dash"},
     "spacer": {"w", "h", "if", "id"},
     "repeat": {"each", "as", "if"},
@@ -175,7 +180,8 @@ class _Ctx:
         try:
             return float(raw) if raw not in (None, "") else default
         except (TypeError, ValueError):
-            self.diag("error", node.path, f"{attr}=\"{raw}\" must be a number")
+            hint = f'; write {attr}="{{{{ {raw} }}}}" to use a value' if str(raw).startswith("data.") else ""
+            self.diag("error", node.path, f"{attr}=\"{raw}\" must be a number{hint}")
             return default
 
     def padding(self, node: Node) -> tuple[int, int, int, int]:
@@ -532,10 +538,21 @@ def _measure(node: Node, ctx: _Ctx, max_w: int) -> tuple[int, int]:
         spr = ctx.sprite(node)
         k = ctx.integer(node, "scale", 1, 1, 8)
         w, h = (spr.width * k, spr.height * k) if spr is not None else (0, 0)
+        if w and _image_fit(node, ctx) and (kind_w != "auto" or w > inner):
+            w, h = inner, round(h * inner / w)           # as wide as its box, in proportion
+    elif tag == "qr":
+        code = qr.matrix(node.attrs.get("value") or "")
+        side = len(code or ()) + 2 * qr.QUIET
+        w = h = side * max(1, (inner if kind_w != "auto" else min(inner, side * 2)) // side)
     elif tag == "chart":
         w, h = min(inner, 120), CHART_H
+    elif tag == "gauge":
+        w = inner if node.attrs.get("w") else min(inner, 80)
+        h = widgets.gauge_height(node, ctx, w)
     elif tag == "bar":
-        w, h = min(inner, 40), 8
+        w, h = min(inner, 40), widgets.BAR_H.get((node.attrs.get("style") or "").strip(), 8)
+        if (node.attrs.get("dir") or "").strip() == "up":
+            w, h = max(h, 14), 60
     elif tag == "line":
         lw = ctx.integer(node, "width", 1, 1, 20)
         w, h = (lw, 0) if node.axis == "row" else (0, lw)
@@ -833,10 +850,14 @@ def _draw(node: Node, ctx: _Ctx, img: Image.Image, ox: int, oy: int) -> None:
         _draw_icon(node, ctx, sub, sx, sy, inner)
     elif tag == "image":
         _draw_image(node, ctx, sub, sx, sy, inner)
+    elif tag == "qr":
+        _draw_qr(node, ctx, sub, sx, sy, inner)
     elif tag == "chart":
         _draw_chart(node, ctx, sub, sx, sy, inner)
+    elif tag == "gauge":
+        widgets.gauge(node, ctx, sub, sx, sy, inner)
     elif tag == "bar":
-        _draw_bar(node, ctx, sub, sx, sy, inner)
+        widgets.bar(node, ctx, sub, sx, sy, inner)
     elif tag == "line":
         _draw_line(node, ctx, sub, sx, sy, inner)
     elif node.children:
@@ -894,12 +915,27 @@ def _draw_icon(node, ctx, img, ox, oy, inner) -> None:
         draw.point(where, fill=inks[ink])
 
 
+def _image_fit(node, ctx) -> str:
+    fit = (node.attrs.get("fit") or "").strip().lower()
+    if fit in ("", "contain", "cover"):
+        return fit
+    ctx.diag("error", node.path, f"fit=\"{fit}\" on an <image>: use contain (all of it) or cover (fill the box)")
+    return ""
+
+
 def _draw_image(node, ctx, img, ox, oy, inner) -> None:
     spr = ctx.sprite(node)
     if spr is None:
         return
     k = ctx.integer(node, "scale", 1, 1, 8)
-    if k > 1:
+    fit = _image_fit(node, ctx)
+    if fit:
+        size = (inner[2] - inner[0], inner[3] - inner[1])
+        if min(size) < 1:
+            return
+        spr = sprites.fitted(ctx.assets, node.attrs["src"].strip(), dict(ctx.preset.colors), size, fit,
+                             (node.attrs.get("dither") or "").lower() in ("true", "1", "yes"))
+    elif k > 1:
         spr = spr.resize((spr.width * k, spr.height * k), Image.NEAREST)
     colour = ctx.colour(node, "color", None)
     if colour is not None:              # every pixel that is not white takes this colour
@@ -918,6 +954,35 @@ def _draw_image(node, ctx, img, ox, oy, inner) -> None:
     x0 += max(0, (x1 - x0 - spr.width) // 2)
     y0 += max(0, (y1 - y0 - spr.height) // 2)
     img.paste(spr.convert("RGB"), (x0 - ox, y0 - oy), spr.split()[3])
+
+
+def _draw_qr(node, ctx, img, ox, oy, inner) -> None:
+    """A QR code as large as whole pixels allow, on its own white square."""
+    value = (node.attrs.get("value") or "").strip()
+    if not value:
+        return                                           # nothing to say yet: leave the place empty
+    code = qr.matrix(value)
+    if code is None:
+        ctx.diag("error", node.path, "the text is too long for a QR code: at most 271 characters")
+        return
+    x0, y0, x1, y1 = inner
+    side = len(code) + 2 * qr.QUIET
+    k = min(x1 - x0, y1 - y0) // side
+    if k < 1:
+        ctx.diag("error", node.path, f"the QR code needs at least {side * 2}x{side * 2} px and has {x1 - x0}x{y1 - y0}")
+        return
+    if k < 2:
+        ctx.diag("warn", node.path, f"the QR code is too small for most phones: give it {side * 2}x{side * 2} px, "
+                 "or a shorter text")
+    x0 += (x1 - x0 - side * k) // 2 - ox
+    y0 += (y1 - y0 - side * k) // 2 - oy
+    draw = ImageDraw.Draw(img)
+    draw.rectangle((x0, y0, x0 + side * k - 1, y0 + side * k - 1), fill=tuple(ctx.preset.colors.get("white", (255,) * 3)))
+    colour = ctx.colour(node, "color", tuple(ctx.preset.colors.get("black", (0, 0, 0))))
+    for y, row in enumerate(code, qr.QUIET):
+        for x, dark in enumerate(row, qr.QUIET):
+            if dark:
+                draw.rectangle((x0 + x * k, y0 + y * k, x0 + x * k + k - 1, y0 + y * k + k - 1), fill=colour)
 
 
 CHART_H = 60
@@ -958,7 +1023,19 @@ def _draw_chart(node, ctx, img, ox, oy, inner) -> None:
         return
     black = tuple(ctx.preset.colors.get("black", (0, 0, 0)))
     red = tuple(ctx.preset.colors.get("red", black))
-    colour = ctx.colour(node, "color", black)
+    ink = ctx.colour(node, "ink", black) or black
+    colour = ctx.colour(node, "color", ink) or ink
+    style = (node.attrs.get("style") or "").strip().lower()
+    allowed = ("round", "lollipop") if kind == "bar" else ("smooth", "steps") if kind != "dots" else ()
+    if style and style != "plain" and style not in allowed:
+        ctx.diag("error", node.path, f"style=\"{style}\" on a {kind} chart: use {', '.join(('plain', *allowed))}")
+        return
+    points = (node.attrs.get("points") or "none").strip().lower()
+    if points not in ("none", "all", "last", "value"):
+        ctx.diag("error", node.path, f"points=\"{points}\": use none, all, last or value (the last one with its number)")
+        return
+    under, track = ctx.fill_spec(node, "fill"), ctx.fill_spec(node, "track")
+    fine = style in allowed or kind != "bar" and bool(under or points != "none")
     axis = (node.attrs.get("axis") or "line").strip().lower()
     if axis not in ("none", "line", "full"):
         ctx.diag("warn", node.path, f"axis=\"{axis}\": use none, line or full")
@@ -968,6 +1045,10 @@ def _draw_chart(node, ctx, img, ox, oy, inner) -> None:
     f = _load_font(size)
     lo = ctx.number(node, "min", min(nums) if kind == "line" or kind == "dots" else min(0.0, min(nums)))
     hi = ctx.number(node, "max", max(nums) if kind != "bar" else max(0.0, max(nums)))
+    goal = ctx.number(node, "goal", lo) if node.attrs.get("goal") else None
+    if goal is not None:                                 # the goal is always in view
+        lo = lo if node.attrs.get("min") else min(lo, goal)
+        hi = hi if node.attrs.get("max") else max(hi, goal)
     if hi <= lo:
         hi = lo + 1.0
     n = len(values)
@@ -982,8 +1063,18 @@ def _draw_chart(node, ctx, img, ox, oy, inner) -> None:
         left = max(_width(f, top_t), _width(f, low_t)) + 3
     bottom = text_h + 3 if labels else 0
     pad = 0 if kind == "bar" else 2          # room for the dots and the red mark at the edges
-    px0, px1 = x0 + left + pad, x1 - 1 - pad
+    if fine and kind != "bar":
+        pad = max(2, lw + (2 if points != "none" else 0))
+    last = max(i for i, v in enumerate(values) if v is not None)
+    tip, tip_font = "", None
+    if points == "value":
+        tip, tip_font = _num_text(values[last]), _load_font(size, bold=True)
+    lift = round(widgets.ball_width((x1 - x0 - left) / n) / 2) if style == "lollipop" else 0
+    px0, px1 = x0 + left + pad, x1 - 1 - pad - (_width(tip_font, tip) + 3 if tip and kind != "bar" else 0)
     py0 = y0 + (text_h // 2 if axis == "full" else pad)
+    if tip:
+        up, down = _ink_v(tip_font, tip)
+        py0 = max(py0, y0 + (down - up + 3 + lift if kind == "bar" else (down - up) // 2 + 1))
     py1 = y1 - 1 - bottom
     if px1 - px0 < 4 or py1 - py0 < 4:
         ctx.diag("warn", node.path, f"the chart has only {x1 - x0}x{y1 - y0} px; give it more room")
@@ -1009,7 +1100,21 @@ def _draw_chart(node, ctx, img, ox, oy, inner) -> None:
     def at(x, y):
         return round(x) - ox, y - oy
 
-    if kind == "bar":
+    lines = ctx.integer(node, "grid", 0, 0, 20)
+    for i in range(lines):                               # dotted, from the top down to the base
+        y = py0 + round(i * (py1 - py0) / lines)
+        draw.point([(x - ox, y - oy) for x in range(px0, px1 + 1) if x % 3 == 0], fill=ink)
+    if fine:
+        ys = [None if v is None else ypos(v) for v in values]
+        look = widgets.ChartLook(style, colour, red, ink, track, under, lw, points,
+                                 [v is not None and (_is_alarm(node, ctx, v) or mark == i + 1)
+                                  for i, v in enumerate(values)], last)
+        pen = widgets.Pen(img, ox, oy, (x0, y0, x1, py1 + 1 + (0 if kind == "bar" else pad)))
+        if kind == "bar":
+            widgets.chart_bars(pen, look, px0, slot, ys, base_y, py0)
+        else:
+            widgets.chart_line(pen, look, kind, centres, ys, base_y)
+    elif kind == "bar":
         bw = max(1, int(slot) - gap)
         for i, v in enumerate(values):
             if v is None:
@@ -1018,7 +1123,7 @@ def _draw_chart(node, ctx, img, ox, oy, inner) -> None:
             top, bot = sorted((ypos(v), base_y))
             if top == bot:
                 bot += 1
-            fill = red if mark == i + 1 else colour
+            fill = red if mark == i + 1 or _is_alarm(node, ctx, v) else colour
             draw.rectangle([xa - ox, top - oy, xa + bw - 1 - ox, bot - oy], fill=fill)
     else:
         runs, run = [], []
@@ -1040,19 +1145,37 @@ def _draw_chart(node, ctx, img, ox, oy, inner) -> None:
             if kind == "dots" or len(pts) == 1:
                 for x, y in pts:
                     draw.rectangle([x - 1, y - 1, x + 1, y + 1], fill=colour)
+        for i, v in enumerate(values):                   # alarms, only when red-from/red-below is given
+            if v is not None and _is_alarm(node, ctx, v):
+                x, y = at(centres[i], ypos(v))
+                draw.rectangle([x - 1, y - 1, x + 1, y + 1], fill=red)
         if 0 < mark <= n and values[mark - 1] is not None:
             x, y = at(centres[mark - 1], ypos(values[mark - 1]))
             draw.rectangle([x - 2, y - 2, x + 2, y + 2], fill=red)
 
+    if goal is not None:
+        y = ypos(goal) - oy
+        for x in range(px0, px1 + 1, 6):
+            draw.line([(x - ox, y), (min(x + 3, px1) - ox, y)], fill=ink)
+    if tip:                                              # the last value, beside its point or over its bar
+        (tl, tr), (tt, tb) = _ink(tip_font, tip), _ink_v(tip_font, tip)
+        x, y = centres[last], ypos(values[last])
+        if kind == "bar":
+            tx, ty = min(x1 - (tr - tl), max(x0, round(x - (tr - tl) / 2))), max(y0, min(y, base_y) - 2 - lift - (tb - tt))
+        else:
+            tx, ty = round(x) + pad + 2, max(y0, min(py1 - (tb - tt), y - (tb - tt) // 2))
+        draw.fontmode = "1"
+        draw.text((tx - tl - ox, ty - tt - oy), tip, font=tip_font,
+                  fill=red if _is_alarm(node, ctx, values[last]) else ink)
     if axis != "none":
-        draw.line([(px0 - ox, base_y - oy), (px1 - ox, base_y - oy)], fill=black)
+        draw.line([(px0 - ox, base_y - oy), (px1 - ox, base_y - oy)], fill=ink)
     if axis == "full":
-        draw.line([(px0 - 1 - ox, py0 - oy), (px0 - 1 - ox, py1 - oy)], fill=black)
+        draw.line([(px0 - 1 - ox, py0 - oy), (px0 - 1 - ox, py1 - oy)], fill=ink)
         for t, y in ((_num_text(hi), py0), (_num_text(lo), py1)):
             tl, tr = _ink(f, t)
             tt, tb = _ink_v(f, t)
             ty = max(y0, min(y1 - (tb - tt), y - (tb - tt) // 2)) - tt
-            draw.text((px0 - 3 - (tr - tl) - tl - ox, ty - oy), t, font=f, fill=black)
+            draw.text((px0 - 3 - (tr - tl) - tl - ox, ty - oy), t, font=f, fill=ink)
     if labels:
         right_edge = -10_000
         ly = y1 - text_h
@@ -1067,22 +1190,30 @@ def _draw_chart(node, ctx, img, ox, oy, inner) -> None:
             if tx <= right_edge + 2:
                 skipped += 1
                 continue
-            draw.text((tx - tl - ox, ly - oy), t, font=f, fill=black)
+            draw.text((tx - tl - ox, ly - oy), t, font=f, fill=ink)
             right_edge = tx + (tr - tl)
         if skipped:
             ctx.diag("info", node.path, f"{skipped} labels did not fit and were left out; "
                      "shorter labels, or fewer of them")
 
 
-def _draw_bar(node, ctx, img, ox, oy, inner) -> None:
-    value, top = ctx.number(node, "value", 0.0), ctx.number(node, "max", 1.0)
-    frac = 0.0 if top <= 0 else max(0.0, min(1.0, value / top))
-    x0, y0, x1, y1 = inner
-    filled = int(round((x1 - x0) * frac))
-    colour = ctx.colour(node, "color", tuple(ctx.preset.colors.get("black", (0, 0, 0))))
-    if filled > 0 and y1 > y0:
-        ImageDraw.Draw(img).rectangle([x0 - ox, y0 - oy, x0 + filled - ox - 1, y1 - oy - 1],
-                                      fill=colour)
+def _is_alarm(node, ctx, value: float) -> bool:
+    """At or over red-from=, or under red-below=."""
+    return value >= ctx.number(node, "red-from", math.inf) or value < ctx.number(node, "red-below", -math.inf)
+
+
+def _alarm_colour(node, ctx, value: float, default):
+    """color=, or red when the value is an alarm."""
+    if node.attrs.get("value") not in (None, "") and _is_alarm(node, ctx, value):
+        return tuple(ctx.preset.colors.get("red", default))
+    return ctx.colour(node, "color", default) or default
+
+
+def _gauge_scale(node, ctx):
+    """(font, height) of the two numbers under a half gauge."""
+    size = min(ALLOWED_SIZES, key=lambda s: abs(s - ctx.integer(node, "size", 10, 8, 32)))
+    f = _load_font(size)
+    return f, _line_h(f) + 1
 
 
 def _draw_line(node, ctx, img, ox, oy, inner) -> None:
@@ -1119,6 +1250,8 @@ def _collect(node: Node, out: list, lines: list, depth: int = 0) -> None:
         desc += f" {node.attrs.get('name')}"
     elif node.tag == "image":
         desc += f" {node.attrs.get('src')}"
+    elif node.tag in ("gauge", "bar"):
+        desc += f" {node.attrs.get('value') or 'empty'}"
     elif node.tag == "chart":
         desc += f" {node.attrs.get('type') or 'line'}, {len(node.series[0])} values"
     if node.attrs.get("bg"):

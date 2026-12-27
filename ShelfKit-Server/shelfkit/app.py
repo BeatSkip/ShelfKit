@@ -29,6 +29,8 @@ from .gpio_config import GpioConfig
 from .hub_display import PANELS as HUB_PANELS, HubDisplay
 from .own_tags import OwnTags
 from .partial import Frames, PartialRefresh
+from .redraw import SOURCE as REDRAW
+from .redraw import Redraw
 from .tagkeys import TagKeys, resend_picture, restore_picture
 from .serial_link import DEFAULT_BAUD, PortSpec, SerialWorker, available_ports
 
@@ -447,6 +449,7 @@ class App:
         self.progress = ""
         self.tags: dict[int, int] = {}
         self.partial = PartialRefresh(self)     # what each tag's glass shows, for a quick refresh
+        self.redraw = Redraw(self)              # a full refresh now and then; the server starts it
         self.own = OwnTags(self)            # which tags the hubs answer, and who else is around
         # How a pushed image is fitted and dithered when its job does not say
         self.fit = "cover"
@@ -4068,10 +4071,10 @@ class App:
         self.tagkeys.renamed(old, new)
         self.own.sync_soon()                    # the old id is no longer ours
 
-    def send_last_again(self, addr: int) -> bool:
+    def send_last_again(self, addr: int, source: str | None = None) -> bool:
         """The last picture it was sent, pixel for pixel."""
         try:
-            return resend_picture(self, addr, REPO_ROOT / "ShelfKit-Server" / "data" / "service")
+            return resend_picture(self, addr, REPO_ROOT / "ShelfKit-Server" / "data" / "service", source)
         except Exception as exc:  # noqa: BLE001 - runs on a thread of its own
             self.note(self.hub_key_for(addr), f"# {addr:04X}: its picture could not be sent again: {exc}")
             return False
@@ -4107,7 +4110,10 @@ class App:
         self.inkhost.on_emit = lambda *a: self.integrations and self.integrations.emitted(*a)
         self.inkhost.on_change = lambda hex_id: self.integrations and self.integrations.changed()
         self.templates = TemplateService(self.store, self.enqueue, self.ink_tag_info,
-                                         self.picture_on, **kwargs_templates)
+                                         self.picture_on, show_app=self.inkhost.bind,
+                                         apps=lambda: {
+                                             i: item.app.title for i, item in self.inkhost.loaded.items()
+                                             if item.app is not None and not item.disabled}, **kwargs_templates)
         return self.inkhost
 
     def start_integrations(self, **kwargs):
@@ -4739,7 +4745,7 @@ class App:
     # moment would usually be lost. Everything outbound is therefore queued and
     # delivered when its tag next announces itself.
 
-    def _stage(self, path, fit, dither, display=None):
+    def _stage(self, path, fit, dither, display=None, grey=None):
         """Render an image into DATA frames now, so the transfer can start the
         instant a tag polls.
 
@@ -4748,10 +4754,16 @@ class App:
         inside that. Rendering a PNG there is the one part that can be done before
         the poll, so it is. It also surfaces a bad image when the user clicks rather
         than a minute later.
+
+        `grey`, an EXPERIMENT (SM_IMG_GREY in shelfmsg.h): (plane, plane, 14 waveform bytes) are
+        sent instead, to draw on top of what the glass shows; the picture is only for the page.
         """
         from . import preview
 
         rendered = preview.render(Path(path), fit, dither, display)
+        if grey:
+            frames = list(hubhost.image_messages(grey[0], grey[1]))
+            return [frames[0] + bytes([2]) + grey[2]] + frames[1:], rendered
         return Frames(rendered.bw, rendered.red, rendered.compress), rendered
 
     def enqueue(self, kind: str, addr: int, label: str, _row: dict | None = None, **params) -> dict:
@@ -4780,7 +4792,7 @@ class App:
                         fit = params.get("fit") or self.fit
                         dither = params.get("dither") or self.dither
                     frames, rendered = self._stage(params.get("path"), fit, dither,
-                                                   self._display_of(addr))
+                                                   self._display_of(addr), params.get("grey"))
                     params["staged"] = (frames, rendered.key)
                     if self.store is not None:
                         # The sender only gets the key and the frames, so keep the frame
@@ -4802,6 +4814,9 @@ class App:
                 # only the newest choice matters: drop one that is still waiting
                 replaced += [j for j in self.queue
                              if j["addr"] == addr and j["state"] == "pending" and j["kind"] == kind]
+            if kind in ("image", "service"):        # no use showing the old picture once more first
+                replaced += [j for j in self.queue if j["addr"] == addr and j["state"] == "pending"
+                             and j["params"].get("source") == REDRAW]
             source = params.get("source")
             if source:
                 # One pending image per tag from the same source (an InkService app):

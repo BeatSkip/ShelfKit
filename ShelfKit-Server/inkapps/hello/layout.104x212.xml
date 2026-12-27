@@ -1,0 +1,17 @@
+<!-- The 2.2" screen: the same as layout.xml, a size smaller. -->
+<screen padding="4" gap="4">
+  <row bg="black" padding="3 4">
+    <text color="white" bold="true" size="13" fit="shrink" w="fill">{{ tag.alias }}</text>
+  </row>
+  <text size="12" bold="true" fit="shrink" lines="2">{{ data.greeting }}</text>
+  <col gap="0">
+    <text size="10">PRESSED</text>
+    <text size="32" bold="true" color="red" fit="shrink">{{ data.n }}</text>
+  </col>
+  <col if="data.message" gap="3" h="fill">
+    <line/>
+    <text size="11" fit="shrink" lines="7" h="fill">{{ data.message }}</text>
+  </col>
+  <spacer if="not data.message" h="fill"/>
+  <text size="10" align="center">{{ now | date:"%a %d %b %H:%M" }}</text>
+</screen>

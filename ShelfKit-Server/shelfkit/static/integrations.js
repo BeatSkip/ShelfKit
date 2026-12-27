@@ -156,7 +156,7 @@
     }
     form.append(
       head("Values from Home Assistant on a tag", h.error ? ["bad", "Not working"] : h.ready ? ["ok", "Set up"] : ["", "Not set up"]),
-      el("p", "hint", "With this, each field in a tag's template gets a Link button: pick a sensor and the tag follows it. "
+      el("p", "hint", "With this, each field in a tag's template, and each setting of its app, gets a Link button: pick a sensor and the tag follows it. "
         + "No broker or automation needed. Make the token in Home Assistant under your profile, Security. "
         + "ShelfKit only reads, but a token can do whatever its user can: a separate user that is no administrator is safest."),
       fields, actions, note("ha"),
@@ -408,11 +408,16 @@
           if (mine !== seq) return;
           ok.found = { link, title: r.title, value: r.value };
           tell(r.value === null ? "This topic said nothing yet. The tag follows it from its first message on."
-            : `The tag would show: ${r.value === true ? "yes" : r.value === false ? "no" : r.value}`);
+            : v.type === "list" ? listText(r.value) : `The tag would show: ${r.value === true ? "yes" : r.value === false ? "no" : r.value}`);
           ok.disabled = false;
         } catch (err) {
           if (mine === seq) tell(err.message, true);
         }
+      };
+      /** What a list gives, and what its rows have when the template's columns find nothing in them. */
+      const listText = (rows) => {
+        const fields = chosen?.keys?.length ? ` Each row has: ${chosen.keys.join(", ")}. The template's columns choose from these, as name=field.` : "";
+        return rows.length ? `${rows.length} rows, the first: ${Object.values(rows[0]).join(" | ")}.${fields}` : `No rows for the columns of ${v.label}.${fields}`;
       };
       const choose = (found, node) => {
         chosen = found;
@@ -485,7 +490,7 @@
         const look2 = button("Read it", "", () => {
           fill([], "");
           tell("One moment…");
-          ask(() => api("/explore", place()), (r) => {
+          ask(() => api("/explore", { ...place(), list: v.type === "list" }), (r) => {
             fill(r.choices.map((found) => ({ found, name: found.label, state: found.value })), r.silent ? "" : "There is no value in it.");
             if (r.silent) choose({ silent: true });
           });

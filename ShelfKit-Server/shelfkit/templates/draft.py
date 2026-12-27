@@ -35,33 +35,49 @@ Answer with one JSON object and nothing else (this replaces the answer format in
 Variables:
 - Read one in the layout as {{ data.<name> }}. Every data.<name> you read needs a variable, and
   every variable must be used. Names: small letters, digits and _, starting with a letter.
-- type is text, number, date (default "YYYY-MM-DD"), bool or choice (give "options").
+- type is text, number, date (default "YYYY-MM-DD"), bool or choice (give "options"), or one of these:
+  - list, for a menu, a timetable or an agenda: {"name": "menu", "type": "list", "columns": [{"name": "dish"},
+    {"name": "price"}], "default": [{"dish": "Soup", "price": "4.50"}]}. Read it with <repeat each="data.menu" as="m">
+    and {{ m.dish }}. It can be longer or shorter than your example, or empty.
+  - calc, a sum of variables above it: {"name": "per_kilo", "type": "calc", "expr": "price / grams * 1000"}.
+  - rule, words with a colour and icon that depend on a variable above it, so no conditions are needed in
+    the layout: {"name": "state", "type": "rule", "of": "stock", "cases": [{"op": "<", "value": 5, "text":
+    "Almost gone", "color": "red", "icon": "warning"}], "else": {"text": "In stock"}}. The first case that fits
+    counts. op is < <= > >= = != contains empty; a date is compared as days from today (0 = today). color is
+    black, red, yellow/red or white. Read data.state, data.state_color and data.state_icon (can be empty).
 - Whatever differs between tags is a variable. Fixed words, such as a heading, stay in the layout.
 - "default" is shown until somebody fills the variable in: give a realistic example value.
 - A value can be empty or longer than your example, and must still look neat: give every text
   that shows a variable fit="shrink" or fit="wrap" with lines, leave some room around it, and
   hide optional parts with if="data.<name>".
 - Only use the sharp text sizes and icon sizes from the reference, and one consistent margin.
-- Values are single: there are no lists, so no <repeat> or <chart> over data. There are no
-  picture files, so no <image>; use <icon>.
+- Only a list can be used in <repeat>. An <image> can only show a picture named under "pictures" below;
+  without one, use <icon>. A web address can be a <qr>.
+- A number can remember its last values, for a chart: give the variable "keep" (how many, 2 to 200) and
+  "every" (minutes between them: 15, 30, 60, 120, 180, 360, 720 or 1440), and read them as
+  data.<name>_history: <chart values="data.temp_history" labels="data.temp_times" h="60"/>. The chart moves on, and is sent
+  again, every time that much time has passed, so choose "every" as large as the request allows.
+- For a level, a percentage or progress use <bar> or <gauge>, and choose a style= that suits the subject.
 - Prices: {{ data.price | fixed:2 }}. Dates: {{ data.day | date:"%d %b" }}.
-- Do not use now or tag.battery: a label is only redrawn when a value changes. tag.alias is fine.
+- {{ data.day | relative }} gives "in 3 days" or "12 days ago". A label that uses this or now is redrawn once
+  a day, so never show the time of now, and do not use tag.battery. tag.alias is fine.
 
 The owner can give reference pictures and links. Take from them what the request is about: the
 facts of a product, or the look of a label. Rebuild that look with InkLayout's own elements in
-this display's size and colours; a picture itself cannot be put in a template.
+this display's size and colours; the owner adds a picture to a template by hand.
 
 When you change an existing template, keep the names of variables that stay (tags have values
 stored under them) and keep what the owner did not ask to change."""
 
 
-def _check(service, answer: dict, display: str) -> tuple[dict | None, list[str]]:
+def _check(service, answer: dict, display: str, body: dict) -> tuple[dict | None, list[str]]:
     """(draft, problems for the AI); no draft when the answer cannot be used at all."""
     draft = {"name": str(answer.get("name") or "").strip()[:60], "display": display,
              "layout": str(answer.get("layout") or "")}
     try:
         draft["variables"] = check_variables(answer.get("variables") or [])
-        _, problems = service.preview(draft)
+        # the other sizes and the pictures are the owner's: they are there while it is checked
+        _, problems = service.preview({**draft, **{k: body.get(k) for k in ("id", "layouts", "pictures")}})
     except TemplateError as exc:
         return None, [str(exc)]
     return draft, [f"{p['level']} at {p['at']}: {p['msg']}" for p in problems if p["level"] != "info"]
@@ -154,7 +170,10 @@ def _run(service, store, job: dict, prompt: str, display: str, body: dict,
         if orientation not in ("portrait", "landscape"):
             orientation = "landscape" if panel.width > panel.height else "portrait"
         system = (f"{RULES}\n\nThe label is {orientation}: write orientation=\"{orientation}\" on "
-                  f"<screen>.\n\n=== InkLayout reference ===\n"
+                  f"<screen>.\n\npictures: {', '.join(sorted(body.get('pictures') or [])[:20]) or 'none'}.\n\n"
+                  + ("The template also has a layout for other display sizes, which read the same variables: keep "
+                     "every variable.\n\n" if body.get("layouts") else "")
+                  + f"=== InkLayout reference ===\n"
                   + skill.skill_markdown(display, orientation))
         history = [{"role": m["role"], "content": str(m.get("content") or "")[:4000]}
                    for m in (body.get("history") or []) if isinstance(m, dict)
@@ -223,7 +242,7 @@ def _run(service, store, job: dict, prompt: str, display: str, body: dict,
                       "; ".join(f"\u201c{q}\u201d" for q in found_searches)[:400])
 
             answer = ai.parse_json(reply["text"])
-            draft, problems = _check(service, answer, display)
+            draft, problems = _check(service, answer, display, body)
             if draft:
                 job["draft"] = draft
                 job["summary"] = str(answer.get("summary") or "")[:500]

@@ -636,6 +636,82 @@ def test_links(tmp: Path) -> None:
     b.store.close()
 
 
+LINK_APP = """
+from shelfkit.inkservices import InkApp
+app = InkApp('tank', 'Tank', layout='layout.xml', spreads=True)
+app.config_field('level', 'Level', type='number', default=50, min=0, max=100, keep=4, every=60)
+app.config_field('mode', 'Mode', type='choice', default='a', options=[('a', 'Auto'), ('m', 'Manual')])
+app.config_field('on', 'On', type='toggle')
+
+@app.data
+def data(tag):
+    return {'level': tag.config['level'], 'past': tag.history('level'), 'on': tag.config['on']}
+"""
+
+
+def test_app_links(tmp: Path) -> None:
+    print("an app's setting that follows a value, as a template's field does")
+    folder = tmp / "apps" / "tank"
+    folder.mkdir(parents=True)
+    (folder / "app.py").write_text(LINK_APP, encoding="utf-8")
+    (folder / "layout.xml").write_text('<screen><gauge value="{{ data.level }}" label="{{ data.level }}"/>'
+                                       '<chart values="data.past" h="40"/><text if="data.on">ON</text></screen>',
+                                       encoding="utf-8")
+    states = lambda level, on="off": [entity("sensor.tank", level, friendly_name="Tank"),  # noqa: E731
+                                      entity("switch.pump", on), entity("sensor.mode", "Manual")]
+    b = Bench(tmp, states=states("72"))
+    host = b.app.inkhost
+    for h in ("0101", "0102", "0103"):
+        b.tag(h)
+        host.bind(h, "tank")
+        b.deliver(h)
+    b.home.save_ha({"url": "http://ha.local:8123", "token": "abc"})
+    b.home.save_options({"share_apps": ["tank"]})
+    link = {"template": "app:tank", "name": "level", "entity": "sensor.tank"}
+    check("a look before linking", b.home.look(link)["value"] in (72, "72"), b.home.look(link))
+    check("a setting it doesn't have", "no setting" in (refused(b.home.look, {**link, "name": "nope"}) or ""))
+    b.home.add_link(["0101"], link)
+    b.home.add_link(["0101"], {**link, "name": "mode", "entity": "sensor.mode"})
+    b.home.add_link(["0101"], {**link, "name": "on", "entity": "switch.pump"})
+    b.states = states("72", "on")
+    b.home.follow_links()
+    b.run()
+    got = host.settings_of("0101")
+    check("number, choice by its name and switch", (float(got["level"]), got["mode"], got["on"]) == (72, "m", True), got)
+    check("the tag gets a picture, another tag nothing", len(b.jobs("0101")) == 2 and len(b.jobs("0102")) == 1
+          and float(host.settings_of("0102")["level"]) == 50)
+    kept = host.store_of("tank").state("0101")["_history"]["level"]["points"]
+    check("and its history has the value", kept[-1][1] == 72, kept)
+    check("a set from outside is refused", "unlink" in (refused(b.home.set_values, "0101", {"level": 3}, "MQTT") or ""))
+    host.set_config("0101", {"level": 5, "mode": "a"})
+    got = host.settings_of("0101")
+    check("an old settings page can't change it either", (float(got["level"]), got["mode"]) == (72, "m"), got)
+    b.states = states("400")
+    b.home.follow_links()
+    view = b.home.links_view()["0101"]["level"]
+    check("out of its limits: the last value stays, and the page says why",
+          float(host.settings_of("0101")["level"]) == 72 and view["error"], view)
+
+    b.home.remove_link(["0101"], "level")
+    check("unlinked: it keeps the value and can be set", "level" not in b.home.links_view()["0101"]
+          and float(host.settings_of("0101")["level"]) == 72 and b.home.set_values("0101", {"level": 3}, "MQTT") is True)
+
+    check("two tags become a set", host.set_sets("tank", [["0102", "0103"]])["ok"])
+    b.home.add_link(["0103"], link)
+    check("a link of a set shows on all its tags", "level" in b.home.links_view()["0102"]
+          and "level" in b.home.links_view()["0103"])
+    b.states = states("33")
+    b.home.follow_links()
+    check("and fills the set's settings", float(host.settings_of("0102")["level"]) == 33
+          == float(host.settings_of("0103")["level"]))
+    b.home.remove_link(["0102"], "level")
+    check("either tag can end it", "0102" not in b.home.links_view() and "0103" not in b.home.links_view())
+    host.unbind("0101")
+    check("taking the app off ends its links", b.home.links_view() == {}, b.home.links_view())
+    b.home.close()
+    b.store.close()
+
+
 def test_other_links(tmp: Path) -> None:
     print("a field that follows an MQTT topic or a web address")
     value = {"state": {"temp": 21.44, "open": True}, "list": [{"n": "a"}, {"n": None}]}
@@ -966,7 +1042,7 @@ def test_http(tmp: Path) -> None:
 
 def main() -> int:
     tests = [test_store, test_discovery, test_forgotten_while_away, test_set, test_events, test_apps, test_links,
-             test_other_links, test_webhooks, test_delivery,
+             test_app_links, test_other_links, test_webhooks, test_delivery,
              test_restart, test_secrets, test_http]
     test_pacer()
     test_values()

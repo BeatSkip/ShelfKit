@@ -4,7 +4,7 @@ These work separately. All are set up under **Settings › Smart home**, and all
 
 | You want | Use | Needs |
 |---|---|---|
-| A sensor's value on a tag | **Link** a template field | Home Assistant's address and a token, an MQTT broker, or a web address with data |
+| A sensor's value on a tag | **Link** a template field or an app's setting | Home Assistant's address and a token, an MQTT broker, or a web address with data |
 | Tags in your smart home: battery alerts, react to a tap, set a tag from an automation | **MQTT devices** | An MQTT broker, such as Home Assistant's Mosquitto add-on |
 
 | ShelfKit and another program (n8n, a shop, a script) calling each other | **Webhooks** | Nothing else |
@@ -17,7 +17,17 @@ These work separately. All are set up under **Settings › Smart home**, and all
 3. Open a tag's **Template** and press **Link** under a field. Search the entity, pick its state or an attribute, choose the rounding, **Apply**.
 
 ShelfKit looks once a minute, and right after a tap. If Home Assistant is away, the tag keeps its last value; after an hour that is in the Logs.
-A linked field can't be typed in or set over MQTT until you unlink it. Another template or an app on the tag ends its links.
+A linked field can't be typed in or set over MQTT until you unlink it. Another template or an app on the tag ends its links, except when
+the tag has a schedule: then the templates in it keep theirs, and go on following while they are not showing.
+
+**A list** ([templates.md](templates.md)) follows a JSON list: pick the list itself, and its columns are filled from the fields of each row.
+
+An app's settings link the same way: **Link** under a setting on the app's page. The value must fit the setting (its limits,
+its choices), or the last one stays and the page says why. In a set of tags the link counts for the whole set.
+
+**A chart of a linked value.** Set **Remember values** on a number of a template and draw `<chart values="data.temp_history" h="60"/>`.
+An app does it with `keep=` on a setting, or `tag.keep()`. The history starts when you switch it on; nothing is read back from Home Assistant.
+Each step moves the chart on, and that is a new picture when it looks different: hourly is up to 24 a day, so choose the longest step that will do.
 
 ### From an MQTT topic or a web address
 
@@ -157,4 +167,4 @@ A tag keeps its place in Home Assistant when you change its alias or its id. Aft
 ## In the code
 
 `ShelfKit-Server/shelfkit/integrations/` (start at `service.py`), `static/integrations.js`, `tests/integrations_test.py`. The API is listed in `integrations/web.py`.
-Why it is built this way, and what may follow (links for app settings): [the plan](plans/2026-12-25-integrations.md).
+Why it is built this way, and what may follow: [the plan](plans/2026-12-25-integrations.md).

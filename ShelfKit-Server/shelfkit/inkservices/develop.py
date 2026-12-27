@@ -409,6 +409,9 @@ HOW AN APP RUNS (the host, shelfkit/inkservices/host.py)
   colors). In a layout: tag.screen_number (from 1) and tag.screen_count. Say on a tag that there is
   more on the next one, and keep content from moving between tags without need: each move is a
   picture and costs battery. Add this only when asked, or when there is a list that can be long.
+- tag.keep("temp", value, points=24, every=60) in a timer or button remembers the last 24 values, an hour
+  apart; tag.history("temp") in @app.data gives them for <chart values="data.temps"/>, and tag.history_times("temp") its labels. A number setting
+  with config_field(..., keep=24, every=60) does the same: tag.history(key). Each step can cost a picture.
 - tag.data: this tag's state (a dict, JSON-serialisable values only), saved by the host after
   every callback. tag.shared: one dict shared by every tag running the app. tag.config: the
   owner's settings for this tag: strings, except a toggle (True or False). Declare them with

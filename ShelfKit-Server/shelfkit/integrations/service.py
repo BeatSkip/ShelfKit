@@ -26,7 +26,7 @@ from collections import deque
 from urllib.parse import urlparse
 
 from ..inkservices.screen import AppError
-from ..templates.service import TemplateError, data_of
+from ..templates.variables import WORKED_OUT, TemplateError, check_value, data_of
 from . import discovery, mqtt, sources, webhooks
 from .homeassistant import HomeAssistant, SourceError, clean_url, search, title, value_for
 from .pacer import Pacer
@@ -35,6 +35,7 @@ SETTING, DEVICES = "integrations", "integrations.devices"
 DEFAULT_MQTT = {"enabled": False, "host": "", "port": 1883, "tls": False, "username": "",
                 "password": "", "prefix": "shelfkit", "discovery_prefix": "homeassistant"}
 SYNC_S = 10.0             # a silent tag makes no event, so look again this often
+APP = "app:"              # a link of an app's setting has "app:<id>" where a template has its id
 LINKS_S = 60.0
 LINK_WARN_S = 3600.0      # how long a link may fail before it is news
 URL_RETRY_S = 300.0       # a web address that failed is tried again after this
@@ -283,7 +284,7 @@ class Integrations:
     # ── the worker ─────────────────────────────────────────────────────────
     def _work(self) -> None:
         self._guard(self._catch_up)
-        next_sync = 0.0
+        next_sync = next_step = 0.0
         while not self._stop.is_set():
             self._wake.wait(1.0)
             self._wake.clear()
@@ -296,6 +297,9 @@ class Integrations:
                 self._guard(self.watch_tags)
                 self._guard(self.sync)
                 next_sync = time.monotonic() + SYNC_S
+            if time.monotonic() >= next_step:
+                self._guard(self.step_charts)
+                next_step = time.monotonic() + 60.0
             self._guard(self.draw_due)
 
     def _guard(self, fn, *args) -> None:
@@ -336,6 +340,13 @@ class Integrations:
             if t and t["rev"] == row["rev"] and any(v["source"] != "manual" for v in row["values"].values()):
                 self.app.templates.redraw(row["hex_id"], only_over=f"template-{row['hex_id']}-")
 
+    def step_charts(self) -> None:
+        """What the clock changes: schedules, charts of the last hours, and words like "in 3 days"."""
+        for hex_id, error in self.app.templates.run_schedules():
+            self._complain(hex_id, f"its schedule: {error}")
+        for hex_id in self.app.templates.moved_on() + (self.app.inkhost.moved_on() if self.app.inkhost else []):
+            self.pacer.want(hex_id)
+
     def draw_due(self) -> None:
         for hex_id in self.pacer.take(self.app.picture_waiting):
             if self.store.tag_template(hex_id):
@@ -361,19 +372,20 @@ class Integrations:
         if app is None:
             return None
         settings, readings = host.settings_of(hex_id), host.readings(hex_id)
+        linked = {link["name"] for link in self._links_of(hex_id)}      # those are not set from outside
         return {"id": app.id,
                 "sensors": [{**s.as_dict(), "value": readings.get(s.id)} for s in app.sensors],
                 "events": [{"id": i, "label": label} for i, label in app.events.items()],
                 "controls": [c.as_dict() for c in app.controls if _LEAF.fullmatch(c.id)],
                 "settings": [{**f.as_dict(), "value": settings.get(f.key)} for f in app.config_fields
-                             if _LEAF.fullmatch(f.key)]}
+                             if _LEAF.fullmatch(f.key) and f.key not in linked]}
 
     def _tags(self) -> dict[str, dict]:
         """{uid: everything discovery.py wants to know}"""
         templates = {t["id"]: t for t in self.store.templates()}
         shown = {r["hex_id"]: r for r in self.store.tag_templates()}
         bound = {b["hex_id"]: b for b in self.store.app_bindings()}
-        linked = {(link["hex_id"], link["name"]) for link in self.store.links()}
+        linked = {(link["hex_id"], link["name"]) for link in self.store.links() if link["shown"]}
         uids = {row["hex_id"]: row["uid"] for row in self.store.tags()}
         names, out = self._apps(), {}
         for hex_id, facts in self.app.tag_facts().items():
@@ -393,7 +405,7 @@ class Integrations:
                 if share:
                     data = data_of(t["variables"], row["values"])
                     tag["fields"] = [{**v, "value": data[v["name"]], "linked": (hex_id, v["name"]) in linked}
-                                     for v in t["variables"]]
+                                     for v in t["variables"] if v["type"] not in (*WORKED_OUT, "list")]
             elif app:
                 share = app["app_id"] in self.cfg["share_apps"]
                 # the picture may still be the previous app's, which may not be shared
@@ -514,14 +526,17 @@ class Integrations:
         """Set template fields or an app's settings from outside. The picture follows when the
         pacer allows it."""
         row = self.store.tag_template(hex_id)
-        if row is None and self.store.app_binding(hex_id):
-            return self._set_app(hex_id, values, source, urgent)
         if row and row["template_id"] in self.cfg["hide_templates"]:
             raise IntegrationError("its template is not shared with the smart home")
-        linked = {link["name"]: link["source"] for link in self.store.links() if link["hex_id"] == hex_id}
+        of_app = row is None and self.store.app_binding(hex_id) is not None
+        if of_app:
+            self._shared_app(hex_id)
+        linked = {link["name"]: link["source"] for link in self._links_of(hex_id)}
         taken = sorted(set(linked) & set(values))
         if taken:
             raise IntegrationError(f"{', '.join(taken)} follows {linked[taken[0]]['title']}: unlink it first")
+        if of_app:
+            return self._set_app(hex_id, values, source, urgent)
         changed = self.app.templates.store_values(hex_id, values, source)
         if changed:
             self.pacer.want(hex_id, urgent)
@@ -541,18 +556,7 @@ class Integrations:
         return app
 
     def _set_app(self, hex_id: str, values: dict, source: str, urgent: bool) -> bool:
-        app, clean = self._shared_app(hex_id), {}
-        fields = {f.key: f for f in app.config_fields}
-        for key, value in values.items():
-            field = fields.get(key)
-            if isinstance(value, (dict, list)):
-                raise IntegrationError(f"{key} is one value, not a list or object")
-            if field and field.type == "choice":     # a select sends the name, not the value
-                names = {name: v for v, name in discovery.option_names(field.options).items()}
-                value = names.get(str(value), value)
-            elif field and field.type == "time" and re.fullmatch(r"\d{1,2}:\d{2}:\d{2}", str(value)):
-                value = str(value)[:-3]              # Home Assistant's own way to write a time
-            clean[key] = value
+        clean = self._for_app(self._shared_app(hex_id), values)
         try:
             changed = self.app.inkhost.change_config(hex_id, clean)
         except ValueError as exc:
@@ -562,6 +566,33 @@ class Integrations:
             self.pacer.want(hex_id, urgent)
             self._wake.set()
         return changed
+
+    @staticmethod
+    def _for_app(app, values: dict) -> dict:
+        """Values from elsewhere as the app's settings are written."""
+        fields, clean = {f.key: f for f in app.config_fields}, {}
+        for key, value in values.items():
+            field = fields.get(key)
+            if isinstance(value, (dict, list)):
+                raise IntegrationError(f"{key} is one value, not a list or object")
+            if field and field.type == "choice":     # a select sends the name, not the value
+                names = {name: v for v, name in discovery.option_names(field.options).items()}
+                value = names.get(str(value), value)
+            elif field and field.type == "time" and re.fullmatch(r"\d{1,2}:\d{2}:\d{2}", str(value)):
+                value = str(value)[:-3]              # Home Assistant's own way to write a time
+            elif isinstance(value, float) and value.is_integer():
+                value = int(value)
+            clean[key] = value
+        return clean
+
+    def _members(self, hex_id: str) -> list[str]:
+        """The tags that share this one's settings: its set, the first tag first."""
+        binding, host = self.store.app_binding(hex_id), self.app.inkhost
+        return host._set_of(binding["app_id"], hex_id)[1] if binding and host else [hex_id]
+
+    def _links_of(self, hex_id: str) -> list[dict]:
+        mine = self._members(hex_id)
+        return [link for link in self.store.links() if link["hex_id"] in mine and link["shown"]]
 
     def do(self, hex_id: str, action: str, text: str = "") -> None:
         """Press a button of the tag's app, or send it a text."""
@@ -808,7 +839,8 @@ class Integrations:
         return value
 
     def explore(self, body: dict) -> dict:
-        """What a topic or web address holds now, to choose from: {choices, silent}."""
+        """What a topic or web address holds now, to choose from: {choices, silent}. `list`: its
+        lists, for a list variable."""
         source = self._source({**body, "path": None})
         if source.get("kind") not in ("mqtt", "url"):
             raise IntegrationError("a topic or a web address")
@@ -821,7 +853,7 @@ class Integrations:
                 value = self._web(source, 30.0)
         except SourceError as exc:
             raise IntegrationError(str(exc)) from None
-        return {"choices": sources.choices(value), "silent": False}
+        return {"choices": sources.choices(value, bool(body.get("list"))), "silent": False}
 
     def _read_source(self, source: dict, var: dict, max_age: float, wait_s: float = 0.0):
         """What the field gets from a topic or web address. None: a topic that said nothing yet."""
@@ -831,7 +863,7 @@ class Integrations:
                 return None
         else:
             value = self._web(source, max_age)
-        return value_for({"state": sources.pick(value, source["path"])}, source, var)
+        return value_for({"state": sources.pick(value, source["path"], var["type"] == "list")}, source, var)
 
     def _states(self, max_age: float) -> dict[str, dict]:
         cfg = self.cfg["ha"]
@@ -843,30 +875,56 @@ class Integrations:
         except SourceError as exc:
             raise IntegrationError(str(exc)) from None
 
+    def _field(self, app_id: str, name) -> tuple:
+        """(app, setting) of an app that is loaded."""
+        item = self.app.inkhost.loaded.get(app_id) if self.app.inkhost else None
+        app = item.app if item else None
+        field = next((f for f in app.config_fields if f.key == name), None) if app else None
+        if field is None:
+            raise IntegrationError(f"this app has no setting {name!r}" if app else "the app is not loaded")
+        return app, field
+
     def _variable(self, template_id, name) -> dict:
+        """What a link can fill: a template's variable, or an app's setting ("app:<id>") as if it were one."""
+        if str(template_id).startswith(APP):
+            _, f = self._field(str(template_id)[len(APP):], name)
+            return {"name": f.key, "label": f.label, "options": [v for v, _ in f.options],
+                    "type": {"toggle": "bool", "time": "text"}.get(f.type, f.type)}
         t = self.app.templates.get(template_id)
         var = next((v for v in t["variables"] if v["name"] == name), None)
         if var is None:
             raise IntegrationError(f"this template has no variable {name!r}")
+        if var["type"] in WORKED_OUT:
+            raise IntegrationError(f"{var['label']} is worked out from other variables, so it can't be linked")
         return var
+
+    def _fits(self, template_id, var: dict, value):
+        """The value as the variable or setting stores it, or why it can't."""
+        if not str(template_id).startswith(APP):
+            return check_value(var, value)
+        app, field = self._field(str(template_id)[len(APP):], var["name"])
+        try:
+            return field.clean(self._for_app(app, {field.key: value})[field.key])
+        except ValueError as exc:
+            raise IntegrationError(str(exc)) from None
 
     def look(self, body: dict) -> dict:
         """What a link would give right now: {value, title}. Saves nothing."""
+        of = body.get("template")
         source, var = self._source(body), self._variable(body.get("template"), body.get("name"))
-        from ..templates.service import check_value
         if source.get("kind"):
             try:
                 value = self._read_source(source, var, 30.0, PEEK_S)
             except SourceError as exc:
                 raise IntegrationError(str(exc)) from None
-            return {"value": None if value is None else check_value(var, value), "title": source["title"],
+            return {"value": None if value is None else self._fits(of, var, value), "title": source["title"],
                     "source": self._public(source)}
         try:
             state = self._states(30.0).get(source["entity"])
             value = value_for(state, source, var)
         except SourceError as exc:
             raise IntegrationError(str(exc)) from None
-        return {"value": check_value(var, value), "title": title(state), "source": source}
+        return {"value": self._fits(of, var, value), "title": title(state), "source": source}
 
     @staticmethod
     def _public(source: dict) -> dict:
@@ -882,31 +940,37 @@ class Integrations:
             if source.get("kind") == "mqtt":
                 self._message(source["topic"])
             elif source.get("kind") == "url":
-                sources.pick(self._web(source, 30.0), source["path"])
+                sources.pick(self._web(source, 30.0), source["path"], True)     # one value or a list: see below
             else:
                 state = self._states(30.0).get(source["entity"])
                 if state is None:
                     raise SourceError(f"Home Assistant has no {source['entity']}")
         except SourceError as exc:
             raise IntegrationError(str(exc)) from None
-        rows = {}
+        owners = {}
         for hex_id in hexes:                     # all of them or none
-            rows[hex_id] = self.store.tag_template(hex_id)
-            if rows[hex_id] is None:
-                raise IntegrationError(f"tag {hex_id} shows no template")
-            self._variable(rows[hex_id]["template_id"], name)
+            row, binding = self.store.tag_template(hex_id), self.store.app_binding(hex_id)
+            if row is None and binding is None:
+                raise IntegrationError(f"tag {hex_id} shows no template and runs no app")
+            owner = row["template_id"] if row else APP + binding["app_id"]
+            self._variable(owner, name)
+            owners[hex_id if row else self._members(hex_id)[0]] = owner
         if state is not None:
             source["title"] = title(state)[:80]
-        for hex_id, row in rows.items():
-            self.store.put_link(hex_id, name, row["template_id"], source)
+        for hex_id, owner in owners.items():
+            for other in self._members(hex_id):  # from before they were a set
+                self.store.drop_link(other, name, owner)
+            self.store.put_link(hex_id, name, owner, source)
             self.link_state.pop((hex_id, name), None)
         self._follow_now()
         self.changed()
 
     def remove_link(self, hexes: list[str], name: str) -> None:
         """The field keeps its last value and can be typed in again."""
-        for hex_id in hexes:
-            self.store.drop_link(hex_id, name)
+        for hex_id in dict.fromkeys(m for h in hexes for m in self._members(h)):
+            for link in self.store.links():
+                if (link["hex_id"], link["name"], link["shown"]) == (hex_id, name, True):
+                    self.store.drop_link(hex_id, name, link["template_id"])
             self.link_state.pop((hex_id, name), None)
         self.changed()
 
@@ -924,7 +988,8 @@ class Integrations:
 
     def follow_links(self, ha: bool = True) -> None:
         """`ha` False: only topics and web addresses, because one of them has news."""
-        links = [link for link in self.store.links() if ha or link["source"].get("kind")]
+        links = [link for link in self.store.links() if (ha or link["source"].get("kind"))
+                 and (link["shown"] or not link["template_id"].startswith(APP))]      # an app reads it when it is back
         if not links:
             return
         states, problem = {}, None
@@ -936,25 +1001,39 @@ class Integrations:
         templates = {t["id"]: {v["name"]: v for v in t["variables"]} for t in self.store.templates()}
         for link in links:
             hex_id, name, source = link["hex_id"], link["name"], link["source"]
-            var = templates.get(link["template_id"], {}).get(name)
+            of_app = link["template_id"].startswith(APP)
+            try:
+                var = (self._variable(link["template_id"], name) if of_app
+                       else templates.get(link["template_id"], {}).get(name))
+            except IntegrationError:
+                var = None
             kind = source.get("kind")
             error, quiet = None if kind else problem, False
             if var is None:
-                error = "the template no longer has this field"
+                error = (f"the {'app is off or' if of_app else 'template'} no longer has this "
+                         f"{'setting' if of_app else 'field'}")
             elif error is None:
                 try:
                     value = (self._read_source(source, var, source.get("every_min", 0) * 60 - 5)
                              if kind else value_for(states.get(source["entity"]), source, var))
                     if value is None:            # a topic may well be silent for days
                         error, quiet = "waiting for its first message", True
-                    elif self.app.templates.store_values(
-                            hex_id, {name: value}, f"{'MQTT' if kind == 'mqtt' else 'Web' if kind else 'Home Assistant'}"
-                                                   f": {source['title']}"):
-                        self.pacer.want(hex_id, source["urgent"])
+                    elif self._follow_one(hex_id, link["template_id"], name, value, "MQTT" if kind == "mqtt"
+                                          else "Web" if kind else "Home Assistant", source["title"]):
+                        for member in () if not link["shown"] else self._members(hex_id) if of_app else [hex_id]:
+                            self.pacer.want(member, source["urgent"])
                         self.changed()
-                except (SourceError, TemplateError) as exc:
+                except (SourceError, TemplateError, AppError, ValueError) as exc:
                     error = str(exc)
-            self._link_result((hex_id, name), source, error, quiet)
+            if link["shown"]:
+                self._link_result((hex_id, name), source, error, quiet)
+
+    def _follow_one(self, hex_id: str, owner: str, name: str, value, via: str, title_: str) -> bool:
+        """Store what a link read. -> whether it is new"""
+        if owner.startswith(APP):
+            app, _ = self._field(owner[len(APP):], name)
+            return self.app.inkhost.change_config(hex_id, self._for_app(app, {name: value}))
+        return self.app.templates.store_values(hex_id, {name: value}, f"{via}: {title_}", owner)
 
     def _link_result(self, key: tuple[str, str], source: dict, error: str | None, quiet: bool = False) -> None:
         now = time.time()
@@ -974,9 +1053,12 @@ class Integrations:
         """{tag: {field: {entity, title, ..., ok_at, error}}}"""
         out: dict[str, dict] = {}
         for link in self.store.links():
+            if not link["shown"]:
+                continue
             state = self.link_state.get((link["hex_id"], link["name"])) or {}
-            out.setdefault(link["hex_id"], {})[link["name"]] = {
-                **self._public(link["source"]), "ok_at": state.get("ok_at"), "error": state.get("error")}
+            shown = {**self._public(link["source"]), "ok_at": state.get("ok_at"), "error": state.get("error")}
+            for hex_id in self._members(link["hex_id"]) if link["template_id"].startswith(APP) else [link["hex_id"]]:
+                out.setdefault(hex_id, {})[link["name"]] = shown
         return out
 
     # ── for the page ───────────────────────────────────────────────────────

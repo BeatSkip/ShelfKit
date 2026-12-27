@@ -57,13 +57,15 @@ The other fields:
 
 ## Templates (JSON)
 
-Label layouts with variables, filled in per tag (`shelfkit/templates/`). They are not apps, but share the layout language, the push queue and the rule that a tag's screen has one owner.
+Label layouts with variables, filled in per tag (`shelfkit/templates/`). They are not apps, but share the layout language, the push queue and the rule that a tag's screen has one owner. Variable types are `text number date bool choice list calc rule` (`templates/variables.py`); for the owner: `Documentation/templates.md`.
 
 | Route | Body | Does |
 |---|---|---|
-| `GET /api/templates` | | `{templates: [{id, name, display, layout, variables, rev, tags, stale}], tags: {hex: {template, values, stale}}, displays, apps, ai, links}` |
-| `POST /api/templates/render` | `{display, layout, variables, id?, values?, tag?}` | A PNG (base64) and diagnostics of a saved or unsaved template |
-| `POST /api/templates/save` | `{id?, rev?, name, display, layout, variables}` | Creates or changes one. Sends nothing to tags: they become `stale` |
+| `GET /api/templates` | | `{templates: [{id, name, display, layout, layouts, pictures, variables, rev, tags, stale}], tags: {hex: {template, values, stale}}, displays, apps, app_names, schedules, kept, icons, ai, links}` |
+| `POST /api/templates/render` | `{display, layout, variables, pictures?, id?, values?, tag?}` | A PNG (base64) and diagnostics of a saved or unsaved template |
+| `POST /api/templates/save` | `{id?, rev?, name, display, layout, layouts?: {display: xml}, pictures?: {name: base64 or true}, variables}` | Creates or changes one. Sends nothing to tags: they become `stale`. `true` keeps a saved picture |
+| `GET /api/templates/picture?id=&name=` | | One picture, as PNG |
+| `POST /api/templates/schedule` | `{tags, steps: [{days: [0..6], at: "07:00", show: "<template id>" or "app:<id>"}]}` | What the tags show by day (0 = Monday) and time; no steps = no schedule |
 | `POST /api/templates/apply` | `{tags, id, values?, source?}` | Shows it on these tags, and stops the app they ran |
 | `POST /api/templates/values` | `{tags, values, source?}` | **The way in for integrations**: sets variables on tags that show a template (`null` = back to the default) |
 | `POST /api/tags/add` | `{id, lock}` | a tag nearby becomes ours, and is locked if it can be; `/api/tags/ignore` `{id}`: not ours |

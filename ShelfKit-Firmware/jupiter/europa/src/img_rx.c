@@ -317,17 +317,17 @@ static void on_end(void)
         if (!tk_img_ok()) {
             last_st = SM_IMG_ST_BROKEN;     /* not the picture our server sent */
             last_ds = 0;
-        } else if (epd_partial && (!glass_ok || next_bw != glass_bw || part_red != glass_red)) {
+        } else if (epd_partial == 1 && (!glass_ok || next_bw != glass_bw || part_red != glass_red)) {
             log_puts("img partial: not over this picture\r\n");
             last_st = SM_IMG_ST_BASE;
             last_ds = 0;
             img_report = 1;
         } else {
-            if (epd_partial) {          /* plane 1 was the new black/white one */
+            if (epd_partial == 1) {     /* plane 1 was the new black/white one */
                 next_bw = next_red;
                 next_red = part_red;
             }
-            next_ok = 1;
+            next_ok = epd_partial != 2;     /* greys have no checksum: the next one is a full refresh */
             refresh_start();
         }
     } else {
@@ -423,6 +423,13 @@ uint8_t img_rx_data(const uint8_t __xdata *payload, uint8_t len)
         if (len == SM_IMG_PARTIAL_LEN && payload[1] == SM_IMG_PARTIAL) {
             epd_partial = 1;
             part_red = (uint16_t)payload[2] | ((uint16_t)payload[3] << 8);
+        }
+#endif
+#ifdef SHELF_GREY_TEST
+        if (len == SM_IMG_GREY_LEN && payload[1] == SM_IMG_GREY) {
+            epd_partial = 2;
+            for (n = 0; n < sizeof(epd_wave); n++)
+                epd_wave[n] = payload[2 + n];
         }
 #endif
         on_begin();

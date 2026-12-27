@@ -328,7 +328,8 @@ def handle_post(handler, path: str) -> bool:
     if result.get("ok") and getattr(handler.app, "integrations", None) is not None:
         handler.app.integrations.pressed(tag, action)
     if not result.get("ok"):
-        message, kind = result.get("error") or "that did not work", "err"
+        # an app refuses what was typed with raise ValueError("..."): the phone needs only the words
+        message, kind = (result.get("error") or "that did not work").removeprefix("ValueError: "), "err"
     elif result.get("pushed"):
         message, kind = f"Done. {POLL_NOTE}", "ok"
     else:

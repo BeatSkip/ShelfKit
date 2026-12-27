@@ -43,7 +43,7 @@ server takes one heard by a hub on the US band for a Callisto.
 
 - Hub and tags must be on the same band: a hub on the EU band never hears a US tag.
 - The panel's init and refresh differ from the Z39 (`panels/e2213js0.h`): soft reset,
-  temperature, PSR `CF 8D`, and power on (`0x04`) only after the planes, just before `0x12`. The
+  temperature (the chip's own reading, 0 to 40 °C; 25 °C fixed up to build 94), PSR `CF 8D`, and power on (`0x04`) only after the planes, just before `0x12`. The
   first power-up after boot can hold BUSY low for a while; `epd_open()` waits for ready first.
 - Tag ids are random on first boot and the entropy is weak: two of our boards both came up as
   2AEA. Check a new tag's id against the fleet.

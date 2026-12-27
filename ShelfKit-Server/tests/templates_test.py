@@ -103,7 +103,7 @@ def test_variables() -> None:
     check("what a layout reads", variables_read(LAYOUT) == {"product", "price", "sale"})
     check("text that only looks like a variable is not one",
           variables_read("<text>data.nope {{ 'data.no' }}</text>") == set())
-    problems = " ".join(p["msg"] for p in variable_problems(LAYOUT, got[:2] + [{"name": "extra"}]))
+    problems = " ".join(p["msg"] for p in variable_problems([LAYOUT], got[:2] + [{"name": "extra"}]))
     check("names on one side only are reported", "data.sale" in problems and "extra" in problems, problems)
     r = inklayout.render("<screen><text>{{ data.p | fixed:2 }}</text></screen>", {"p": 2.5})
     check("fixed:2 keeps the zero of a price", "'2.50'" in r.boxes, r.boxes)
@@ -192,6 +192,60 @@ def test_service(tmp: Path) -> None:
                           "layout": LAYOUT.replace("<screen", '<screen orientation="landscape"')})
     check('the 7.4" panel works too', big.service.apply(["0201"], t["id"], {})["0201"]["pushed"])
     big.store.close()
+
+
+def test_history(tmp: Path) -> None:
+    print("a number that remembers its last values")
+    from types import SimpleNamespace
+
+    from shelfkit import series
+    from shelfkit.templates import service as service_mod
+
+    hour, t0 = 3600.0, 1_800_000_000.0
+    p = series.add(None, 1, t0, 4, 60)
+    p = series.add(p, 2, t0 + 1, 4, 60)
+    check("within a step the newest counts", series.read(p, t0, 4, 60) == [None, None, None, 2], p)
+    p = series.add(p, 5, t0 + 2 * hour, 4, 60)
+    check("a step without news has the value before it", series.read(p, t0 + 3 * hour, 4, 60) == [2, 2, 5, 5], p)
+    check("long silence keeps the last value", series.read(p, t0 + 90 * hour, 4, 60) == [5] * 4)
+    for i in range(50):
+        p = series.add(p, i, t0 + (3 + i) * hour, 4, 60)
+    check("it does not grow", len(p) <= 5, len(p))
+
+    var = {"name": "t", "type": "number", "default": 20, "keep": 4, "every": 60}
+    check("kept with the variable", (check_variables([var])[0]["keep"], check_variables([var])[0]["every"]) == (4, 60))
+    check("not for text, nor when it is off", "keep" not in check_variables([{**var, "type": "text", "default": ""}])[0]
+          and "keep" not in check_variables([{**var, "keep": 0}])[0])
+    for bad in ({"keep": 1}, {"keep": 9999}, {"every": 1}, {"keep": "x"}):
+        check(f"refused: {bad}", refused(check_variables, [{**var, **bad}]) is not None)
+    check("a variable can't have the name of a history", refused(check_variables, [var, {"name": "t_history"}]))
+    layout = '<screen><chart values="data.t_history" h="60"/></screen>'
+    check("reading the history is using the variable", variable_problems([layout], check_variables([var])) == [],
+          variable_problems([layout], check_variables([var])))
+
+    b = Bench(tmp / "history")
+    s, now, real = b.service, [t0], service_mod.time
+    service_mod.time = SimpleNamespace(time=lambda: now[0])
+    try:
+        t = s.save({"name": "Chart", "display": EUROPA, "layout": layout, "variables": [var]})
+        s.apply(["0101"], t["id"], {"t": 1})
+        for v in (4, 2):
+            now[0] += hour
+            s.set_values(["0101"], {"t": v})
+        past = lambda: service_mod.layout_data(t["variables"], b.store.tag_template("0101")["values"], now[0])["t_history"]  # noqa: E731
+        check("each new value is remembered", past() == [None, 1, 4, 2], past())
+        check("nothing to redraw in the same step", s.moved_on() in ([], ["0101"]) and s.moved_on() == [])
+        now[0] += hour
+        check("time alone moves the chart on, once", (s.moved_on(), s.moved_on(), past()) == (["0101"], [], [1, 4, 2, 2]))
+        s.set_values(["0101"], {"t": None})
+        check("back to the default forgets it", past() == [None] * 4, past())
+        s.set_values(["0101"], {"t": 3})
+        now[0] += hour
+        b.on_tag["0101"] = "service-0101.png"
+        check("a picture put over it is left alone", s.moved_on() == [])
+    finally:
+        service_mod.time = real
+        b.store.close()
 
 
 def test_sharp(tmp: Path) -> None:
@@ -393,6 +447,7 @@ def main() -> int:
         tmp = Path(folder)
         test_variables()
         test_service(tmp)
+        test_history(tmp)
         test_sharp(tmp)
         test_migration(tmp)
         test_ai(tmp)

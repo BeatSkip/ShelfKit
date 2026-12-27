@@ -8,13 +8,17 @@ Same style as smoke.py: no pytest, exit code 0 = everything passed.
 
 from __future__ import annotations
 
+import hashlib
+import io
 import sys
 import tempfile
+from datetime import datetime
 from pathlib import Path
 
 SERVER = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SERVER))
 
+from PIL import Image  # noqa: E402
 from shelfkit.inklayout import render  # noqa: E402
 
 FAILED: list[str] = []
@@ -176,8 +180,140 @@ def test_data() -> None:
     r = render('<screen><text>{{ tag.alias }} {{ now | time:"%H" }}</text></screen>',
                tag={"hex_id": "0101", "alias": "Shelf"})
     check("tag and now in context", "Shelf" in r.boxes, r.boxes)
-    r = render('<screen><text>{{ data.n + 1 }}</text></screen>', data={"n": 1})
-    check("bad expression is reported", not r.ok and "data.n + 1" in msgs(r, "error"), msgs(r))
+    r = render('<screen><text>{{ data.n ~ 1 }}</text></screen>', data={"n": 1})
+    check("bad expression is reported", not r.ok and "data.n ~ 1" in msgs(r, "error"), msgs(r))
+
+
+def test_gauges() -> None:
+    print("gauges, and red past a limit")
+    red, black = (255, 0, 0), (0, 0, 0)
+
+    def ink(attrs: str, data=None, tag_="gauge") -> tuple[int, int, object]:
+        r = render(f'<screen padding="4"><{tag_} {attrs}/></screen>', data=data or {})
+        px = list(r.image.getdata())
+        return px.count(black), px.count(red), r
+
+    empty, half, full = (ink(f'value="{v}" w="100"')[0] for v in (0, 50, 100))
+    check("half circle: fuller is blacker", empty < half < full, (empty, half, full))
+    check("half way is half", abs((half - empty) - (full - half)) < 0.15 * (full - empty), (empty, half, full))
+    empty, half, full = (ink(f'type="ring" value="{v}" w="80"')[0] for v in (0, 50, 100))
+    check("so does a ring", empty < half < full, (empty, half, full))
+    check("past its ends it stays inside", ink('value="900" w="100"')[0] == ink('value="100" w="100"')[0]
+          and ink('value="-5" w="100"')[0] == ink('value="0" w="100"')[0])
+    check("another scale", ink('value="5" min="0" max="10" w="100"')[0] == ink('value="50" w="100"')[0])
+    for tag_, size in (("gauge", 'w="100" style="solid"'), ("bar", 'h="12"')):
+        reds = [ink(f'value="{v}" {limit} {size}', tag_=tag_)[1] > 0 for v, limit in
+                ((79, 'red-from="80"'), (80, 'red-from="80"'), (20, 'red-below="20"'), (19, 'red-below="20"'))]
+        check(f"{tag_}: red from, and below, a limit", reds == [False, True, False, True], reds)
+    r = ink('value="{{ data.v }}" label="{{ data.v }}%" axis="full" w="120"', {"v": 72})[2]
+    check("a value and label from data", r.ok and not [d for d in r.diagnostics if d["level"] == "warn"], msgs(r))
+    check("a forgotten {{ }} is explained", "{{ data.v }}" in msgs(ink('value="data.v"', {"v": 1})[2], "error"))
+    r = ink('value="{{ data.v }}" w="100"', {"v": ""})[2]
+    check("no value yet is an empty gauge, not a broken screen", r.ok, msgs(r))
+    r = ink('type="round" value="1"')[2]
+    check("an unknown type is reported", bool(r.diagnostics), msgs(r))
+    check("only the panel's colours", colours(ink('value="60" red-from="50" label="60" w="100"')[2].image) <= PALETTE)
+    r = render('<screen><chart values="data.h" h="40"/></screen>', data={"h": [None, None, 3, 5]})
+    check("a chart with nothing yet at its start", r.ok, msgs(r))
+
+
+def test_styles() -> None:
+    print("the looks of gauges, bars and charts")
+    from shelfkit.inklayout import widgets
+    red, black = (255, 0, 0), (0, 0, 0)
+
+    def ink(body: str, colour=black, **data) -> int:
+        r = render(f'<screen padding="4">{body}</screen>', data=data)
+        bad = [d for d in r.diagnostics if d["level"] != "info"]
+        check(f"clean: {body[:70]}", not bad and colours(r.image) <= PALETTE, bad) if bad else None
+        return list(r.image.getdata()).count(colour)
+
+    for kind in widgets.GAUGE_TYPES:
+        for style in widgets.GAUGE_STYLES:
+            body = f'<gauge type="{kind}" style="{style}" value="%d" w="100"/>'
+            full = [ink(body % v) for v in (0, 50, 100)]
+            pictures = {render(f"<screen>{body % v}</screen>").image.tobytes() for v in (10, 50, 90)}
+            check(f"{style} {kind} gauge shows its value", len(pictures) == 3
+                  and (style == "needle" or full[0] < full[1] < full[2]), full)
+    for style in widgets.BAR_STYLES:
+        for way in ("right", "up"):
+            size = 'w="20" h="90"' if way == "up" else 'w="fill"'
+            got = [ink(f'<bar style="{style}" dir="{way}" value="{v}" {size}/>') for v in (0.1, 0.5, 1)]
+            check(f"{style} bar, {way}", got[0] < got[1] < got[2] if style != "knob" else len(set(got)) == 3, got)
+    check("a bar from another minimum", ink('<bar min="10" max="20" value="15"/>') == ink('<bar value="0.5"/>'))
+    zone = ink('<gauge value="20" red-from="80" w="100"/>', red)
+    check("the scale shows where red starts", 0 < zone < ink('<gauge value="90" red-from="80" w="100"/>', red), zone)
+    for body, says in (('<gauge style="fancy" value="1"/>', "needle"), ('<bar style="fancy" value="1"/>', "battery"),
+                       ('<bar dir="left" value="1"/>', "right"), ('<chart type="bar" style="smooth" values="1,2"/>', "lollipop"),
+                       ('<chart points="some" values="1,2"/>', "last")):
+        check(f"unknown look: {body[:34]}", says in msgs(render(f"<screen>{body}</screen>"), "error"))
+    dark = render('<screen bg="black" padding="8"><gauge ink="white" value="40" label="40" w="100"/></screen>').image
+    check("on black in white", list(dark.getdata()).count((255, 255, 255)) > 200)
+    line = "3,5,4,8,6"
+    plain = ink(f'<chart values="{line}" h="60"/>')
+    for more in ('style="smooth" width="2"', 'style="steps"', 'fill="dots"', 'points="all"', 'points="value"',
+                 'grid="3"', 'goal="7"'):
+        check(f"chart with {more}", ink(f'<chart values="{line}" h="60" {more}/>') != plain)
+    check("only the values past the limit are red", ink('<chart type="bar" values="1,1,1,9" red-from="5"/>', red)
+          and ink('<chart type="bar" values="1,1,1,9" red-from="5"/>') > 100)
+    path = widgets.smooth([(0, 5), (10, 5), (20, 0), (30, 9)])
+    check("a smooth line stays within its points", min(y for _, y in path) >= 0 and max(y for _, y in path) <= 9)
+    for size in ((104, 212), (152, 296), (800, 480)):
+        display = {104: "vusion-2.2-bwr", 152: "vusion-2.6-bwr", 800: "vusion-7.4-bwry"}[size[0]]
+        r = render('<screen padding="4"><gauge type="arc" value="40" label="40" caption="now" icon="drop" axis="full" w="fill"/>'
+                   '</screen>', display=display)
+        check(f"a gauge on {display}", r.ok, msgs(r))
+
+
+def test_expressions() -> None:
+    print("sums and dates")
+    now = datetime(2026, 12, 27, 15, 0)
+
+    def says(expr: str, **data) -> str:
+        r = render(f"<screen><text>[{{{{ {expr} }}}}]</text></screen>", data=data, now=now)
+        return r.layout[1]["text"] if r.ok else msgs(r)
+
+    for expr, wanted in (("1 + 2 * 3", "[7]"), ("(1 + 2) * 3", "[9]"), ("7 % 4 - 5", "[-2]"), ("-data.a", "[-6]"),
+                         ("data.a / 4", "[1.5]"), ("data.a / 0", "[]"), ("data.a + data.none", "[]"),
+                         ("data.a / 7 | fixed:2", "[0.86]"), ("'a' + 'b'", "[ab]"), ("data.t * 2 + 1", "[6]"),
+                         ("data.d | relative", "[in 3 days]"), ("data.d | days", "[3]"), ("data.p | ago", "[12]"),
+                         ("data.p | relative", "[12 days ago]"), ("now | relative", "[today]"),
+                         ("5 > (data.d | days) ? 'soon' : 'later'", "[soon]"), ("'' | relative", "[]")):
+        got = says(expr, a=6, t="2.5", d="2026-12-30", p="2026-12-15")
+        check(f"{expr} = {wanted}", got == wanted, got)
+
+
+def test_pictures() -> None:
+    print("QR codes and scaled pictures")
+    from shelfkit.inklayout import qr
+    from shelfkit.inklayout.sprites import Assets
+    # as read back by OpenCV when this was written; it also read every length from 1 to 271
+    known = {"https://example.com": "ab", "a" * 200: "ab"}
+    for text in known:
+        code = qr.matrix(text)
+        n = len(code)
+        finder = [[max(abs(x - 3), abs(y - 3)) != 2 for x in range(7)] for y in range(7)]
+        check(f"finder patterns ({n})", all([list(row[x:x + 7]) for row in code[y:y + 7]] == finder
+                                            for x, y in ((0, 0), (n - 7, 0), (0, n - 7))))
+    digest = hashlib.sha1(repr([qr.matrix(t) for t in known]).encode()).hexdigest()[:12]
+    check("the codes are the ones a reader understood", digest == "59252bd03a95", digest)
+    check("too long", qr.matrix("a" * 272) is None and "too long" in msgs(render(f'<screen><qr value="{"a" * 272}"/></screen>'), "error"))
+    r = render('<screen padding="4"><qr value="https://example.com" w="70"/></screen>')
+    check("a QR code draws", r.ok and not r.diagnostics and r.layout[1]["w"] == 70, msgs(r))
+    check("too small for a phone is said", "too small" in msgs(render(
+        '<screen><qr value="https://example.com" w="30" h="30"/></screen>'), "warn"))
+    check("an empty one leaves its place", render('<screen><qr value="" w="40" h="40"/></screen>').ok)
+    img = Image.new("RGB", (400, 200), "white")
+    img.paste((128, 128, 128), (100, 0, 300, 200))
+    out = io.BytesIO()
+    img.save(out, "PNG")
+    files = Assets(files={"p.png": out.getvalue()})
+    r = render('<screen><image src="p.png" w="fill" fit="contain"/></screen>', assets=files)
+    check("a picture as wide as its box, in proportion", r.ok and (r.layout[1]["w"], r.layout[1]["h"]) == (152, 76), r.layout[1:])
+    dots = render('<screen><image src="p.png" w="100" h="100" fit="cover" dither="true"/></screen>', assets=files)
+    black = list(dots.image.crop((0, 0, 100, 100)).getdata()).count((0, 0, 0))
+    check("grey as dots, only the panel's colours", dots.ok and 2000 < black < 8000 and colours(dots.image) <= PALETTE, black)
+    check("a missing picture says so", "no picture" in msgs(render('<screen><image src="q.png"/></screen>', assets=files), "error"))
 
 
 def test_matches_panel() -> None:
@@ -226,7 +362,7 @@ def test_skill() -> None:
 
 def main() -> int:
     for test in (test_basics, test_errors, test_text_fit, test_layout, test_patterns,
-                 test_data, test_matches_panel, test_skill):
+                 test_data, test_expressions, test_gauges, test_styles, test_pictures, test_matches_panel, test_skill):
         try:
             test()
         except Exception as exc:  # noqa: BLE001 - report and keep going

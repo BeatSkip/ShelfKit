@@ -22,7 +22,8 @@
         <col border="1 black" padding="3" gap="3" align="center">
           <text size="11" bold="true" align="center">{{ d.day }}</text>
           <icon name="{{ d.icon }}"/>
-          <text size="11" align="center">{{ d.hi }}° {{ d.lo }}°</text>
+          <text size="11" bold="true" align="center">{{ d.hi }}°</text>
+          <text size="11" align="center">{{ d.lo }}°</text>
         </col>
       </repeat>
     </grid>

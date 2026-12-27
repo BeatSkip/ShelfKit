@@ -1,0 +1,47 @@
+<!-- The 7.4" screen: the whole date and up to six notes. -->
+<screen padding="16" gap="16">
+  <row if="not data.setup" bg="black" padding="12 16" justify="between" gap="4">
+    <text color="white" bold="true" size="40" fit="shrink" w="fill">{{ data.title }}</text>
+    <text color="white" size="22">{{ data.long_day }}</text>
+  </row>
+
+  <col if="data.setup" gap="32">
+    <icon name="umbrella" size="48"/>
+    <text size="48" bold="true">Door tag</text>
+    <text size="28" fit="wrap" lines="10">{{ data.why }}</text>
+  </col>
+
+  <row if="data.note" border="3 red" padding="14 16">
+    <text size="32" bold="true" fit="shrink" lines="3" w="fill">{{ data.note }}</text>
+  </row>
+
+  <!-- the most important advice, large -->
+  <col if="data.first" gap="8" align="center">
+    <icon name="{{ data.first.big }}" size="96"/>
+    <text size="56" bold="true" align="center" w="100%" fit="shrink" lines="2" color="{{ data.first.urgent ? 'red' : 'black' }}">{{ data.first.text }}</text>
+    <text size="28" align="center" w="100%" fit="shrink" lines="1" if="data.first.why">{{ data.first.why }}</text>
+  </col>
+
+  <!-- the others, in order of importance -->
+  <repeat each="data.rest" as="n">
+    <col gap="15">
+      <line width="2"/>
+      <row gap="16">
+        <icon name="{{ n.icon }}" size="48"/>
+        <col w="fill" gap="4">
+          <text size="32" bold="true" fit="shrink" lines="1">{{ n.text }}</text>
+          <text size="24" fit="shrink" if="n.why">{{ n.why }}</text>
+        </col>
+      </row>
+    </col>
+  </repeat>
+  <text if="data.more" size="24" align="right">+ {{ data.more }} more</text>
+
+  <col if="data.calm" h="fill" align="center" justify="center" gap="32">
+    <icon name="big-house" size="96"/>
+    <text size="56" bold="true" align="center" fit="shrink" lines="2">Nothing to take</text>
+    <text size="32" align="center">Have a good day</text>
+  </col>
+  <spacer if="not data.calm" h="fill"/>
+  <text if="data.unknown" size="24" align="center" fit="shrink">No recent forecast</text>
+</screen>

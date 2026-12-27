@@ -1,0 +1,14 @@
+<!-- The 7.4" screen (800 x 480) -->
+<screen padding="16" gap="16">
+  <row bg="black" padding="16 18" gap="32">
+    <icon name="trash" size="48" color="white"/>
+    <text color="white" bold="true" size="56" fit="shrink" w="fill">{{ data.title }}</text>
+  </row>
+  <col h="fill" justify="center" gap="16">
+    <text if="data.street" size="56" bold="true" fit="shrink">{{ data.street }} {{ data.number }}</text>
+    <text if="data.city" size="56" fit="shrink">{{ data.postcode }} {{ data.city }}</text>
+    <text if="not data.street" size="56" fit="shrink" lines="2">Fill in the address on the Apps page</text>
+  </col>
+  <line width="2"/>
+  <text size="24" align="center" fit="shrink">No collection dates yet: edit app.py</text>
+</screen>
