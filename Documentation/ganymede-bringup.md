@@ -540,17 +540,32 @@ The `_ms` fields count 1 ms polls, not a timer. Multi-byte values are little end
   can undo. The crystal only improves the clock's accuracy; it saves nothing worth having in sleep.
 - **Battery life:** [ganymede-power-analysis.md](ganymede-power-analysis.md) has the estimate, the
   changes worth making and what to measure first. None of them is built yet.
-- **Greys and extra colours (research, 2026-12-27, nothing tried):** the panel shows four colours because
+- **Greys and extra colours (memory read 2026-12-27, nothing drawn yet):** the panel shows four colours because
   its built-in waveforms do. Two public findings say more is possible with a waveform of our own:
   - [epaper-lut-research](https://github.com/jonasniesner/epaper-lut-research) loads a 535-byte table into
     register `0x20` of JD7966x controllers and reports 16 states on several four-colour panels, a 7.5" one
     among them, in three passes (a normal refresh and two short ones). It names no real green.
   - E Ink's own [Ripple waveforms](https://www.eink.com/news/detail/E-Ink-Ripple-Second-Generation-Waveform-Architecture-E%20Ink-Spectra-Displays)
     add dark and light grey to Spectra 3100 Plus with the existing particles.
-  Our controller (id `0x0D04`) is not identified. Its registers `0x00`, `0x01`, `0x03`, `0x06`, `0x10`, `0x12`, `0x50`,
-  `0x61`, `0x65`, `0xE0` and `0xE3` match the JD7966x datasheets, whose `0x00` has a bit "waveform from register".
-  The first step is safe: read the controller's own waveform memory and see whether it has that format.
-  Loading a table is not: a wrong one can mark the panel for good.
+
+  **Our panel stores its waveforms in that same format.** All 6,144 bytes were read from B0CD with a test build
+  (read commands only: `0x90`, `0xA2` with start and size, `0x92`; the booster stayed off):
+  - Ten tables of 535 bytes, one per temperature range, with edges at 2, 5, 8, 11, 15, 19, 24, 29 and 34 °C.
+  - Unlike in that research, the header bytes use the same scrambled code as the timing bytes. Unscrambled, they fall in its
+    normal range: byte 1 `0x1D`-`0x2E`, byte 2 `0x23`-`0x32`, byte 3 `0x78`, byte 4 as byte 1, rate code `0x08`.
+  - The 24 to 29 °C table has 996 frames: 19.9 s at 20 ms, and B0CD took 19.5 s. Five tables, below about 15 °C, have 2,779 to
+    2,843 frames, which is **about 57 s**. The driver gives up after 90 s (60 s before 1.3.0-96).
+  - The charge per colour adds up to nearly zero (at most 15 V x frames between 15 and 29 °C) in the research's "model B",
+    which is a second sign that the decoding is right.
+
+  Not known yet: whether this controller (id `0x0D04`) accepts a table in register `0x20`. Loading one is not free of risk: a
+  wrong table can mark the panel for good. The order to try it in, each step only when the one before was right:
+  1. Read the loaded table back from register `0xA1` and compare it with the memory. Draws nothing.
+  2. Load the panel's own table for the current temperature, unchanged, and refresh. It has to look and last the same.
+  3. Load a table without any voltage: the picture has to stay, and the refresh has to end.
+  4. A normal refresh, then short pushes with a charge sum of zero on a few small patches.
+  Rules for all: never send `0x91` (it writes the memory), stay within the voltages above, end every block, a time limit with a
+  reset, and a normal refresh between tests.
 - **Large frames & windowed transfers:** upgrade Juno (`probes/juno`) + Ganymede (`sl_efr32.c`) to
   larger 802.15.4 payloads (up to ~100 B per frame vs 32 B) and windowed ACKs (`SL_T_WDATA`), cutting
   55 KB OTA time from ~16 s to ~4 s and making uncompressed dithered photos ~3.5× faster.

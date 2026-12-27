@@ -10,6 +10,11 @@
  * update": TXFILTCFG 0x09, AGCCTRL1 0x15, FSCAL1 0x00 replace poor reset values.
  * With AUTOCRC (FRMCTRL0 bit 6, reset value) the two FCS bytes in the RX FIFO are
  * replaced by RSSI (signed, dBm + 73) and CRC_OK (bit 7) | correlation (bits 6:0).
+ *
+ * A frame that is cut off (we start sending while it comes in, or the 128-byte RX FIFO is full)
+ * leaves its first bytes in the FIFO, and the next frame lands right behind them. Read by its
+ * length byte that looks like one frame, and the CRC_OK bit is then just some byte of the second.
+ * So cc_rf_send lets a frame come in first, and cc_rf_poll drops the FIFO after either error.
  */
 
 #include "cc_hal.h"
@@ -23,7 +28,9 @@
 
 #define FSM_FIFO    0x80        /* FSMSTAT1: RX FIFO holds data */
 #define FSM_FIFOP   0x40        /* FSMSTAT1: a whole frame (FIFOPCTRL = 127) */
+#define FSM_SFD     0x20        /* FSMSTAT1: a frame is coming in (or going out) */
 #define IRQF1_TXDONE 0x02
+#define RFERR_RXBAD 0x06        /* RFERRF: RXOVERF (bit 2) | RXABO (bit 1), a cut-off frame */
 
 #define RSSI_OFFSET 73
 #define MHR_LEN     9           /* FCF 2, seq 1, PAN 2, dst 2, src 2 */
@@ -43,6 +50,7 @@ static void flush_rx(void)
 {
     RFST = ISFLUSHRX;
     RFST = ISFLUSHRX;           /* twice, per the User's Guide */
+    RFERRF = (uint8_t)~RFERR_RXBAD;     /* R/W0 flags */
 }
 
 static void rx_on(void)
@@ -90,13 +98,15 @@ const struct cc_rf_pkt __xdata *cc_rf_poll(void)
     uint8_t hdr[MHR_LEN];
     uint16_t pan, dst;
 
-    if (!(st & FSM_FIFOP))
-        return 0;
-    if (!(st & FSM_FIFO)) {             /* FIFOP without FIFO: RX FIFO overflow */
+    /* after FSMSTAT1, so that a frame cut off in between is seen here too. The tag sends again
+     * what gets no ACK, so whole frames in front of the stub are not lost by this. */
+    if ((RFERRF & RFERR_RXBAD) || (st & (FSM_FIFOP | FSM_FIFO)) == FSM_FIFOP) {
         cc_rf_overflows++;
         rx_on();
         return 0;
     }
+    if (!(st & FSM_FIFOP))
+        return 0;
 
     n = RFD & 0x7F;                     /* PHR: MPDU length including the FCS */
     if (n < FCS_LEN || n > RXFIFOCNT) { /* malformed or not all there: start over */
@@ -167,6 +177,11 @@ uint8_t cc_rf_send(uint16_t dst, uint8_t net, const uint8_t __xdata *data, uint8
         RFD = data[i];
 
     RFIRQF1 = (uint8_t)~IRQF1_TXDONE;   /* R/W0 flags: write, do not read-modify-write */
+    t0 = cc_ms();
+    while (FSMSTAT1 & FSM_SFD) {        /* sending now would cut off the frame coming in */
+        if ((uint16_t)(cc_ms() - t0) > 6)   /* the longest one takes 4.1 ms */
+            break;
+    }
     RFST = ISTXON;
     t0 = cc_ms();
     while (!(RFIRQF1 & IRQF1_TXDONE)) {
@@ -176,6 +191,7 @@ uint8_t cc_rf_send(uint16_t dst, uint8_t net, const uint8_t __xdata *data, uint8
         }
     }
     RFIRQF1 = (uint8_t)~IRQF1_TXDONE;
-    RFST = ISRXON;                      /* back to RX in any case (a timeout too) */
+    if (err)
+        RFST = ISRXON;                  /* the radio goes back to RX by itself after TXDONE */
     return err;
 }

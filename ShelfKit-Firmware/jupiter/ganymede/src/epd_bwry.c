@@ -18,6 +18,10 @@
 #define EPD_OTP_CHECK_CODE      0xA5u
 #define EPD_OTP_BANK1_OFFSET    0x70u
 
+/* The panel's own waveform takes 19.5 s at room temperature and about 57 s below 15 C
+ * (2843 frames of 20 ms, read from its memory) */
+#define REFRESH_MAX_MS  90000u
+
 static uint8_t  otp_buf[EPD_OTP_SIZE];
 static bool     otp_cached = false;
 static uint8_t  otp_bank_cached = 0xFFu;
@@ -419,7 +423,7 @@ bool epd_refresh_stream(epd_row_fn gen_row, int8_t temp_c, struct epd_info *out)
         /* Full refresh (~22 s) */
         epd_cmd1(0x12u, 0x00u);
         delay_ms(10);
-        ok = wait_busy(60000u, &ref_ms);
+        ok = wait_busy(REFRESH_MAX_MS, &ref_ms);
     }
 
     epd_dcdc_shutdown();
@@ -535,7 +539,7 @@ bool epd_stream_end(struct epd_info *out)
     if (ok) {
         epd_cmd1(0x12u, 0x00u);
         delay_ms(10);
-        ok = wait_busy(60000u, &ref_ms);
+        ok = wait_busy(REFRESH_MAX_MS, &ref_ms);
     }
 
     epd_dcdc_shutdown();

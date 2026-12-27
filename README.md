@@ -21,6 +21,33 @@ battery and the exact frame it is showing.*
 **What's new:** [the releases](https://github.com/BeatSkip/ShelfKit/releases) and the
 [history of every build](Documentation/version-history.md).
 
+## Which tag can do what
+
+✅ works on a real tag · 🟡 built, not tried on this tag · 🧪 shown in a test, not in a release · 💡 looks possible, not built · ❌ no
+
+| | [Europa](Documentation/fleet/europa.md) | [Callisto](Documentation/fleet/callisto.md) | [Ganymede](Documentation/fleet/ganymede.md) |
+|---|---|---|---|
+| **Label** | Vusion 2.6" | Vusion 2.2" (US) | V300 7.4" |
+| **Screen** | 152×296 | 104×212 | 800×480 |
+| **Colours** | black, white, red | black, white, red | black, white, red, yellow |
+| **Radio** and hub | 868 or 915 MHz, Galileo | 915 or 868 MHz, Galileo | 2.4 GHz, Juno |
+| **Batteries** | 1× CR2450 | 2× CR2450 | 4× CR2450 |
+| **Pictures, templates and apps** | ✅ | ✅ | ✅ |
+| **Full refresh** | ✅ 15 s | ✅ | ✅ 20 s, about 57 s below 15 °C |
+| **[Partial refresh](Documentation/partial-refresh.md)**, no flashing | ✅ 2 s, black and white | 💡 | ❌ |
+| **Greys** | 🧪 [three](Documentation/plans/2026-12-27-europa-grayscale.md) | 💡 | 💡 [research](Documentation/ganymede-bringup.md) |
+| **NFC link**, opens the tag's page on a phone | ✅ | ✅ | ✅ |
+| **NFC tap wakes the tag** | ✅ | ✅ | ✅ from 1.3.0-95 |
+| **Wireless firmware update** | ✅ | ✅ | ✅ |
+| **One update to many tags at once** | 🟡 | 🟡 | ❌ one at a time |
+| **[Lock](Documentation/wireless-security.md)** to your ShelfKit | ✅ | ✅ | 🟡 |
+| **[Radio channel](Documentation/radio-profiles.md) as a setting** | ✅ | 🟡 | ❌ |
+| **Battery saver**, NFC wake off | ✅ | 🟡 | 🟡 |
+| **Battery and temperature reports** | ✅ | ✅ | ✅ |
+
+Not usable yet: **[Io](Documentation/fleet/io.md)** (G1 4.4", 400×300, black/white/red) has firmware that never ran on a tag, and
+**[Saturn](Documentation/fleet/saturn.md)** (SoluM labels) is only a skeleton. Until greys are released, every tag draws them as dot patterns.
+
 ## What it can do
 
 - **Push any image to any tag.** Pick a picture, choose fit and dither, see exactly what the glass
