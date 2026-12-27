@@ -245,7 +245,7 @@ curl -fsSL https://raw.githubusercontent.com/BeatSkip/ShelfKit/main/install.sh |
 - **Updates:** the page says when there is a new release, and installs it when you press the button
   (**Settings > Updates**). When the new version doesn't start, the old one comes back.
 
-Tested on Debian 13 on a PC, not yet on a real Raspberry Pi. On Windows, or to work on the code, follow the steps below.
+Tested on Debian 13 on a PC, and in use on a Raspberry Pi 3B with a Juno on USB. On Windows, or to work on the code, follow the steps below.
 
 ### 0. Check your computer
 

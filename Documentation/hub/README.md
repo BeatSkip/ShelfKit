@@ -6,7 +6,7 @@ can change. The types are in [`hub_types.py`](../../ShelfKit-Server/shelfkit/hub
 | | USB | On a Raspberry Pi's pins | Over Wi-Fi |
 |---|---|---|---|
 | **Galileo**, for Europa (2.6") and Callisto (2.2") tags | with a 3.3 V serial adapter | any Pi with a 40-pin header | with an ESP32 as bridge |
-| **Juno**, for Ganymede (7.4") tags | plug it in | Pi 4 or 5 only | with an ESP32 as bridge |
+| **Juno**, for Ganymede (7.4") tags | plug it in | Pi 4 or 5; an older Pi instead of a Galileo | with an ESP32 as bridge |
 | **Voyager**, for Io (4.4" G1) tags | plug it in; never run on a real board | | |
 
 **On a Pi's pins and over Wi-Fi are not tried on real hardware yet.** They are tested with simulated hubs.
@@ -48,11 +48,13 @@ used for that too.
 |---|---|---|
 | debug header pin 2 (3.3 V) | 1 | |
 | debug header pin 1 (GND) | 25 | |
-| IO 1 (RX) | 24 | 8 |
-| IO 2 (TX) | 21 | 9 |
+| IO 1 (RX) | 24, or **8** on a Pi before the 4 | 8, or **14** |
+| IO 2 (TX) | 21, or **10** on a Pi before the 4 | 9, or **15** |
 
 - **Never plug the stick into USB while the Pi powers it.**
-- It needs a second serial port, which only a **Pi 4 or 5** has on its header. Turn SPI off in `raspi-config`,
+- **Before the Pi 4** the header has one serial port, so it is a Galileo or a Juno. Switch the port on
+  as for Galileo above; it is `/dev/serial0`. For both hubs, plug Juno into USB.
+- **On a Pi 4 or 5** Juno has a serial port of its own, next to a Galileo's. Turn SPI off in `raspi-config`,
   add the line below to the end of `/boot/firmware/config.txt`, and restart. The installer can do this too.
 
   | Pi | Line | Port |

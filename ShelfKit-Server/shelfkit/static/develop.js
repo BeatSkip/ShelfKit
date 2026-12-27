@@ -212,7 +212,7 @@
     $("dev-send").textContent = running ? "Working…" : "Send";
     const dirty = dirtyNames();
     $("dev-sees").innerHTML = ["the app's files" + (dirty.length ? " (as saved)" : ""),
-      "the virtual tag's data", "the app's log", "the InkLayout reference"]
+      "the virtual tag's data", "how many hubs and tags you have", "the app's log", "the InkLayout reference"]
       .map((x) => `<span class="dev-pill">${esc(x)}</span>`).join("");
   }
 
@@ -302,7 +302,7 @@
     const answers = j.status === "question" && (j.answers || []).length
       ? `<div class="dev-answers">${j.answers.map((a) =>
         `<button type="button" class="app-chip" data-try="${esc(a)}">${esc(a)}</button>`).join("")}
-        <span class="hint">or type an answer above</span></div>` : "";
+        <span class="hint">or type your own answer</span></div>` : "";
     const next = (j.suggestions || []).length && j.status !== "running"
       ? `<div class="dev-next"><span class="dev-next-label">Try next</span>${j.suggestions.map((t) =>
         `<button type="button" class="app-chip" data-try="${esc(t)}">${esc(t)}</button>`).join("")}</div>` : "";

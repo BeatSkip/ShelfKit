@@ -279,6 +279,9 @@ ask_hubs() {
         ask_pin "BOOT (PB3)" 6;  PIN_BOOT="$REPLY"
     fi
     if [ -n "$JUNO_DEV" ] && yes_no "Is a Juno hub (CC2531) wired to GPIO8 and GPIO9? This turns SPI off." n; then PI_JUNO=1; fi
+    # an older Pi has one serial port on its header: a Galileo or a Juno
+    if [ -n "$PI_MODEL" ] && [ -z "$JUNO_DEV" ] && [ "$PI_UART" = 0 ] &&
+        yes_no "Is a Juno hub (CC2531) wired to GPIO14 and GPIO15?" n; then PI_JUNO=1; fi
 }
 ask_pin() {
     while :; do
@@ -419,7 +422,7 @@ summary() {
     say "            port $PORT, $([ "$HOST" = 0.0.0.0 ] && echo "open to this network" || echo "reachable from this computer only")"
     say "  Service   $([ "$SERVICE" = yes ] && echo "yes, starts with the computer" || echo no)"
     for h in ${HUBS[@]+"${HUBS[@]}"}; do say "  Hub       $h"; done
-    [ "$PI_JUNO" = 0 ] || say "  Hub       $JUNO_DEV (Juno on the Pi's pins)"
+    [ "$PI_JUNO" = 0 ] || say "  Hub       ${JUNO_DEV:-$PI_DEV} (Juno on the Pi's pins)"
     [ "$PI_UART" = 0 ] || say "  Hub       $PI_DEV (Galileo on the Pi's pins), RESET GPIO${PIN_RESET:- none}, BOOT GPIO${PIN_BOOT:- none}"
 }
 
@@ -658,7 +661,7 @@ wait_for_page() {
     die "ShelfKit does not answer on port $PORT. Its log is above; more with: shelfkit logs"
 }
 setup_juno() {
-    [ "$PI_JUNO" = 1 ] || return 0
+    [ "$PI_JUNO" = 1 ] && [ -n "$JUNO_DEV" ] || return 0
     if [ -e "$JUNO_DEV" ]; then HUBS+=("$JUNO_DEV"); return 0; fi
     REBOOT=1
     [ -e "$BOOT_CONFIG" ] || BOOT_CONFIG=/boot/config.txt
@@ -675,7 +678,7 @@ setup_juno() {
     ! have raspi-config || must "Turning SPI off" as_root raspi-config nonint do_spi 1
 }
 setup_uart() {
-    [ "$PI_UART" = 1 ] || return 0
+    [ "$PI_UART" = 1 ] || { [ "$PI_JUNO" = 1 ] && [ -z "$JUNO_DEV" ]; } || return 0
     # Linux's console must leave the UART, or its text ends up at the hub
     if [ -e "$PI_DEV" ] && ! grep -q -E 'console=(serial0|ttyAMA|ttyS)' /proc/cmdline; then
         HUBS+=("$PI_DEV")
@@ -711,7 +714,7 @@ add_hubs() {            # through the server's own API, as the Add hub button do
         warn "Add your hubs on the Hubs screen once you have started ShelfKit."
         return 0
     fi
-    as_user "$DIR/.venv/bin/python" - "$PORT" "$PIN_RESET" "$PIN_BOOT" "$PI_DEV" "$JUNO_DEV" "${HUBS[@]}" <<'EOF' || warn "Add the hub yourself: Hubs > Add hub."
+    as_user "$DIR/.venv/bin/python" - "$PORT" "$PIN_RESET" "$PIN_BOOT" "$PI_DEV" "$([ "$PI_JUNO" = 0 ] || echo "${JUNO_DEV:-$PI_DEV}")" "${HUBS[@]}" <<'EOF' || warn "Add the hub yourself: Hubs > Add hub."
 import json, sys, urllib.error, urllib.request
 
 base = f"http://127.0.0.1:{sys.argv[1]}"
@@ -729,10 +732,10 @@ def call(path, body=None):
 failed = False
 for port in hubs:
     body = {"port": port}
-    if port == galileo:
-        body.update(type="galileo-pi", label="Galileo (Pi)", reset=reset, boot=boot)
-    elif port == juno:
+    if port == juno:                # first: on an older Pi both would be on the same port
         body.update(type="juno-pi", label="Juno (Pi)")
+    elif port == galileo:
+        body.update(type="galileo-pi", label="Galileo (Pi)", reset=reset, boot=boot)
     done = call("/api/hubs/add", body)
     if done.get("key") and done.get("ok", True) and not done.get("error"):
         print(f"  ✓ Hub on {port}")
@@ -743,7 +746,7 @@ for port in hubs:
         failed = True
         print(f"  ! Hub on {port}: {done.get('error', 'not added')}")
         continue
-    if port == galileo and (reset or boot):
+    if body.get("type") == "galileo-pi" and (reset or boot):
         name = next((p["name"] for p in call("/api/gpio")["panes"] if p["key"] == done["key"]), None)
         pins = call("/api/gpio", {"panes": {name: {"reset": reset, "boot": boot}}})
         failed |= bool(pins.get("error"))

@@ -35,7 +35,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime
 from typing import Callable, Literal
 
-from .. import series
+from .. import series, server_status
 from ..displays import DisplayPreset
 
 LOG_KEEP = 200
@@ -220,6 +220,7 @@ class TagContext:
     secrets: Callable | None = None         # name -> str | None; the app's secrets, then API tokens
     events: dict | None = None              # the app's declared events: id -> label (None: not checked)
     emitted: list = field(default_factory=list)     # [(event id, details)], picked up by the host
+    status: Callable | None = None          # () -> what server() returns; host-supplied
     screen_index: int = 0
     set_displays: list = field(default_factory=list)    # of a set's tags; empty for a tag on its own
 
@@ -286,6 +287,30 @@ class TagContext:
         @app.data or @app.render: those run on every redraw. Raises on failure; the
         host logs it and keeps the old screen."""
         return (self.fetch or http_json)(url, params, timeout)
+
+    def server(self) -> dict:
+        """The whole ShelfKit system, read by the server itself: no network, address or key, so it
+        may be used anywhere, @app.data included. A figure that is not known is None.
+
+            name, system          the computer the ShelfKit server runs on, and its system or board
+            version, uptime_s     ShelfKit's version, and how long the server has been running
+            computer_uptime_s     how long that computer has been on
+            cpu_percent           average of the last 15 minutes; cpu_temp_c (None on Windows)
+            memory_percent, memory_used_gb, memory_total_gb, disk_percent, disk_used_gb, disk_total_gb
+            queue_waiting         pictures and commands that wait for a tag's check-in
+            tags_total, tags_online
+            hubs                  every hub: [{name, model, radio, firmware, connected, tags (how many),
+                                  problem}]
+            tags                  every tag on every hub: [{id, name, model, hub, state
+                                  ("online"|"late"|"silent"), seen_minutes, battery_percent,
+                                  battery_volts, temp_c, firmware, app (its id), problem}]
+            attention             the tags with a problem, such as "battery low" or "no check-in"
+            apps                  the installed apps: [{id, title, tags (how many show it: 0 = not
+                                  running), problem}]
+
+        problem is None when all is well, else a few words. Most figures change all the time and a
+        changed screen costs battery: round them (days, tens of percents) and use a slow timer."""
+        return self.status() if self.status else dict(server_status.EMPTY)
 
     def token(self, name: str) -> str | None:
         """An API token the owner saved under Settings > AI services > API tokens

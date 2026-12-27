@@ -2029,7 +2029,7 @@ def opened(tag):
             return {"text": json.dumps({
                 "summary": "Bigger count", "plan": ["make the number big"],
                 "files": {"layout.xml": '<screen><text size="40">{{ data.n }}</text></screen>'},
-                "question": None, "suggestions": ["Add a title"]}),
+                "question": None, "suggestions": ["Add a title " + "with several words " * 30]}),
                 "provider": "mistral", "label": "Mistral", "model": "codestral-latest",
                 "usage": {"output": 10}, "seconds": 0.1}
         ai.ask = fake_ask
@@ -2038,6 +2038,10 @@ def opened(tag):
         check("the agent proposes a change", view["status"] == "proposed"
               and view["proposal"]["stats"][0]["name"] == "layout.xml" and view["preview"],
               view.get("steps"))
+        check("the AI is told what the ShelfKit system is", "THE SHELFKIT SYSTEM" in seen[0][0]
+              and "def server(self)" in seen[0][0] and "Do you mean the ShelfKit server" in seen[0][0])
+        check("a long suggestion is cut between words, and says so", len(view["suggestions"][0]) <= 240
+              and view["suggestions"][0].endswith(("with\u2026", "several\u2026", "words\u2026")), view["suggestions"])
         check("the AI saw the files and the InkLayout reference", "InkLayout" in seen[0][0]
               and "data.who" in seen[0][1][-1]["content"])
         check("a proposal is not written until accepted",

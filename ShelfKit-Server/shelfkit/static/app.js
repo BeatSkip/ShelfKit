@@ -670,6 +670,13 @@ function hubText(key) {
 
 /** A port as people know it: a Windows device path is long, its COM number is not. */
 function portText(port) {
+  const link = /^\/dev\/serial\/by-(id|path)\/(?:usb-)?(.+?)(?:-if\d+)?(?:-port\d+)?$/.exec(port || "");
+  if (link) {                              // Linux's lasting name for a USB device: its serial number's end
+    if (link[1] === "path") return `USB socket ${/usb-0:([\d.]+)/.exec(port)?.[1] || ""}`.trim();
+    const serial = link[2].split("_").pop();
+    return /\d.*\d.*\d/.test(serial) && serial.length > 4 ? `USB …${serial.slice(-4)}`
+      : `USB ${link[2].replace(/^[^_]*_(USB_)?/, "").replace(/_+/g, " ").trim().slice(0, 24)}`;
+  }
   if (!port || !port.startsWith("\\\\?\\")) return port || "";
   const listed = (state?.ports || []).find(([device]) => device.toLowerCase() === port.toLowerCase());
   const com = listed?.[1].match(/\((COM\d+)[^()]*\)$/);
@@ -2831,6 +2838,9 @@ const addUi = {
   ok: $("add-hub-ok"),
 };
 
+/** Every name of the port a pane is on: a /dev/serial/by-id name, and the device it is now. */
+const portNames = (pane) => [pane.port, pane.device].filter(Boolean).map((name) => name.toLowerCase());
+
 /** The detected ports as a pick list; a port the other pane holds is shown but disabled. */
 function renderAddHubPorts() {
   const key = addUi.key;
@@ -2838,7 +2848,7 @@ function renderAddHubPorts() {
     .filter((pane) => pane.key !== key && !pane.removed && pane.port
       // to add a hub, a port that is only written down for a debug port is free to take
       && (addUi.mode !== "add" || pane.open || pane.is_hub))
-    .map((pane) => pane.port.toLowerCase()));
+    .flatMap(portNames));
   const ports = state?.ports || [];
   if (!ports.length) {
     addUi.ports.replaceChildren(el("p", "hint", "No serial ports detected. Type the port below."));
@@ -2877,7 +2887,7 @@ function freeHubName(name) {
 /** The free port that looks most like this type of hub. */
 function likelyHubPort(type) {
   const used = (state?.panes || []).filter((pane) => !pane.removed && pane.port && (pane.open || pane.is_hub))
-    .map((pane) => pane.port.toLowerCase());
+    .flatMap(portNames);
   const free = (state?.ports || []).filter(([device]) => !used.includes(device.toLowerCase()));
   const own = /Juno|Voyager|Hubble|AXSDB/;          // boards that say who they are
   const pick = type.board === "Galileo" ? free.find(([device, text]) => !own.test(text) && !/serial\d$/.test(device))
@@ -3042,7 +3052,8 @@ function connectionText(pane) {
   if (bridge) return `Wi-Fi bridge at ${bridge[1]}`;
   const how = pane.type?.endsWith("-pi") || /^\/dev\/(serial\d|ttyAMA\d+)$/.test(pane.port || "")
     ? "The Raspberry Pi's pins, serial port" : "Serial port";
-  return `${how} ${portText(pane.port) || "not set yet"} at ${pane.baud} baud`;
+  const now = pane.device && pane.device !== pane.port && portText(pane.port) !== pane.port ? ` (${pane.device} now)` : "";
+  return `${how} ${portText(pane.port) || "not set yet"}${now} at ${pane.baud} baud`;
 }
 
 // ── a Galileo on the Pi's header: its firmware over the debug wire ─────────
@@ -3160,6 +3171,7 @@ function updateHubsItem(button, pane) {
   const tags = isHubPane(pane) ? ` · ${plural(pane.tags || 0, "tag")}` : "";
   const radio = pane.radio_text ? `${pane.radio_text} · ` : "";
   setText(button._sub, `${radio}${portText(pane.port) || "no port"}${pane.disabled ? " · disabled" : pane.open ? "" : " · closed"}${tags}`);
+  button._sub.title = pane.port || "";          // the whole name, when it is shown short
   setClass(button._dot, `dot ${health.cls}`);
   button._dot.title = health.word;
   button.setAttribute("aria-pressed", String(hubsView === pane.key));
@@ -3375,6 +3387,7 @@ function renderHubDetail(pane, allRows) {
   const rows = hub ? rowsOf(pane, allRows) : [];
   setText(ui.hubName, paneTitle(pane));
   setText(ui.hubSub, `${paneKind(pane)} · ${portText(pane.port) || "no port"} · ${pane.baud} baud`);
+  ui.hubSub.title = pane.port || "";
   if (!ui.hubRemove.classList.contains("armed")) {
     setText(ui.hubRemove, hub ? "Remove hub" : "Remove port");
   }
@@ -3459,7 +3472,9 @@ function renderHub() {
   const rows = tagRows();
 
   const hubs = listed.filter(isHubPane);
-  const ports = listed.filter((pane) => !isHubPane(pane));
+  // one row without a port is enough to set a debug port up from
+  const ports = listed.filter((pane) => !isHubPane(pane))
+    .filter((pane, i, all) => pane.port || pane.key === hubsView || !all.slice(0, i).some((other) => !other.port));
   setText(ui.hubsSummary, `${plural(hubs.length, "hub")} · ${plural(rows.length, "tag")}`);
   setText(ui.hubsCount, `Hubs · ${hubs.length}`);
   ui.hubsAll.setAttribute("aria-pressed", String(hubsView === "all"));
@@ -3849,10 +3864,10 @@ function renderFlash() {
   // doesn't list it (a URL, a symlink)
   const panes = (state.panes || []).filter((pane) => !pane.removed && pane.port);
   const samePort = (a, b) => !!a && !!b && a.toLowerCase() === b.toLowerCase();
-  const paneOn = (port) => panes.find((pane) => samePort(pane.port, port));
+  const paneOn = (port) => panes.find((pane) => portNames(pane).includes((port || "").toLowerCase()));
   const ports = (state.ports || []).map(([device, description]) => ({ device, description }));
   for (const pane of panes) {
-    if (!ports.some((item) => samePort(item.device, pane.port))) {
+    if (!ports.some((item) => portNames(pane).includes(item.device.toLowerCase()))) {
       ports.push({ device: pane.port, description: "" });
     }
   }

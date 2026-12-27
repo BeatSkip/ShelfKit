@@ -48,8 +48,8 @@ TYPES = (
     {"id": "juno-pi", "group": "2.4 GHz", "connect": "pi", "board": "Juno", "name": "Juno (Pi)",
      "title": "Juno on the Raspberry Pi's pins, for 7.4\" tags",
      "tags": _JUNO_TAGS,
-     "text": "The same stick on the header of the Raspberry Pi ShelfKit runs on. It needs the second "
-             "serial port of a Pi 4 or 5. Never plug the stick into USB while the Pi's 3.3 V powers it. The "
+     "text": "The same stick on the header of the Raspberry Pi ShelfKit runs on. On a Pi 4 or 5 it "
+             "can sit next to a Galileo; an older Pi has one serial port on its header, so there it is one or the other. Never plug the stick into USB while the Pi's 3.3 V powers it. The "
              "stick must already have the Juno firmware. Not tried with a real board yet.",
      "wires": [["IO 1 (RX)", "GPIO8, pin 24"], ["IO 2 (TX)", "GPIO9, pin 21"],
                ["debug pin 2 (3.3 V)", "pin 1"], ["debug pin 1 (GND)", "pin 25"]]},
@@ -68,6 +68,8 @@ TYPES = (
              "socket://host:port or rfc2217://host:port."},
 )
 BY_ID = {t["id"]: t for t in TYPES}
+# Juno on a Pi with one serial port on its header: the pins a Galileo would have
+JUNO_FIRST_UART = [["IO 1 (RX)", "GPIO14, pin 8"], ["IO 2 (TX)", "GPIO15, pin 10"]]
 
 RE_HOST = re.compile(r"[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?|\[[0-9A-Fa-f:.]{2,45}\]")
 
@@ -80,15 +82,13 @@ def pi_generation(model: str | None) -> int | None:
     return int(match.group(1)[0])           # 400 and 500 are a 4 and a 5
 
 
-def pi_port(type_id: str, model: str | None) -> tuple[str | None, str]:
-    """(serial port, how to switch it on) for a hub on this Pi's header; no port = not possible."""
+def pi_port(type_id: str, model: str | None) -> tuple[str, str]:
+    """(serial port, how to switch it on) for a hub on this Pi's header."""
     generation = pi_generation(model)
-    if type_id == "galileo-pi":
+    if type_id == "galileo-pi" or generation not in (4, 5):
         # a Pi 5's /dev/serial0 is its separate debug connector, not the header
         return ("/dev/ttyAMA0" if generation == 5 else "/dev/serial0",
                 "Run sudo raspi-config, Interface Options, Serial Port: login shell No, hardware Yes. Then restart the Pi.")
-    if generation not in (4, 5):
-        return None, "The second serial port on GPIO8 and GPIO9 needs a Raspberry Pi 4 or 5. Plug the stick into USB instead."
     overlay, port = ("uart3-pi5", "/dev/ttyAMA3") if generation == 5 else ("uart4", "/dev/ttyAMA4")
     return port, (f"Add the line dtoverlay={overlay} at the end of /boot/firmware/config.txt, turn SPI off in "
                   "sudo raspi-config, and restart the Pi.")
@@ -122,10 +122,9 @@ def listing(model: str | None) -> list[dict]:
             item["problem"] = "Only when ShelfKit itself runs on a Raspberry Pi."
         elif entry["connect"] == "pi":
             port, how = pi_port(entry["id"], model)
-            if port is None:
-                item["problem"] = how
-            else:
-                item["port"] = port
-                item["setup"] = None if os.path.exists(port) else f"{port} is not there yet. {how}"
+            item["port"] = port
+            item["setup"] = None if os.path.exists(port) else f"{port} is not there yet. {how}"
+            if entry["id"] == "juno-pi" and port == "/dev/serial0":
+                item["wires"] = JUNO_FIRST_UART + entry["wires"][2:]
         out.append(item)
     return out

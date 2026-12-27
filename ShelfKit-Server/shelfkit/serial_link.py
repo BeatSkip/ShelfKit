@@ -161,10 +161,15 @@ def fixed_speed(port: str | None) -> bool:
     return (port or "").lower().startswith("socket:")
 
 
+def device_of(port: str) -> str:
+    """The device a port name stands for now: /dev/ttyACM0 for a /dev/serial/by-id/... name."""
+    return os.path.realpath(port) if port.startswith("/dev/") else port
+
+
 def port_id(port: str) -> str:
     """One name per physical port, to compare two spellings of it: on Windows a COM number
-    and the device path of the same device come out equal."""
-    text = resolve_port((port or "").strip()).casefold()
+    and the device path of the same device come out equal, on Linux a device and a link to it."""
+    text = device_of(resolve_port((port or "").strip())).casefold()
     if sys.platform == "win32" and text:
         for record in win_ports.records():
             if text in (record.com.casefold(), record.path.casefold()):

@@ -50,7 +50,7 @@ from datetime import datetime
 from http import HTTPStatus
 from pathlib import Path
 
-from .. import ai, displays, inklayout
+from .. import ai, displays, inklayout, server_status
 from ..ai import refs as airefs
 from ..inklayout import sprites
 from . import appsettings, devconfig, phone
@@ -367,6 +367,23 @@ an e-paper shelf tag and answer the tag's NFC link with a phone page. You work o
 its folder inkapps/<id>/. The owner sees your proposal drawn on a virtual tag and accepts or
 rejects it; nothing you write runs before they accept.
 
+THE SHELFKIT SYSTEM (what the owner's words mean)
+- The ShelfKit server is a Python program on the owner's own computer (a PC or a Raspberry Pi). It
+  has the web page the owner is looking at, runs every app, and keeps their data. Your app runs
+  inside it.
+- Hubs are small radio boards on that computer (Galileo, Juno). Each talks to the tags near it.
+- Tags are the e-paper labels (Europa, Callisto, Ganymede are models). A tag only shows a picture
+  the server made and reports its battery. It runs no app and has no API, processor load or disk.
+- So "the server", "the system", "uptime", "processor", "RAM" and "disk" mean the ShelfKit server and
+  the computer it runs on; "the tags" means all tags on all hubs, not only the one with the app; and
+  "for the Ganymede boards" says which screen to design for, not where the data comes from.
+- tag.server() gives all of that: the computer, every hub, every tag and what is wrong with it, and
+  the apps (the SDK lists its fields). It needs no address, key or network. Never ask the owner for an
+  API or JSON of ShelfKit, its hubs or its tags.
+- Ask only when the request really has two meanings. If you doubt which computer or server is meant,
+  the question is "Do you mean the ShelfKit server and the computer it runs on?", with "Yes, the
+  ShelfKit server" as the first answer. Never suppose another system the owner did not name.
+
 REFERENCES
 - The owner can give pictures and links. Take from them what the request is about: how a screen
   should look, an API's documentation, facts. Rebuild a look with InkLayout or a .sprite; you
@@ -460,9 +477,9 @@ ANSWER with one JSON object and nothing else:
   "plan": ["short step", ...],
   "files": {"layout.xml": "<the complete new file>", "app.py": "<the complete new file>"},
   @@SETTINGS_FIELD@@
-  "question": "only if you cannot go on without the owner's choice, else null",
-  "answers": ["2-4 short answers the owner can click", ...],
-  "suggestions": ["2-3 short next requests the owner might make", ...]
+  "question": "only if you cannot go on without the owner's choice, else null; two short sentences at most",
+  "answers": ["2-4 answers the owner can click, up to 8 words each", ...],
+  "suggestions": ["2-3 next requests the owner might make, up to 8 words each", ...]
 }
 "files" holds only the files you change, each complete (never a diff or an excerpt). If you
 ask a question, leave "files" empty. "settings" (leave it out if nothing changes): a variable
@@ -585,6 +602,9 @@ def _context_text(host, store, app_id: str, ctx: dict) -> str:
                      f"{now.isoformat(timespec='minutes')}")
     except AppError as exc:
         parts.append(f"=== the virtual tag could not draw ===\n{exc}")
+    if host.status is not None:
+        parts.append("=== the owner's ShelfKit right now (tag.server() has the details) ===\n"
+                     + server_status.summary(host.status()))
     tokens = [t["name"] for t in ai.tokens_public(store)] if store is not None else []
     mine = appsettings.public(store, app_id) if store is not None else {"vars": [], "secrets": []}
     parts.append("=== the app's settings (Develop > Settings) ===\nvariables (tag.var): "
@@ -599,6 +619,12 @@ def _context_text(host, store, app_id: str, ctx: dict) -> str:
     if ctx:
         parts.append("=== what the owner is looking at ===\n" + json.dumps(ctx)[:2000])
     return "\n\n".join(parts)
+
+
+def _clip(text, most: int) -> str:
+    """At most this long, cut between words and with a sign that it was."""
+    text = str(text).strip()
+    return text if len(text) <= most else text[:most - 1].rsplit(None, 1)[0].rstrip(" ,;:.") + "\u2026"
 
 
 def _step(job, title, detail="", state="done", **extra):
@@ -682,7 +708,7 @@ def _run_agent(host, store, job: dict, provider: str | None, ctx: dict) -> None:
         reply = ai.ask(store, system, messages, json_mode=True, **ask_kw)
         _asked(job, reply)
         answer = ai.parse_json(reply["text"])
-        plan = [str(s)[:200] for s in (answer.get("plan") or [])][:8]
+        plan = [_clip(s, 300) for s in (answer.get("plan") or [])][:8]
         if plan:
             _step(job, "Plan", "; ".join(plan))
 
@@ -726,11 +752,11 @@ def _run_agent(host, store, job: dict, provider: str | None, ctx: dict) -> None:
                 asked = asked.replace(v, "(secret)")
             hist += [{"role": "user", "content": asked}, {"role": "assistant", "content": said}]
             del hist[:-HISTORY_KEEP]
-        job["summary"] = str(answer.get("summary") or "")[:500]
-        job["suggestions"] = [str(s)[:120] for s in (answer.get("suggestions") or [])][:3]
+        job["summary"] = _clip(answer.get("summary") or "", 1000)
+        job["suggestions"] = [_clip(s, 240) for s in (answer.get("suggestions") or [])][:3]
         if answer.get("question"):
-            job["question"] = str(answer["question"])[:300]
-            job["answers"] = [str(a)[:80] for a in (answer.get("answers") or [])][:4]
+            job["question"] = _clip(answer["question"], 1500)
+            job["answers"] = [_clip(a, 240) for a in (answer.get("answers") or [])][:4]
             _step(job, job["question"], "needs your input", state="question")
         job["status"] = "question" if job["question"] else ("proposed" if job["proposal"] else "done")
     except (ai.AIError, AppError) as exc:

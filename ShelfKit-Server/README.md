@@ -30,6 +30,7 @@ ShelfKit-Server/
     rp2350.py              the in-process AXSDB flash runner
     axsdb_gpio.py          AXSDB on a Raspberry Pi's own GPIO pins
     hub_types.py           the kinds of hub Add hub offers, with their usual settings
+    server_status.py       the whole system for apps (tag.server()) and the Develop agent
     updates.py             a new release on GitHub: finding it, installing it, going back
     service_image.py       the service label a tag can be told to show
     hub_display.py         the connected-tags list on the hub's own panel

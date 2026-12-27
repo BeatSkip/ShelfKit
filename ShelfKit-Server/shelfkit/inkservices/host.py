@@ -43,7 +43,7 @@ from typing import Callable
 
 from PIL import Image
 
-from .. import displays, series
+from .. import displays, series, server_status
 from .appstore import AppStore, app_db_path
 from . import scaffold
 from .loader import INKAPPS_DIR, LoadedApp, load_app, load_apps
@@ -75,6 +75,8 @@ class AppHost:
         self.tag_info = tag_info
         self.fetch = fetch or http_json
         self.clock = clock
+        self.status: Callable[[], dict] | None = None         # the whole system, for tag.server()
+        self.machine = server_status.Machine()
         self._due: dict[tuple[str, str, str], float] = {}     # (app, tag, timer) -> when
         self._slots: dict[str, tuple] = {}                    # tag -> where its histories were last seen
         # for the smart home; both are called on the thread that ran the app and return at once
@@ -736,7 +738,7 @@ class AppHost:
             config=app.read_config(st.config(home)),
             data=st.state(home), shared=st.state(""), db=st.sql,
             battery=info.get("battery"), display=displays.preset(info.get("display")),
-            now=self.clock(), fetch=self.fetch, tokens=self._token,
+            now=self.clock(), fetch=self.fetch, status=self.status, tokens=self._token,
             vars=appsettings.variables(self.store, app.id),
             events=app.events,
             secrets=lambda name, _app=app.id: appsettings.secret(self.store, _app, name) or self._token(name),
@@ -1111,6 +1113,7 @@ class AppHost:
         def loop() -> None:
             while not self._stop.wait(interval):
                 try:
+                    self.machine.sample()
                     self.run_due()
                 except Exception as exc:  # noqa: BLE001 - the scheduler must keep going
                     self._log("_host", f"scheduler: {type(exc).__name__}: {exc}")

@@ -10,6 +10,7 @@ Pi's pins are a made-up gpiod, and the chip on the debug wire is axsdb_sim.py's.
 from __future__ import annotations
 
 import json
+import os
 import socket
 import sys
 import tempfile
@@ -141,9 +142,13 @@ def the_list() -> None:
     check("every default name fits", all(len(t["name"]) <= 24 for t in here.values()))
     check("the Pi's pins need a Pi", here["galileo-pi"]["problem"] and not here["galileo-usb"]["problem"])
     three = {t["id"]: t for t in hub_types.listing("Raspberry Pi 3 Model B Rev 1.2")}
-    check("a Pi 3 can have a Galileo on its pins, not a Juno",
-          not three["galileo-pi"]["problem"] and "Pi 4 or 5" in three["juno-pi"]["problem"])
+    check("a Pi 3 can have a Galileo or a Juno on its one serial port", not three["juno-pi"]["problem"]
+          and three["galileo-pi"]["port"] == three["juno-pi"]["port"] == "/dev/serial0")
+    check("with the Juno's wires on that port", dict(three["juno-pi"]["wires"]) == {
+        "IO 1 (RX)": "GPIO14, pin 8", "IO 2 (TX)": "GPIO15, pin 10", "debug pin 2 (3.3 V)": "pin 1",
+        "debug pin 1 (GND)": "pin 25"} and "raspi-config" in three["juno-pi"]["setup"])
     four, five = ({t["id"]: t for t in hub_types.listing(m)} for m in (PI4, PI5))
+    check("a Pi 4's Juno has its own pins", dict(four["juno-pi"]["wires"])["IO 1 (RX)"] == "GPIO8, pin 24")
     check("the serial ports of a Pi 4", (four["galileo-pi"]["port"], four["juno-pi"]["port"])
           == ("/dev/serial0", "/dev/ttyAMA4"))
     check("and of a Pi 5", (five["galileo-pi"]["port"], five["juno-pi"]["port"]) == ("/dev/ttyAMA0", "/dev/ttyAMA3"))
@@ -167,6 +172,24 @@ def addresses() -> None:
             check(f"{host!r} port {port!r} is refused", False)
         except ValueError:
             pass
+
+
+def two_names(tmp: Path) -> None:
+    """Linux: /dev/serial/by-id/... is a link to /dev/ttyACM0. They are one port."""
+    link = "/dev/serial/by-id/usb-ShelfKit_ShelfKit_Juno__CC2531__JUNO-00124B001CD4A8B5-if00"
+    real = os.path.realpath
+    with mock.patch.object(serial_link.os.path, "realpath", lambda p, **k: "/dev/ttyACM0" if p == link
+                           else p if str(p).startswith("/dev/") else real(p, **k)):
+        check("a by-id name and its device are one port",
+              serial_link.port_id(link) == serial_link.port_id("/dev/ttyACM0") != serial_link.port_id("/dev/ttyACM1"))
+        store = Store(tmp / "names.db")
+        store.set_setting(app_mod.HUBS_SETTING, [{"key": "c", "name": "Juno"}])
+        store.set_setting("pane.c.port", link)
+        app = App([PortSpec("A", "/dev/ttyACM0", guessed=True), PortSpec("B", "")], store=store)
+        added = [p for p in app.panes.values() if p.spec.port == link]
+        check("a hub's own port is not listed again as a debug port", added and not app.panes["a"].spec.port)
+        check("the page gets both names", added and (added[0].state()["port"], added[0].state()["device"])
+              == (link, "/dev/ttyACM0"))
 
 
 def over_wifi(tmp: Path) -> None:
@@ -329,6 +352,7 @@ def main() -> int:
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
         the_list()
         addresses()
+        two_names(Path(folder))
         over_wifi(Path(folder))
         on_the_pi(Path(folder))
     print(f"\n{len(FAILED)} failed" if FAILED else "\nall passed")

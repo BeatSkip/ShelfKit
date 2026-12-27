@@ -22,7 +22,7 @@ from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlparse
 
-from . import hub_types, hubhost, prefs as prefs_mod, serial_link, updates as updates_mod
+from . import hub_types, hubhost, prefs as prefs_mod, serial_link, server_status, updates as updates_mod
 from .firmware import board_name as firmware_board_name
 from .flasher import Flasher, axsdb_problem, resolve_axsdb, same_port
 from .gpio_config import GpioConfig
@@ -403,6 +403,7 @@ class Pane:
             "profile": self.profile,
             "type": self.type,
             "port": self.spec.port,
+            "device": serial_link.device_of(self.spec.port),     # what a /dev/serial/by-id name is now
             "baud": self.spec.baud,
             "live_baud": worker.live_baud,
             "open": worker.is_open,
@@ -606,9 +607,9 @@ class App:
                 pane.spec.baud = baud
                 pane.worker.spec.baud = baud
         # the port build_specs() guessed for an unnamed pane may be an added hub's
-        taken = {p.spec.port.casefold() for p in self.panes.values() if p.added and p.spec.port}
+        taken = {serial_link.port_id(p.spec.port) for p in self.panes.values() if p.added and p.spec.port}
         for key, pane in self.panes.items():
-            if pane.spec.guessed and pane.spec.port.casefold() in taken:
+            if pane.spec.guessed and serial_link.port_id(pane.spec.port) in taken:
                 pane.spec.port = pane.worker.spec.port = ""
             elif saved.get(f"pane.{key}.port"):
                 pane.spec.guessed = False
@@ -4187,6 +4188,7 @@ class App:
         # tests give their own folder; the templates' pictures go next to the apps'
         kwargs_templates = {"image_dir": Path(image_dir) / "templates"} if image_dir else {}
         self.inkhost = ink_host.AppHost(self.store, self.enqueue, self.ink_tag_info, **kwargs)
+        self.inkhost.status = lambda: server_status.status(self, self.inkhost.machine)
         self.inkhost.on_emit = lambda *a: self.integrations and self.integrations.emitted(*a)
         self.inkhost.on_change = lambda hex_id: self.integrations and self.integrations.changed()
         self.templates = TemplateService(self.store, self.enqueue, self.ink_tag_info,

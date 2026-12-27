@@ -339,7 +339,8 @@ class Flasher:
                     return {"ok": False, "error": "Pick a serial port."}
                 # a port a pane holds goes through that pane: it is closed and reopened
                 pane = next((p for p in app.panes.values()
-                             if not p.removed and same_port(p.spec.port, port)), None)
+                             if not p.removed and p.spec.port
+                             and serial_link.port_id(p.spec.port) == serial_link.port_id(port)), None)
                 if pane is None:
                     spec = serial_link.PortSpec(name=port, port=port)
             else:
@@ -368,7 +369,7 @@ class Flasher:
             on_hub = method == "gpio" and pane is not None
             if method in ("serial", "rp2350"):
                 on_hub = any((pane is not None and pane.key == key)
-                             or same_port(spec.port, app.panes[key].spec.port)
+                             or serial_link.port_id(spec.port) == serial_link.port_id(app.panes[key].spec.port)
                              for key in app.hub_keys())
             if on_hub and app._transfer_running():
                 return {"ok": False,
