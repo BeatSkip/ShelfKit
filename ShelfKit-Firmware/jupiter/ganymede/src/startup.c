@@ -31,8 +31,9 @@ void DebugMon_Handler(void)     __attribute__((weak, alias("Default_Handler")));
 void PendSV_Handler(void)       __attribute__((weak, alias("Default_Handler")));
 void SysTick_Handler(void)      __attribute__((weak, alias("Default_Handler")));
 
-/* Device IRQs used by BURTC and Silicon Labs RAIL */
+/* Device IRQs used by BURTC, the NFC tap wake and Silicon Labs RAIL */
 void BURTC_IRQHandler(void)     __attribute__((weak, alias("Default_Handler")));
+void GPIO_EVEN_IRQHandler(void) __attribute__((weak, alias("Default_Handler")));
 void EMUDG_IRQHandler(void)     __attribute__((weak, alias("Default_Handler")));
 void AGC_IRQHandler(void)       __attribute__((weak, alias("Default_Handler")));
 void BUFC_IRQHandler(void)      __attribute__((weak, alias("Default_Handler")));
@@ -69,7 +70,9 @@ const vector vectors[16 + DEVICE_IRQS] = {
     SysTick_Handler,
     [16 +  0 ... 16 + 17] = Default_Handler,
     [16 + 18]             = BURTC_IRQHandler,
-    [16 + 19 ... 16 + 28] = Default_Handler,
+    [16 + 19 ... 16 + 25] = Default_Handler,
+    [16 + 26]             = GPIO_EVEN_IRQHandler,
+    [16 + 27 ... 16 + 28] = Default_Handler,
     [16 + 29]             = EMUDG_IRQHandler,
     [16 + 30]             = Default_Handler,
     [16 + 31]             = AGC_IRQHandler,

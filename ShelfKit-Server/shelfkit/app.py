@@ -49,6 +49,7 @@ SM_OP_SET_RAIL = 15     # shelfmsg.h: [1] 0 = NFC tap, 1 = battery saver (no tap
 # layer answers before the application looks) and ignores it, so the server would record a
 # mode the tag never took: older or unknown firmware is refused instead.
 RAIL_MIN_FW = (1, 1, 0, 62)
+GANYMEDE_TAP_FW = (1, 3, 0, 95)     # the first Ganymede firmware that wakes for a phone, or not
 # 128-byte chunks, windowed sends, SM_OP_SET_RADIO and multicast updates (Axsem 1.1.0-63)
 BIG_MIN_FW = (1, 1, 0, 63)
 SM_OP_SET_RADIO = 16
@@ -1131,8 +1132,8 @@ class App:
                 pf_tap = (bool(int(flags.group(2), 16) & SM_PF_TAP)
                           if flags and RE_POLL_LOAD.search(text) else None)
                 if flags is None and RE_POLL_BOARD.search(text):
-                    # Juno and Mariner leave the flags out, and no tag of theirs reports taps:
-                    # this is the report after a refresh or the hourly one
+                    # Juno and Mariner before 1.3.0-95 leave the flags out: more likely the
+                    # report after a refresh or the hourly one than a tap
                     pf_tap = False
                 prev_fw = self.tag_fw.get(addr)
                 if self._is_tap(addr, fw is not None,
@@ -3765,8 +3766,9 @@ class App:
             have = tuple(int(x) for x in str(info["version"]).split(".")) + (int(info["build"]),)
         except (KeyError, TypeError, ValueError):
             return False, "its firmware version could not be read"
-        if have < RAIL_MIN_FW:
-            want = ".".join(str(x) for x in RAIL_MIN_FW[:3]) + f"-{RAIL_MIN_FW[3]}"
+        need = GANYMEDE_TAP_FW if self._board_of(addr) == 0x13 else RAIL_MIN_FW
+        if have < need:
+            want = ".".join(str(x) for x in need[:3]) + f"-{need[3]}"
             got = f"{info['version']}-{info['build']}"
             return False, f"it runs {got}; the power mode needs {want} or later"
         return True, None
@@ -3985,7 +3987,15 @@ class App:
         with self.lock:
             self.status = f"writing the NFC link of {hex_code} ..."
         have = self._read_nfc(key, addr, len(want), cancel)
-        frames = nfclink.write_frames(want, have)
+        lo = nfclink.CC_ADDR
+        if self._board_of(addr) == 0x13:        # an NTAG I2C: its container stays (nfclink.py)
+            if nfclink.CC_ADDR + len(want) > nfclink.NTAG_HI:
+                return {"ok": False, "error": "the link does not fit this tag's NFC chip"}
+            if have is None:
+                return {"ok": False, "error": "the tag did not send its NFC chip"}
+            want = have[:4] + want[4:]
+            lo = nfclink.NTAG_LO
+        frames = nfclink.write_frames(want, have, lo)
         for frame in frames:
             if not self._send_frame(key, addr, frame, cancel):
                 return {"ok": False, "error": "the tag did not acknowledge the NFC write"}

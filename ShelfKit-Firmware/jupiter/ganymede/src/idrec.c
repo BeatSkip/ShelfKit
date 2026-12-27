@@ -6,7 +6,7 @@
  *   [0..3]  'S' 'K' 'I' 'D'
  *   [4..5]  node_id (LE16)
  *   [6..7]  poll_s  (LE16, 0 = use default)
- *   [8]     reserved (0)
+ *   [8]     flags (IDREC_F_*; 0 in records written before 1.3.0-95)
  *   [9]     checksum byte so sum of bytes 0..9 == 0 mod 256
  */
 
@@ -15,6 +15,8 @@
 #include "efr32fg22.h"
 
 #define IDREC_LEN   10u
+
+uint8_t idrec_flags;
 
 static uint8_t rec_check(const uint8_t b[IDREC_LEN])
 {
@@ -43,6 +45,7 @@ bool idrec_load(uint16_t *node_id, uint16_t *poll_s)
     }
     if (node_id) *node_id = nid;
     if (poll_s)  *poll_s  = ps;
+    idrec_flags = b[8];
     return true;
 }
 
@@ -59,7 +62,7 @@ bool idrec_save(uint16_t node_id, uint16_t poll_s)
     b[5] = (uint8_t)(node_id >> 8);
     b[6] = (uint8_t)poll_s;
     b[7] = (uint8_t)(poll_s >> 8);
-    b[8] = 0u;
+    b[8] = idrec_flags;
     b[9] = 0u;
     b[9] = (uint8_t)(0x100u - rec_check(b));
 

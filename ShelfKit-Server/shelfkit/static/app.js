@@ -1938,7 +1938,8 @@ function renderInspector() {
   const est = row.powerEst;
   const railNote = row.railPending != null
     ? "Queued. The tag restarts into it at its next check-in."
-    : !row.railSupported ? "Needs tag firmware 1.1.0-62 or later (reported after a reset or a tap)."
+    : !row.railSupported ? row.board === 0x13 ? "Needs tag firmware 1.3.0-95 or later (reported after a reset or a tap)."
+    : "Needs tag firmware 1.1.0-62 or later (reported after a reset or a tap)."
     : row.railOff == null
       ? (est ? `Firmware default (NFC tap, ~${est.avg_ua} \u00b5A / ~${lifeText(est.life_days)}). Battery saver drops to ~${est.alt_avg_ua} \u00b5A (~${lifeText(est.alt_life_days)}).`
         : "Firmware default, not set from here yet.")

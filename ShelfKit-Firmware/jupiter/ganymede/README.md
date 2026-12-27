@@ -54,7 +54,7 @@ Build options: `--define GANYMEDE_EM1_SLEEP=1` (EM1 instead of EM2, so SWD attac
 | `src/rf_rail.c`, `src/rail_shim.c`, `src/sl_efr32.c` | RAIL 802.15.4, the symbols RAIL needs, ShelfLink |
 | `src/eco_rx.c`, `src/epd_bwry.c`, `src/svc.c` | ECO decoder, panel driver, power-on service screen |
 | `src/pm.c`, `src/hal.c` | BURTC and EM2 sleep, clocks, GPIO, LEDs, sensors |
-| `src/idrec.c`, `src/fw_rx.c`, `src/spiflash.c`, `src/nfc.c` | identity record, OTA receiver, SPI flash, NFC |
+| `src/idrec.c`, `src/fw_rx.c`, `src/spiflash.c`, `src/nfc.c` | identity record, OTA receiver, SPI flash, NFC and the wake for a phone |
 | [`../../platform/efr32xg22/`](../../platform/efr32xg22) | 16 KB bootloader, OTA flash map, RAIL library |
 
 ## What is shared

@@ -14,8 +14,8 @@
 | **Release file** | `shelfkit-ganymede-full-latest.hex` (first flash), `shelfkit-ganymede-latest.hex` (OTA) |
 | **Flash with** | SWD (SWCLK PA01, SWDIO PA02, nRESET): Raspberry Pi Pico running `debugprobe` + pyOCD, or J-Link / Simplicity Commander. The first step is a mass-erase unlock, which removes the stock firmware for good. Later updates go over the air. See [the bring-up guide](../ganymede-bringup.md#swd-wiring-unlock-flashing). |
 | **Talks to** | Juno |
-| **Status** | Working (2026-12-15): 4-colour refresh, radio link to Juno-1, compressed images, identity record, EM2 sleep and wireless OTA verified. Sleep current not measured. The lock ([wireless-security.md](../wireless-security.md)) is built in, but **not tried on a tag yet**. |
-| **Units** | 2, both unlocked: node id `6C87` (EUI-64 `7C:31:FA:FF:FE:51:68:29`); node id `B0CD` (EUI-64 `7C:31:FA:FF:FE:51:B4:63`), flashed with 1.1.1-70 on 2026-12-16, verified with Juno-1 on 2026-12-17: radio, compressed image, 20.0 s refresh |
+| **Status** | Working (2026-12-15): 4-colour refresh, radio link to Juno-1, compressed images, identity record, EM2 sleep and wireless OTA verified. From 1.3.0-95 a phone held to the label wakes it, and its chip holds the tag's own link (2026-12-27, B0CD). Sleep current not measured. The lock ([wireless-security.md](../wireless-security.md)) is built in, but **not tried on a tag yet**. |
+| **Units** | 2, both unlocked: node id `6C87` (EUI-64 `7C:31:FA:FF:FE:51:68:29`); node id `B0CD` (EUI-64 `7C:31:FA:FF:FE:51:B4:63`), flashed with 1.1.1-70 on 2026-12-16, verified with Juno-1 on 2026-12-17: radio, compressed image, 20.0 s refresh; runs 1.3.0-95 since 2026-12-27, through Juno-2 |
 | **Skill / deep docs** | [ganymede-bringup.md](../ganymede-bringup.md); [`jupiter/ganymede` README](../../ShelfKit-Firmware/jupiter/ganymede/README.md) |
 
 Pinout, wiring, unlock, panel protocol, radio framing and the build/test workflow are all in
@@ -40,6 +40,7 @@ where the facts came from.
 - The unlock is a mass erase: the stock firmware is gone for good (the UserData page survives).
 - While locked, the stock firmware drops into EM4 fast: attach right after power-up.
 - PC06 and PA06 are **low = on**; drive no pin high into an unpowered chip.
+- Its NFC chip's field detect is **PA08**, low while a phone is there. Details: [bring-up guide](../ganymede-bringup.md#a-phone-wakes-the-tag).
 - Never write NTAG block 0 or `0x0C`–`0x0E`.
 - Stop `TIMER0` and wait for it before disabling it, or it BusFaults.
 

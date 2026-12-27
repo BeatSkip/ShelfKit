@@ -3,13 +3,14 @@
  * @brief NXP NTAG I2C (0x55) driver on I2C0 (Ganymede / RFRTx026D)
  *
  * Pins from board.h:
- *   SDA = PD02, SCL = PD03, PWR = PC05 (high = on, 10 ms warm-up).
+ *   SDA = PD02, SCL = PD03, PWR = PC05 (high = on, 10 ms warm-up), FD = PA08 (low = a phone).
  */
 
 #include "nfc.h"
 #include "efr32fg22.h"
 #include "board.h"
 #include "hal.h"
+#include "pm.h"
 
 #define PIN_PORT(x)     ((uint8_t)((x) >> 4))
 #define PIN_NUM(x)      ((uint8_t)((x) & 0x0Fu))
@@ -183,4 +184,53 @@ bool nfc_write_block(uint8_t block, const uint8_t data[16])
     }
     nfc_close();
     return ok;
+}
+
+/* ── A phone at the label ───────────────────────────────────────────────── */
+
+#define FD_LINE     (1UL << BOARD_NFC_FD_PIN)   /* interrupt line 8, on pin 8 of port A */
+#define FD_LOW_MAX  3u          /* sleeps a pin that is low may stay watched */
+
+static uint8_t fd_low = FD_LOW_MAX;     /* low at the last arms, in a row */
+static volatile uint8_t fd_hit;
+
+void GPIO_EVEN_IRQHandler(void)
+{
+    GPIO_IEN_CLR = FD_LINE;             /* once per sleep: a phone switches its field on and off */
+    GPIO_IF_CLR  = FD_LINE;
+    fd_hit = 1u;
+    pm_wake();
+}
+
+void nfc_tap_arm(void)
+{
+    fd_hit = 0u;
+    gpio_mode(0u, BOARD_NFC_FD_PIN, GPIO_MODE_INPUTPULLFILTER, 1);
+    delay_us(50u);
+    if (gpio_get(0u, BOARD_NFC_FD_PIN)) {
+        fd_low = 0u;
+    } else if (fd_low < FD_LOW_MAX) {
+        fd_low++;                       /* the phone is still there: watch for the next one */
+    } else {
+        /* never high, or low for long: the pull-up would only cost current (~70 uA) */
+        gpio_mode(0u, BOARD_NFC_FD_PIN, GPIO_MODE_DISABLED, 0);
+        return;
+    }
+
+    GPIO_EXTIPSELH   &= ~0xFUL;         /* line 8: port A, pin 8 */
+    GPIO_EXTIPINSELH &= ~0xFUL;
+    GPIO_EXTIFALL_SET = FD_LINE;
+    GPIO_IF_CLR       = FD_LINE;
+    nvic_clear(GPIO_EVEN_IRQn);
+    nvic_enable(GPIO_EVEN_IRQn);
+    GPIO_IEN_SET      = FD_LINE;
+}
+
+bool nfc_tap_take(void)
+{
+    GPIO_IEN_CLR = FD_LINE;
+    gpio_mode(0u, BOARD_NFC_FD_PIN, GPIO_MODE_DISABLED, 0);
+    bool tap = fd_hit != 0u;
+    fd_hit = 0u;
+    return tap;
 }

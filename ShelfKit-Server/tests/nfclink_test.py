@@ -59,8 +59,10 @@ def test_encoding() -> None:
 class FakeTag:
     """The tag's NFC EEPROM and the hub log its answers end up in."""
 
-    def __init__(self, addr: int, firmware_has_op: bool = True, cc_sticks: bool = False):
+    def __init__(self, addr: int, firmware_has_op: bool = True, cc_sticks: bool = False,
+                 board: int = 0x11):
         self.addr = addr
+        self.board = board
         self.ee = bytearray(0x400)
         self.ee[0x00C:0x010] = bytes.fromhex("e110000f")     # what SES ships
         self.ee[0x010:0x013] = bytes.fromhex("0300fe")
@@ -81,6 +83,8 @@ class FakeTag:
             data = payload[3:]
             assert at % 4 == 0 and len(data) % 4 == 0 and data, "unaligned write"
             assert nfclink.SM_NFC_LO <= at and at + len(data) <= nfclink.SM_NFC_HI, "out of range"
+            if self.board == 0x13 and (at < 0x10 or at + len(data) > 0xC0):
+                return                                    # jupiter/ganymede handle_nfc_write
             self.writes.append(at)
             for i, value in enumerate(data):
                 if self.cc_sticks and 0x00C <= at + i < 0x010:
@@ -109,6 +113,7 @@ def fake_app(tag: FakeTag, base: str = "https://shelf.example.org", local: bool 
     app.hub_key_for = lambda addr=None: "hub"
     app.tag_page_base = lambda: (base, local)
     app._ping_hub = lambda key, cancel: True
+    app._board_of = lambda addr: tag.board
     app._event = lambda kind, who, text: events.append((kind, who, text))
 
     def send(key, addr, payload, cancel):
@@ -147,6 +152,17 @@ def test_write() -> None:
     result = fake_app(stuck).write_nfc_link(0x0103)
     check("a CC the chip refuses is reported",
           result.get("ok") is False and "capability container" in result["error"], result)
+
+    ntag = FakeTag(0x6C87, board=0x13)
+    ntag.ee[0x00C:0x010] = bytes.fromhex("e1106d0f")
+    result = fake_app(ntag).write_nfc_link(0x6C87)
+    check("Ganymede's chip gets the link", result.get("ok") is True
+          and nfclink.read_url(bytes(ntag.ee[0x00C:0x060])) == "https://shelf.example.org/tag/6C87",
+          result)
+    check("and keeps its own capability container", ntag.ee[0x00C:0x010].hex() == "e1106d0f"
+          and ntag.writes[-1] == 0x010, ntag.writes)
+    long = fake_app(FakeTag(0x6C87, board=0x13), base="https://" + "a" * 170 + ".org")
+    check("a link too long for it is refused", "does not fit" in long.write_nfc_link(0x6C87)["error"])
 
     local = fake_app(FakeTag(0x0104), base="http://127.0.0.1:8787", local=True)
     result = local.write_nfc_link(0x0104)

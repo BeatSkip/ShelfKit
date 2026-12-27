@@ -42,6 +42,7 @@ static inline void nvic_disable(uint8_t irqn) { NVIC_ICER(irqn >> 5) = 1UL << (i
 static inline void nvic_clear(uint8_t irqn)   { NVIC_ICPR(irqn >> 5) = 1UL << (irqn & 31u); }
 
 #define BURTC_IRQn          18u
+#define GPIO_EVEN_IRQn      26u
 
 /* ── Peripheral base addresses (Secure / default reset mapping) ─────────── */
 #define EMU_BASE            0x40004000UL
@@ -231,6 +232,15 @@ typedef struct {
 #define GPIO_P_SET(port)            ((GPIO_PORT_TypeDef *)(GPIO_BASE + 0x1000UL + (uint32_t)(port) * 0x30UL))
 #define GPIO_P_CLR(port)            ((GPIO_PORT_TypeDef *)(GPIO_BASE + 0x2000UL + (uint32_t)(port) * 0x30UL))
 
+/* External interrupts, lines 8 and up: each watches one pin of its own group of four. In EM2
+ * only ports A and B can wake the chip. */
+#define GPIO_EXTIPSELH              (*(volatile uint32_t *)(GPIO_BASE + 0x404UL))
+#define GPIO_EXTIPINSELH            (*(volatile uint32_t *)(GPIO_BASE + 0x40CUL))
+#define GPIO_EXTIFALL_SET           (*(volatile uint32_t *)(GPIO_BASE + 0x1414UL))
+#define GPIO_IF_CLR                 (*(volatile uint32_t *)(GPIO_BASE + 0x2420UL))
+#define GPIO_IEN_SET                (*(volatile uint32_t *)(GPIO_BASE + 0x1424UL))
+#define GPIO_IEN_CLR                (*(volatile uint32_t *)(GPIO_BASE + 0x2424UL))
+
 #define GPIO_I2CROUTE(n)            ((GPIO_I2CROUTE_TypeDef *)(GPIO_BASE + 0x490UL + (uint32_t)(n) * 0x10UL))
 #define GPIO_TIMERROUTE(n)          ((GPIO_TIMERROUTE_TypeDef *)(GPIO_BASE + 0x57CUL + (uint32_t)(n) * 0x20UL))
 #define GPIO_USARTROUTE(n)          ((GPIO_USARTROUTE_TypeDef *)(GPIO_BASE + 0x61CUL + (uint32_t)(n) * 0x20UL))
@@ -240,6 +250,7 @@ typedef struct {
 #define GPIO_MODE_DISABLED          0x0UL
 #define GPIO_MODE_INPUT             0x1UL
 #define GPIO_MODE_INPUTPULL         0x2UL
+#define GPIO_MODE_INPUTPULLFILTER   0x3UL       /* pulled to DOUT, glitches filtered */
 #define GPIO_MODE_PUSHPULL          0x4UL
 #define GPIO_MODE_WIREDAND          0x8UL
 #define GPIO_MODE_WIREDANDFILTER    0x9UL

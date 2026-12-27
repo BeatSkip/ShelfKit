@@ -20,7 +20,8 @@
  *       decoded in 16-row bands and interleaved to 2bpp BWRY on SM_OP_IMG_END.
  *
  * Also implements SM_OP_SET_ID, SM_OP_SET_POLL, SM_OP_WIPE, SM_OP_FLASH_DUMP
- * (W25Q80 SPI flash + SM_DUMP_NFC for NTAG I2C), and SM_OP_NFC_WRITE.
+ * (W25Q80 SPI flash + SM_DUMP_NFC for NTAG I2C), SM_OP_NFC_WRITE and SM_OP_SET_RAIL (whether
+ * a phone held to the label wakes the tag).
  */
 
 #include <libmftypes.h>
@@ -93,6 +94,21 @@ static int8_t   last_rssi;
 static uint8_t  fails;
 static uint8_t  want_ext = 1u;
 static uint8_t  poll_buf[SM_POLL_EXT5_LEN];
+
+/*
+ * A phone held to the label, as on Europa: check in at once, and once more 5 s later in case the
+ * server had nothing ready yet. A pin that keeps triggering must not empty the cells: after
+ * TAP_CHAIN_MAX cycles in a row that began with a tap, the next TAP_HOLDOFF sleeps ignore it.
+ */
+#define TAP_FOLLOW_S    5u
+#define TAP_CHAIN_MAX   4u
+#define TAP_HOLDOFF     30u
+static uint8_t  tap_seen;       /* this cycle began with a tap */
+static uint8_t  tap_fu;         /* this cycle is the second check-in after one */
+static uint8_t  tap_follow;     /* that second check-in is still due */
+static uint8_t  tap_report;     /* the hub does not know about the tap yet */
+static uint8_t  tap_chain;
+static uint8_t  tap_hold;
 
 static uint8_t  phase;
 static uint16_t next_s;
@@ -527,6 +543,16 @@ static void on_rx(const struct sl_rx *rx)
     case SM_OP_NFC_WRITE:
         handle_nfc_write(m, len);
         break;
+    case SM_OP_SET_RAIL:
+        if (len >= 2u && m[1] <= SM_RAIL_OFF) {
+            uint8_t want = (m[1] == SM_RAIL_OFF) ? IDREC_F_NO_TAP : 0u;
+            if ((idrec_flags & IDREC_F_NO_TAP) != want) {
+                idrec_flags = (uint8_t)((idrec_flags & (uint8_t)~IDREC_F_NO_TAP) | want);
+                (void)idrec_save(node_id, poll_s == SHELF_POLL_IDLE_S ? 0u : poll_s);
+                want_ext = 1u;
+            }
+        }
+        break;
     default:
         break;
     }
@@ -546,6 +572,7 @@ static void on_done(const struct sl_done *done)
     if (done->result == SL_OK && rsp && rsp->len >= 2u) {
         fails = 0u;
         want_ext = 0u;
+        tap_report = 0u;
         last_rssi = (int8_t)rsp->rssi;
         ganymede_diag.polls_ok++;
         ganymede_diag.last_rssi = last_rssi;
@@ -575,6 +602,50 @@ static void on_done(const struct sl_done *done)
     }
     phase = PH_SLEEP;
     ganymede_diag.phase = phase;
+}
+
+/* Right before the sleep */
+static void tap_before_sleep(void)
+{
+    if (tap_seen) {
+        tap_chain++;
+    } else if (!tap_fu) {
+        tap_chain = 0u;                 /* the second check-in keeps the chain, a quiet one ends it */
+    }
+    tap_seen = 0u;
+    tap_fu   = 0u;
+    if (tap_chain >= TAP_CHAIN_MAX) {
+        tap_chain = 0u;
+        tap_hold  = TAP_HOLDOFF;
+    }
+    if (tap_follow) {                   /* also when the first one got no answer */
+        tap_follow = 0u;
+        tap_fu     = 1u;
+        want_ext   = 1u;
+        if (next_s > TAP_FOLLOW_S) {
+            next_s = TAP_FOLLOW_S;
+        }
+    }
+    if (tap_hold) {
+        tap_hold--;
+    } else if (!(idrec_flags & IDREC_F_NO_TAP)) {
+        nfc_tap_arm();
+    }
+}
+
+/* Right after it */
+static void tap_after_sleep(void)
+{
+    if (!nfc_tap_take()) {
+        return;
+    }
+    tap_seen   = 1u;
+    tap_follow = 1u;
+    tap_report = 1u;
+    want_ext   = 1u;
+    led_set(LED_BLUE);                  /* the tag felt the phone, whatever the radio does next */
+    delay_ms(40);
+    led_set(0u);
 }
 
 static void send_poll(void)
@@ -641,7 +712,8 @@ static void send_poll(void)
         poll_buf[SM_POLL_IMG_DS_LO]   = (uint8_t)img_ds;
         poll_buf[SM_POLL_IMG_DS_HI]   = (uint8_t)(img_ds >> 8);
         poll_buf[SM_POLL_RADIO]       = 0u;
-        poll_buf[SM_POLL_FLAGS]       = 0u;
+        poll_buf[SM_POLL_FLAGS]       = (uint8_t)(((idrec_flags & IDREC_F_NO_TAP) ? SM_PF_RAIL_OFF : 0u)
+                                                | ((tap_report || tap_fu) ? SM_PF_TAP : 0u));
         poll_buf[SM_POLL_SAG]         = vdd_sag_q8;
         poll_buf[SM_POLL_TEMP]        = (uint8_t)safe_temp_c();
         poll_buf[SM_POLL_EPD_SAG]     = 0xFFu;
@@ -785,12 +857,14 @@ int main(void)
                 uint32_t awake_ms = pm_ms() - awake_t0;
                 active_total_ms += awake_ms;
                 uptime_s        += awake_ms / 1000u;
+                tap_before_sleep();
                 uint32_t slept   = pm_sleep_s(next_s);
                 sleep_total_s   += slept;
                 uptime_s        += slept;
                 awake_t0         = pm_ms();
                 /* Measure rested supply voltage before powering up the radio */
                 vdd_rest_mv      = hal_vdd_mv();
+                tap_after_sleep();
             }
             if (ganymede_diag.radio_err == 0u) {
                 rf_rail_listen();

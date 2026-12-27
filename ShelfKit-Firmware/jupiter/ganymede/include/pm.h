@@ -14,7 +14,10 @@ void     pm_init(void);
 /* Monotonic milliseconds since pm_init() (derived from BURTC->CNT). */
 uint32_t pm_ms(void);
 
-/* Sleeps for `seconds` seconds (wakes on BURTC compare interrupt).
+/* An interrupt that wants the main loop back calls this: it ends pm_sleep_s() early. */
+void     pm_wake(void);
+
+/* Sleeps for `seconds` seconds, or until pm_wake() (the BURTC compare interrupt wakes it).
  * Restores HFXO 38.4 MHz SYSCLK on wakeup. Returns elapsed seconds. */
 uint32_t pm_sleep_s(uint16_t seconds);
 

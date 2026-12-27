@@ -7,7 +7,7 @@
 #include "efr32fg22.h"
 #include "shelf_config.h"
 
-static volatile uint8_t burtc_woke = 0u;
+static volatile uint8_t woke = 0u;
 
 static inline void burtc_sync(void)
 {
@@ -20,7 +20,12 @@ void BURTC_IRQHandler(void)
     uint32_t flags = BURTC->IF;
     BURTC_CLR->IF = flags;
     BURTC->IEN = 0u;
-    burtc_woke = 1u;
+    woke = 1u;
+}
+
+void pm_wake(void)
+{
+    woke = 1u;
 }
 
 void pm_init(void)
@@ -58,7 +63,6 @@ uint32_t pm_sleep_s(uint16_t seconds)
     uint32_t start = BURTC->CNT;
     uint32_t target = start + ((uint32_t)seconds << 10);
 
-    burtc_woke = 0u;
     BURTC_CLR->IF = BURTC_IF_COMP;
     BURTC->COMP = target;
     burtc_sync();
@@ -76,9 +80,18 @@ uint32_t pm_sleep_s(uint16_t seconds)
     SCB_SCR             |= SCB_SCR_SLEEPDEEP;
 #endif
 
-    while (!burtc_woke) {
-        __asm volatile ("dsb\n wfi\n isb");
+    /* With interrupts masked an interrupt between the test and WFI is not lost: it stays
+     * pending, WFI returns at once, and it runs as soon as they are unmasked. */
+    for (;;) {
+        __asm volatile ("cpsid i");
+        if (woke) {
+            break;
+        }
+        __asm volatile ("dsb\n wfi\n cpsie i\n isb");
     }
+    woke = 0u;
+    __asm volatile ("cpsie i");
+    BURTC->IEN = 0u;
 
 #if !GANYMEDE_EM1_SLEEP
     SCB_SCR &= ~SCB_SCR_SLEEPDEEP;

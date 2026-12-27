@@ -629,7 +629,7 @@ def test_picture_not_shown(tmp: Path) -> None:
 
 
 def test_report_is_no_tap() -> None:
-    """Juno does not print the flag that tells a tap from an hourly report (pf=). Ganymede
+    """Juno before 1.3.0-95 does not print the flag that tells a tap from an hourly report (pf=). Ganymede
     reports in full every hour and after each refresh: no app may take that for a tap."""
     print("a full report is not an NFC tap")
     app, a, b = two_hubs()
@@ -638,6 +638,13 @@ def test_report_is_no_tap() -> None:
     b.say(line.format(GANYMEDE, 1, 900))
     wait_for(lambda: app.tags.get(GANYMEDE))
     check("Ganymede's report is no tap", GANYMEDE not in app._tap_at, app._tap_at)
+    flagged = line.replace("board=13", "radio=0 pf={3} sag=10 temp=21 esag=ff board=13")
+    b.say(flagged.format(GANYMEDE, 2, 960, "00"))
+    wait_for(lambda: app.tags.get(GANYMEDE) == 2)
+    check("nor is one that says so itself", GANYMEDE not in app._tap_at, app._tap_at)
+    b.say(flagged.format(GANYMEDE, 3, 990, "04"))
+    wait_for(lambda: app.tags.get(GANYMEDE) == 3)
+    check("one with the flag is", GANYMEDE in app._tap_at, app._tap_at)
     a.say("POLL src=0100 seq=01 rssi=-50 up=900s att=1 hubrssi=-50 vdd=0300 fw=1.1.0-49 avg=20uA life=900d img=1/150")
     wait_for(lambda: app.tags.get(EUROPA))
     check("a report of firmware before the flag still is", EUROPA in app._tap_at)

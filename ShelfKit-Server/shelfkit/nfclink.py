@@ -9,6 +9,10 @@ back through SM_OP_FLASH_DUMP with SM_DUMP_NFC set. What goes there:
   CC a phone reads as "0 bytes, not writable"; over NFC its bits can only be set, never
   cleared, but the wired side writes the EEPROM directly.
 * 0x010, the NDEF message: one URI record in a TLV, ``03 L D1 01 PL 55 <prefix> <uri> FE``.
+
+Ganymede has another chip, an NTAG I2C. The link goes to the same address, but its container
+stays as it is (it already says NDEF, and shares a block with the chip's id), and the tag takes
+writes from NTAG_LO up to NTAG_HI only.
 """
 from __future__ import annotations
 
@@ -21,6 +25,7 @@ SM_DUMP_NFC = 0x800000       # SM_DUMP_NFC (0x80) in the top address byte of a d
 CC_ADDR = 0x00C
 CC = bytes([0xE1, 0x10, 0x6F, 0x00])
 NDEF_ADDR = 0x010
+NTAG_LO, NTAG_HI = 0x010, 0x0C0     # what a tag with an NTAG I2C lets us write
 
 # NFC Forum URI record prefixes; the longest that matches is abbreviated to one byte
 _PREFIXES = {"https://www.": 0x02, "http://www.": 0x01, "https://": 0x04, "http://": 0x03}
@@ -56,14 +61,15 @@ def image(url: str) -> bytes:
     return CC + ndef_message(url)
 
 
-def write_frames(want: bytes, have: bytes | None) -> list[bytes]:
-    """SM_OP_NFC_WRITE payloads that turn `have` into `want` (both from CC_ADDR).
+def write_frames(want: bytes, have: bytes | None, lo: int = CC_ADDR) -> list[bytes]:
+    """SM_OP_NFC_WRITE payloads that turn `have` into `want` (both from CC_ADDR), writing
+    nothing below the address `lo`.
 
     Only chunks that differ are written. The chunk holding the NDEF TLV's start goes
     last: until it lands, a phone still finds the old message, never a half-written one.
     """
     chunks = []
-    for off in range(0, len(want), SM_NFC_CHUNK):
+    for off in range(lo - CC_ADDR, len(want), SM_NFC_CHUNK):
         part = want[off:off + SM_NFC_CHUNK]
         if have is not None and have[off:off + len(part)] == part:
             continue

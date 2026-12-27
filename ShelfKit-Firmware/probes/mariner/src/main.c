@@ -223,6 +223,17 @@ static void log_rx(const struct sl_rx __xdata *rx)
                     ((uint16_t)rx->payload[SM_POLL_IMG_DS_HI] << 8));
         }
         if (rx->len >= SM_POLL_EXT5_LEN) {
+            /* as Galileo prints them: the settings (a tap is in pf=) and the battery's load */
+            log_puts(" radio=");
+            log_dec(rx->payload[SM_POLL_RADIO]);
+            log_puts(" pf=");
+            log_hex8(rx->payload[SM_POLL_FLAGS]);
+            log_puts(" sag=");
+            log_hex8(rx->payload[SM_POLL_SAG]);
+            log_puts(" temp=");
+            log_sdec((int8_t)rx->payload[SM_POLL_TEMP]);
+            log_puts(" esag=");
+            log_hex8(rx->payload[SM_POLL_EPD_SAG]);
             log_puts(" board=");
             log_hex8(rx->payload[SM_POLL_BOARD]);
         }

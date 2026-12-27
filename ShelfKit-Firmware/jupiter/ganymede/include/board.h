@@ -48,5 +48,6 @@
 #define BOARD_NFC_PWR       0x25        /* PC05, high = on, 10 ms warm-up */
 #define BOARD_NFC_SDA       0x32        /* PD02, I2C0 */
 #define BOARD_NFC_SCL       0x33        /* PD03 */
+#define BOARD_NFC_FD_PIN    8           /* PA08, field detect: low while a phone is there */
 
 #endif /* BOARD_H */

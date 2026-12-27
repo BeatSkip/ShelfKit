@@ -126,12 +126,12 @@ measurements. The firmware's copy is
 | PA00 | flash SCK | USART1 | | yes |
 | PA01 | SWCLK | SWD | | yes |
 | PA02 | SWDIO | SWD | | yes |
-| PA03 | unknown | | NFC field detect? | no |
+| PA03 | unused | | not the NFC field detect: stays high on a pull-up when a phone is there | yes |
 | PA04 | flash MISO | USART1 | | yes |
 | PA05 | flash nCS | GPIO | low = selected | yes |
 | PA06 | flash power | GPIO | P-MOSFET, **low = on** | yes |
 | PA07 | EPD BUSY | GPIO | **high = ready** | yes |
-| PA08 | unknown | | NFC field detect? | no |
+| PA08 | NFC field detect | GPIO, EXTI 8 | **low = a phone is there**, open drain: needs the pull-up; works with PC05 off | yes |
 | PB00 | flash MOSI | USART1 | | yes |
 | PB01 | LED green | GPIO | high = on | yes |
 | PB02 | LED red | GPIO | high = on | yes |
@@ -209,6 +209,18 @@ Our chip's capability container reads `E1 10 6D 0F`.
 | `0x00` | UID, lock bytes, capability container; byte 0 sets the I2C address. **Never write.** |
 | `0x01`–`0x0B` | free user memory: the only blocks `nfc_write_block()` accepts |
 | `0x0C`–`0x0E` | Imagotag provisioning data. **Never write.** |
+
+#### A phone wakes the tag
+
+From 1.3.0-95, as on Europa. The chip pulls its field-detect output (PA08) low when a phone comes near,
+powered by the phone's own field, so PC05 stays off. The tag watches that pin only while it sleeps, with
+the internal pull-up; port A can wake the chip from EM2. A tap gives a short blue blink, a check-in at once
+with the tap flag (`pf=04`), and a second one 5 s later. After four taps in a row the next 30 sleeps ignore
+the pin, so a phone left on the tag does not empty the cells. **Battery saver** (`SM_OP_SET_RAIL`) turns it off;
+the choice is kept in byte 8 of the identity record.
+
+Found on B0CD (2026-12-27) by watching both free pins, PA03 and PA08. What it adds to the sleep current is
+not measured.
 
 ### SPI flash
 
@@ -528,8 +540,17 @@ The `_ms` fields count 1 ms polls, not a timer. Multi-byte values are little end
   can undo. The crystal only improves the clock's accuracy; it saves nothing worth having in sleep.
 - **Battery life:** [ganymede-power-analysis.md](ganymede-power-analysis.md) has the estimate, the
   changes worth making and what to measure first. None of them is built yet.
-- **NFC field-detect wake:** identify the NTAG `FD` pin (likely `PA03` or `PA08`) and wire EM2 GPIO
-  wake so a phone tap triggers an immediate check-in (matching Europa's `@app.on_tap` experience).
+- **Greys and extra colours (research, 2026-12-27, nothing tried):** the panel shows four colours because
+  its built-in waveforms do. Two public findings say more is possible with a waveform of our own:
+  - [epaper-lut-research](https://github.com/jonasniesner/epaper-lut-research) loads a 535-byte table into
+    register `0x20` of JD7966x controllers and reports 16 states on several four-colour panels, a 7.5" one
+    among them, in three passes (a normal refresh and two short ones). It names no real green.
+  - E Ink's own [Ripple waveforms](https://www.eink.com/news/detail/E-Ink-Ripple-Second-Generation-Waveform-Architecture-E%20Ink-Spectra-Displays)
+    add dark and light grey to Spectra 3100 Plus with the existing particles.
+  Our controller (id `0x0D04`) is not identified. Its registers `0x00`, `0x01`, `0x03`, `0x06`, `0x10`, `0x12`, `0x50`,
+  `0x61`, `0x65`, `0xE0` and `0xE3` match the JD7966x datasheets, whose `0x00` has a bit "waveform from register".
+  The first step is safe: read the controller's own waveform memory and see whether it has that format.
+  Loading a table is not: a wrong one can mark the panel for good.
 - **Large frames & windowed transfers:** upgrade Juno (`probes/juno`) + Ganymede (`sl_efr32.c`) to
   larger 802.15.4 payloads (up to ~100 B per frame vs 32 B) and windowed ACKs (`SL_T_WDATA`), cutting
   55 KB OTA time from ~16 s to ~4 s and making uncompressed dithered photos ~3.5× faster.

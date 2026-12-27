@@ -59,7 +59,7 @@ While Home Assistant is set up, anyone who can open the ShelfKit page can search
 | A shared app: its events | event entity | no: a scene with *MQTT message received* |
 
 Gladys copies a tag's setup when you accept it. After giving the tag another template, add it again there.
-Taps come from Europa and Callisto, and not in battery saver mode.
+Taps come from Europa, Callisto and Ganymede (tag and Juno firmware 1.3.0-95 or newer), and not in battery saver mode.
 
 ### Examples
 
