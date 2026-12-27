@@ -577,9 +577,32 @@ The `_ms` fields count 1 ms polls, not a timer. Multi-byte values are little end
   | The same again in another pass | | 53 | | 43 | | 39 | | | | |
 
   Frames 1, 2 and 4 make three greys at least 8 apart, from each other and from black and white. Repeats differ by 2 to 3. They have
-  the same slight purple tint as the panel's own black. One hand-held photo in warm light, 24 °C, one tag. Not known: other temperatures and tags,
-  how long the greys last, whether marks stay, and greys next to yellow and red. A shorter frame would give finer steps in the light greys.
+  the same slight purple tint as the panel's own black.
 
+  **Finer steps, and greys next to colours** (second chart, same day, 22 to 24 °C). At about 8.3 ms a frame (`0x30` = `07`):
+
+  | Frames to black, 8.3 ms | 1 | 2 | 3 | 4 | 5 | 7 |
+  |---|---|---|---|---|---|---|
+  | L\*, with the panel's white as 100 | 96 | 83 | 70 | 60 | 54 | 47 |
+
+  - 2, 3 and 5 frames give three light greys about 15 apart; 20 ms frames reach the darker ones.
+  - Greys drawn inside yellow and red areas work too (20 ms, 1, 2 and 4 frames): 75, 51, 41 in yellow and 75, 57, 50 in red. The
+    two darker ones are lighter in red, also in the cold; the cause is not known. The yellow and red around them look clean.
+  - No marks: after a normal refresh, the places of the first chart's squares differ from their surroundings by 0.5 L\* at most.
+  - A ball shaded with the three greys looks clearly smoother than the same ball in black and white dots.
+
+  **In the cold** (the same chart in a fridge, 2026-12-27; the tag read 11 to 13 °C, where the panel loads its 11 to 15 °C table). The same
+  pulses give nearly the same greys, so one set of pulses covers about 12 to 24 °C:
+
+  | Frames to black | 8.3 ms: 1 | 2 | 3 | 4 | 5 | 7 | 20 ms, in yellow: 1 | 2 | 4 | in red: 1 | 2 | 4 |
+  |---|---|---|---|---|---|---|---|---|---|---|---|---|
+  | 22 to 24 °C | 96 | 83 | 70 | 60 | 54 | 47 | 75 | 51 | 41 | 75 | 57 | 50 |
+  | 11 to 13 °C | 96 | 83 | 72 | 59 | 51 | 44 | 72 | 49 | 38 | 72 | 53 | 47 |
+
+  The normal refresh took 55.0 s there; the grey passes took as long as in the warm (0.24 and 0.58 s).
+
+  All of this is one tag, measured in hand-held photos (both charts have a reflection at the upper left, over the
+  lightest greys). Not known: below 11 °C and above 24 °C, other tags, how long the greys last, and what many grey refreshes do to the panel.
 
   How: the usual init and picture data, then `0x01` with six bytes (`07`, then header bytes 0, 1, **3, 2**, 4 unscrambled), `0x00` = `07 AB`
   (bit 7 of the second byte: table from the register), `0x20` with the 535 bytes, `0x04`, `0x12`. `0x82` is not written, so VCOM stays
