@@ -15,6 +15,13 @@ SDCC, Arm GNU Toolchain (`arm-none-eabi-gcc`), and Python's standard library.
 *The Fleet screen: every tag that checked in, at true panel size on its shelf, with its state,
 battery and the exact frame it is showing.*
 
+**Install it** on a Raspberry Pi or other Linux computer with one line ([what it does](#on-a-raspberry-pi-or-other-linux-computer);
+[on Windows](#0-check-your-computer)):
+
+```
+curl -fsSL https://raw.githubusercontent.com/BeatSkip/ShelfKit/main/install.sh | bash
+```
+
 **Try it:** the [demo in your browser](https://beatskip.github.io/ShelfKit/), with simulated tags
 ([how it works](Demo/README.md)).
 
