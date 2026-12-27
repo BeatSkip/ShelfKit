@@ -1,7 +1,20 @@
-# Screen sets: several tags as one view (future)
+# Screen sets: several tags as one view
 
-**Status: not started.** An idea of the owner's (2026-12-25), put off on purpose. This page says how it
-should work, so it can be picked up later.
+**Status: built on 2026-12-27, in ShelfKit 1.4.0.** Not yet used on real tags. What was decided on the way:
+
+- **Settings and data belong to the set**, kept in the app's own database under a key of the set, not of
+  a tag. A new set starts with those of its first tag. A tag that leaves takes a copy, so any tag can
+  leave, also the first, and unlinking loses nothing.
+- **For the app a set is one tag:** `tag.hex_id` and the name are the first tag's on all of them.
+  `tag.screen_index`, `tag.screen_count` and `tag.screens` (every display, in order) say which part to draw.
+- **A smart home event** comes from the set's first tag, once. Sensors are the same on every tag of it.
+- **A tag out of reach keeps its place.** The app's page says it is silent and may show an old part.
+  Moving its content to the others would cost pictures each time a tag is away for a while.
+- **An app says `spreads=True`** when it divides its content. Any other app shows the same on every tag of a set.
+- In the code: `set_sets`, `_set_of` and `_leave_set` in `inkservices/host.py`, `_spread` in
+  `inkapps/meds/app.py`, *Link tags* in `static/apps.js`, tests in `test_sets` (`tests/inkservices_test.py`).
+
+The rest of this page is the plan as it was written.
 
 ## What it is
 
@@ -36,7 +49,7 @@ Fill the first tag, continue on the next, and say "+2 more" only when every tag 
 - **A tag that is out of reach or has an empty battery** hides part of the view. Decide whether the set
   should then draw as if that tag were not there.
 
-## What exists today
+## What existed before
 
 `tag.shared` and the app's own database are shared by all tags of an app, so an app can already split its
 content by itself. What is missing is in the host (`inkservices/host.py`): `_call` redraws only the tag it

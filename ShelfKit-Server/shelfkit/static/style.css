@@ -2568,3 +2568,10 @@ button.tpl-shot:hover:not(:disabled) { background: var(--case); border-color: va
 .ide .ide-file:has(.ide-new-tag) { flex-wrap: wrap; row-gap: 2px; height: auto; padding-top: 4px; padding-bottom: 4px; }
 .ide-file:has(.ide-new-tag) .ide-file-name { flex: 1 1 calc(100% - 30px); white-space: normal; overflow-wrap: anywhere; text-align: left; }
 .ide-file-name + .ide-new-tag { margin-left: 22px; }
+
+/* tags linked into one view of an app */
+.app-set { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 3px 5px; border: 1px dashed var(--rule); border-radius: 18px; }
+.app-chip-off { color: var(--red); }
+.app-card-buttons { display: inline-flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+.app-set-n { flex: none; width: 20px; height: 20px; display: inline-grid; place-items: center; border: 1px solid var(--rule); border-radius: 50%; font-size: var(--t-small); }
+[aria-checked="true"] > .app-set-n { background: var(--accent); border-color: var(--accent); color: var(--surface); }

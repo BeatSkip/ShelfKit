@@ -56,6 +56,7 @@ from ..inklayout import sprites
 from . import appsettings, devconfig, phone
 from . import sdk as sdk_module
 from .screen import AppError, tag_view
+from .host import SET_MAX
 from .sdk import pick_layout
 
 VIRTUAL = "FFF0"
@@ -199,9 +200,10 @@ def _pretend(now: str | None) -> datetime | None:
 
 def virtual(host, app_id: str, do: str = "draw", action: str | None = None,
             value: str | None = None, now: str | None = None, config: dict | None = None,
-            display: str | None = None) -> dict:
+            display: str | None = None, screens: int = 1) -> dict:
     """Run something for the virtual tag, then draw it. Never binds, never pushes. display: the
-    screen it has now; its data and settings are the same on each."""
+    screen it has now; its data and settings are the same on each. screens: as the first of a set
+    of so many tags; the pictures of the others are in "set"."""
     app = host._app(app_id)
     when = _pretend(now)
     error = None
@@ -221,6 +223,8 @@ def virtual(host, app_id: str, do: str = "draw", action: str | None = None,
         tag = host._context(app, VIRTUAL, st)
         tag.shared = st.state(VIRTUAL_SHARED)
         tag.display = displays.preset(display)
+        if screens > 1:
+            tag.set_displays = [tag.display] * screens
         if when is not None:
             tag.now = when
         calls = []
@@ -264,6 +268,17 @@ def virtual(host, app_id: str, do: str = "draw", action: str | None = None,
         finally:
             host._flush_logs(app_id, tag)
         ms = round((time.perf_counter() - started) * 1000)
+        others = []
+        for tag.screen_index in range(1, tag.screen_count):
+            try:
+                others.append({"png": base64.b64encode(host._png(host._draw(app, tag)[0])).decode("ascii")})
+            except AppError as exc:
+                others.append({"png": None, "error": str(exc)})
+            except Exception as exc:  # noqa: BLE001 - app code
+                others.append({"png": None, "error": host._failed(app_id, VIRTUAL, "render", exc)["error"]})
+            finally:
+                host._flush_logs(app_id, tag)
+        tag.screen_index = 0
         data = app.data_fn(tag) if (app.data_fn is not None and png) else tag.data
     if calls and not error:
         what = (calls[0][0] if len(calls) == 1 else "NFC tap" if do == "open" else "timers")
@@ -288,7 +303,7 @@ def virtual(host, app_id: str, do: str = "draw", action: str | None = None,
         phone_page = phone.preview_page(app, "data:image/png;base64," + png if png else "", message, kind, blocks)
     return {"phone": phone_page, "ok": error is None, "error": error, "png": png, "ms": ms, "diagnostics": diagnostics,
             "data": _jsonable(data), "state": _jsonable(tag.data), "config": tag.config,
-            "tag": _jsonable(tag_view(tag)),
+            "tag": _jsonable(tag_view(tag)), "set": others,
             "now": tag.now.isoformat(timespec="minutes"), "display": tag.display.id, "size": size}
 
 
@@ -307,6 +322,13 @@ def sizes(host, app_id: str, now: str | None = None, files: dict | None = None) 
         out = host.check_sizes(app, tag, unsaved)
         tag.logs.clear()
     return out
+
+
+def _screens(value) -> int:
+    try:
+        return min(SET_MAX, max(1, int(value or 1)))
+    except (TypeError, ValueError):
+        return 1
 
 
 def _jsonable(value):
@@ -379,6 +401,14 @@ HOW AN APP RUNS (the host, shelfkit/inkservices/host.py)
 - Colours: use only those the panel has. In a layout for several panels write the choices, best
   first: color="yellow/red" is yellow where it exists and red elsewhere; if="tag.colors.yellow"
   shows a part only where there is yellow. In Python: "yellow" in canvas.colors.
+- Sets: the owner can link tags that run the app into one view, where the next tag goes on with what
+  doesn't fit on the first. They share tag.data and tag.config, and a tap, button or timer runs once
+  for all of them; each is drawn by itself. An app that divides its content says
+  InkApp(..., spreads=True) and uses, in @app.data or @app.render, tag.screen_index (0 on the first,
+  and on a tag on its own), tag.screen_count, and tag.screens (each one's display: width, height,
+  colors). In a layout: tag.screen_number (from 1) and tag.screen_count. Say on a tag that there is
+  more on the next one, and keep content from moving between tags without need: each move is a
+  picture and costs battery. Add this only when asked, or when there is a list that can be long.
 - tag.data: this tag's state (a dict, JSON-serialisable values only), saved by the host after
   every callback. tag.shared: one dict shared by every tag running the app. tag.config: the
   owner's settings for this tag: strings, except a toggle (True or False). Declare them with
@@ -1079,7 +1109,7 @@ def handle_post(handler, path: str, body: dict) -> bool:
         elif path == "/api/dev/virtual":
             handler._json(virtual(host, app_id, str(body.get("do") or "draw"), body.get("action"),
                                   body.get("value"), body.get("now"), body.get("config"),
-                                  body.get("display")))
+                                  body.get("display"), _screens(body.get("screens"))))
         elif path == "/api/dev/sizes":
             handler._json({"sizes": sizes(host, app_id, body.get("now"), body.get("files"))})
         elif path == "/api/dev/agent":

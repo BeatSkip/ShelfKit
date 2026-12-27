@@ -249,7 +249,8 @@ Fonts: {' and '.join(FONTS)}. How many characters fit across the screen (with 6 
 ## Data
 
 - `{{{{ data.x }}}}` the app's data, `{{{{ tag.alias }}}}` / `{{{{ tag.id }}}}` the tag,
-  `{{{{ now }}}}` the time. Paths: `data.items[0].name`.
+  `{{{{ now }}}}` the time. Paths: `data.items[0].name`. On tags linked into a set,
+  `tag.screen_number` of `tag.screen_count` says which one this is (1 of 1 on its own).
 - Filters: `| upper`, `| lower`, `| title`, `| time:"%H:%M"`, `| date:"%a %d %b"`,
   `| round:1`, `| fixed:2` (always 2 decimals: 2.50), `| int`, `| count`, `| default:"-"`.
 - Conditions: `a ? 'x' : 'y'`, `==`, `!=`, `<`, `>`, `<=`, `>=`, `and`, `or`, `not`.

@@ -36,7 +36,8 @@ def tag_view(tag: TagContext) -> dict:
     """What a layout may read as `tag`."""
     return {"hex_id": tag.hex_id, "id": tag.hex_id, "alias": tag.alias or tag.hex_id,
             "notes": tag.notes or "", "battery": tag.battery, "config": tag.config,
-            "display": tag.display.id}
+            "display": tag.display.id,
+            "screen_number": tag.screen_number, "screen_count": tag.screen_count}
 
 
 def screen_orientation(app: InkApp, chosen: str | None = None, display=None) -> str:

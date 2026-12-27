@@ -94,6 +94,9 @@ The host takes care of the rest:
   reaches the app on that tag even when no phone page opens or the web address is down.
   `@app.on_open` fires when a phone opens the tag's page.
 - A screen identical to the last one is never sent, which saves the battery.
+- One layout serves every screen size, or a size gets its own (`layout.104x212.xml`).
+- **Tags can be linked into a set** that works as one view: what doesn't fit on the first goes on the
+  next. The medicine reminders do this.
 - An app that crashes logs its error and leaves every other tag alone.
 
 <table><tr>
@@ -314,7 +317,7 @@ web pages are the app.
 | [InkServices.md](Documentation/InkServices.md) | The apps vision: what InkServices are for, the app ideas |
 | [InkLayout.md](Documentation/InkLayout.md) | The layout language, renderer, skill file and status |
 | [plans/2026-11-11-inkservices.md](Documentation/plans/2026-11-11-inkservices.md) | The implementation plan, progress and roadmap |
-| [plans/2026-12-25-screen-sets.md](Documentation/plans/2026-12-25-screen-sets.md) | Future: several tags as one view of an app, the next taking what doesn't fit on the first |
+| [plans/2026-12-25-screen-sets.md](Documentation/plans/2026-12-25-screen-sets.md) | Several tags as one view of an app, the next taking what doesn't fit on the first: how it works |
 | [integrations.md](Documentation/integrations.md) | Home Assistant, Gladys, MQTT and webhooks: setup, examples, topics |
 | [wireless-security.md](Documentation/wireless-security.md) | Your own tags only: linking, locking, the recovery code, and how the key exchange works |
 | [plans/2026-12-25-security.md](Documentation/plans/2026-12-25-security.md) | The plan behind that, and what is left of it |

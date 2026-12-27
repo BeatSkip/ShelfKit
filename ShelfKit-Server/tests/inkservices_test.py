@@ -711,6 +711,171 @@ def data(tag):
     s.close()
 
 
+def test_sets(tmp: Path) -> None:
+    print("sets: several tags as one view")
+    from shelfkit.inkservices import develop
+    from shelfkit.inkservices.host import SETS_KEY, AppHost
+
+    root = tmp / "set-apps"
+    write_app(root, "duo", """
+from shelfkit.inkservices import InkApp, BLACK
+app = InkApp("duo", spreads=True)
+app.config_field("who", default="nobody")
+app.event("pressed", "Pressed")
+seen = []
+
+@app.render
+def draw(tag, canvas):
+    seen.append((tag.hex_id, tag.alias, tag.screen_index, tag.screen_count, [p.id for p in tag.screens],
+                 tag.config["who"], tag.data.get("n", 0)))
+    if tag.data.get("n", 0) > tag.screen_index:      # one more tag changes per press
+        canvas.rect((0, 0, 20 + tag.data["n"] if tag.screen_index == 0 else 20, 20), fill=BLACK)
+
+@app.on_tap
+@app.button("Press", id="press")
+def press(tag):
+    tag.data["n"] = tag.data.get("n", 0) + 1
+    tag.emit("pressed")
+
+@app.every(minutes=5)
+def tick(tag):
+    tag.data["ticks"] = tag.data.get("ticks", 0) + 1
+
+@app.sensor("Presses", id="n")
+def presses(tag):
+    return tag.data.get("n", 0)
+""")
+    write_app(root, "other", "from shelfkit.inkservices import InkApp\napp = InkApp('other')\n"
+              "@app.render\ndef d(tag, canvas): pass\n")
+    s = store_mod.Store(tmp / "sets.db")
+    calls, emitted, changed = [], [], []
+    kinds = {"0202": "vusion-2.2-bwr"}
+    h = AppHost(s, lambda kind, addr, *a, **k: calls.append(f"{addr:04X}") or {"ok": True},
+                lambda hx: {"display": kinds.get(hx), "alias": "Tag " + hx}, root=root, image_dir=tmp / "set-img")
+    h.on_emit = lambda *a: emitted.append(a[:3])
+    h.on_change = changed.append
+    seen, st = h.loaded["duo"].app.render_fn.__globals__["seen"], h.store_of("duo")
+    key = lambda: s.setting(SETS_KEY)["duo"][0]["key"]  # noqa: E731
+    for hx, who in (("0101", "ann"), ("0202", "bob"), ("0303", "cat")):
+        h.bind(hx, "duo", {"who": who})
+    h.run_action("0202", "press")
+    check("not linked: each its own data", st.state("0202")["n"] == 1 and "n" not in st.state("0101"))
+
+    for bad in ([["0101"]], [["0101", "0101"]], [["0101", "0999"]], [["0101", "0202"], ["0202", "0303"]], "x", [1]):
+        check(f"refused: {bad}", not h.set_sets("duo", bad)["ok"] and not s.setting(SETS_KEY, {}))
+    r = h.set_sets("duo", [["0101", "0202"]])
+    seen.clear()
+    h.refresh("0202")
+    check("both are drawn, as the first tag, with their own place",
+          [x[:4] for x in seen] == [("0101", "Tag 0101", 0, 2), ("0101", "Tag 0101", 1, 2)] and r["ok"], seen)
+    check("each knows the displays of all", seen[0][4] == ["vusion-2.6-bwr", "vusion-2.2-bwr"], seen[0])
+    check("a new set starts with what the first tag had", seen[1][5:] == ("ann", 0), seen[1])
+
+    calls.clear(), emitted.clear(), changed.clear()
+    r = h.tapped("0202")
+    check("a tap on the second counts for the set", r["pushed"] and st.state(key())["n"] == 1 and calls == ["0101"], (r, calls))
+    check("one event, from the first tag; both sensors follow", emitted == [("0101", "duo", "pressed")]
+          and set(changed) == {"0101", "0202"} and h.readings("0202") == h.readings("0101") == {"n": 1}, (emitted, changed))
+    calls.clear()
+    h.run_action("0101", "press")
+    check("only pictures that changed are sent", sorted(calls) == ["0101", "0202"], calls)
+    calls.clear()
+    h.refresh("0101", force=True)
+    check("force sends the asked tag only", calls == ["0101"], calls)
+    h.change_config("0202", {"who": "dan"})
+    check("settings are the set's", h.settings_of("0101")["who"] == "dan" and st.config("0101")["who"] == "ann")
+    data = {t["hex_id"]: t for t in h.app_data("duo")["tags"]}
+    check("stored data shows it on both", set(data) == {"0101", "0202", "0303"}
+          and data["0101"]["state"] == data["0202"]["state"] and data["0202"]["config"]["who"] == "dan", data)
+    check("the app list has the set", next(a for a in h.apps() if a["id"] == "duo")["sets"] == [["0101", "0202"]])
+
+    before = st.state(key()).get("ticks", 0)
+    h.run_due(0)
+    ran = h.run_due(301)
+    check("timers run once per set", ran == 2 and st.state(key())["ticks"] == before + 1, (ran, st.state(key())))
+
+    was = key()
+    h.set_sets("duo", [["0202", "0101", "0303"]])
+    check("another order and one more tag: the same set", key() == was and st.state(was)["n"] == 2)
+    h.unbind("0202")
+    check("the first tag leaves: the rest goes on", s.setting(SETS_KEY)["duo"][0]["tags"] == ["0101", "0303"]
+          and h.settings_of("0303")["who"] == "dan" and h._context(h.loaded["duo"].app, "0101").screen_count == 2)
+    check("and it has a copy", st.state("0202")["n"] == 2)
+
+    h.rename_tag("0303", "0404")            # the binding moves in the store
+    s.bind_app("0404", "duo"), s.unbind_app("0303")
+    check("a new id stays in the set", h._set_of("duo", "0404")[1] == ["0101", "0404"])
+    h.bind("0101", "other")
+    check("a set of one is no set, and keeps the data", not s.setting(SETS_KEY) and st.state("0404")["n"] == 2
+          and h.settings_of("0404")["who"] == "dan" and not [t for t in st.tags() if t.startswith("set:")], st.tags())
+
+    h.bind("0101", "duo"), h.bind("0202", "duo")
+    h.set_sets("duo", [["0101", "0202", "0404"]])
+    s.unbind_app("0202")                    # it got a template
+    h.run_due(400)
+    check("a tag that lost its app elsewhere is taken out", h._set_of("duo", "0101")[1] == ["0101", "0404"]
+          and s.setting(SETS_KEY)["duo"][0]["tags"] == ["0101", "0404"])
+    s.forget_tags(["0404"]), s.unbind_app("0404")
+    h.forget_tags(["0404"])
+    check("a forgotten tag leaves nothing behind", not s.setting(SETS_KEY) and not st.state("0404"), st.tags())
+
+    h.bind("0202", "duo")
+    h.set_sets("duo", [["0101", "0202"]])
+    h.set_sets("duo", [])
+    check("unlinked: both keep the data", st.state("0101") == st.state("0202") and not s.setting(SETS_KEY))
+    h.set_sets("duo", [["0101", "0202"]])
+    calls.clear()
+    h.disable("duo")
+    check("stopping the app ends the set, and sends nothing", not s.setting(SETS_KEY) and not calls, calls)
+    h.enable("duo")
+
+    r = develop.virtual(h, "duo", screens=3)
+    check("the virtual tag can be a set", len(r["set"]) == 2 and all(x["png"] for x in r["set"])
+          and r["tag"]["screen_count"] == 3 and not develop.virtual(h, "duo")["set"], r["set"])
+    h.close()
+    s.close()
+
+    # the medicine app: everything is on one of the tags, or the last one says what is not
+    from datetime import datetime
+    clock = [datetime(2026, 12, 25, 12, 5)]
+    h, s, _ = _reference_host(tmp, "meds-set", clock)
+    app, module = h.loaded["meds"].app, h.loaded["meds"].app.render_fn.__globals__
+    real, shown = module["_spread"], []
+
+    def spy(tag, *a):
+        out = list(real(tag, *a))
+        shown.append(out)
+        return iter(out)
+
+    module["_spread"] = spy
+    tags = ["0101", "0A22", "0A74"]
+    for screen in ("portrait", "landscape"):
+        for n in (0, 1, 3, 8):
+            for count in (2, 3):
+                h.set_sets("meds", [])
+                conf = {"screen": screen, **{f"med{i}": f"Medicine {i} | am 500 mg, noon 1 tab, pm 2" if i <= n else ""
+                                             for i in range(1, 9)}}
+                for hx in tags:
+                    h.bind(hx, "meds", conf)
+                shown.clear(), h._logs.clear()
+                r = h.set_sets("meds", [tags[:count]])
+                screens = [x[0] for x in shown[-count:]]
+                name = f"meds {screen}, {n} medicines on {count} tags"
+                check(f"{name}: drawn with nothing cut", r["ok"] and not _layout_noise(h, "meds"), (r, _layout_noise(h, "meds")))
+                due = [f"{slot['slot']} {m['text']}" for slot in app.data_fn(h._context(app, "0101"))["focus"] for m in slot["meds"]]
+                on = [f"{slot['slot']} {m['text']}" for x in screens for slot in (x["big"] if screen == "landscape" else x["focus"])
+                      for m in slot["meds"]]
+                told = str([x["small"] if screen == "landscape" else x["also"] for x in screens]) + str(on)
+                left = [x for x in due if x not in on]
+                check(f"{name}: in order, and nothing left out unsaid", on == due if not left else
+                      on[:3] == due[:3] and ("Also due" in told or " more" in told), (due, on, told))
+                if n == 0:
+                    check(f"{name}: the others say there is nothing", screens[1]["footer"] == "Nothing more now", screens[1])
+    module["_spread"] = real
+    h.close()
+    s.close()
+
+
 def test_pill_app(tmp: Path) -> None:
     print("reference app: pill tracker")
     from datetime import datetime
@@ -1781,7 +1946,7 @@ def main() -> int:
         tmp = Path(d)
         for test in (test_store, test_appstore, test_displays, test_sdk, test_loader,
                      test_host, test_timers, test_pill_app, test_weather_app, test_meds_app,
-                     test_slogan_app, test_layout_apps, test_panels,
+                     test_slogan_app, test_layout_apps, test_panels, test_sets,
                      test_wiring, test_web, test_develop, test_manage,
                      test_phone):
             try:

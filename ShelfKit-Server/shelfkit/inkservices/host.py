@@ -34,6 +34,7 @@ import io
 import threading
 import time
 import traceback
+import uuid
 from collections import deque
 from datetime import datetime
 from pathlib import Path
@@ -53,6 +54,8 @@ LOG_LINES = 200
 DISABLED_KEY = "inkapps.disabled"     # main store settings: {app_id: {title, description, icon, at}}
 INSTALLED_KEY = "inkapps.installed"   # {app_id: unix time first seen}
 ORIENT_KEY = "inkapps.orientation"     # {app_id: orientation the owner picked on the Apps page}
+SETS_KEY = "inkapps.sets"             # {app_id: [{"key": "set:1a2b3c", "tags": [hex, ...]}]}
+SET_MAX = 8
 SOURCES_KEY = "inkapps.sources"       # {app_id: where it was installed from} (install.py)
 LAYOUT_KEY = "inkapps.layout"         # the Apps grid: order and groups (see set_layout)
 DEFAULT_IMAGE_DIR = Path(__file__).resolve().parents[2] / "data" / "apps"
@@ -119,6 +122,8 @@ class AppHost:
                 entry.update({k: v for k, v in (off.get(item.id) or {}).items()
                               if k in ("title", "description", "icon")})
             entry.update(error=item.error, tags=bound.get(item.id, []),
+                         sets=[live for s in self._sets(item.id)
+                               if len(live := [t for t in s["tags"] if t in bound.get(item.id, [])]) > 1],
                          disabled=item.disabled, installed_at=installed.get(item.id),
                          source={k: v for k, v in sources[item.id].items() if k != "files"}
                          if item.id in sources else None,
@@ -205,7 +210,7 @@ class AppHost:
             return {"ok": True, "stopped": []}
         stopped = [b["hex_id"] for b in self.store.app_bindings() if b["app_id"] == app_id]
         for hex_id in stopped:
-            self.unbind(hex_id)
+            self.unbind(hex_id, redraw=False)
         snap = {"title": item.app.title if item.app else app_id,
                 "description": item.app.description if item.app else "",
                 "icon": item.app.icon if item.app else None, "at": time.time()}
@@ -329,11 +334,13 @@ class AppHost:
         st = self.store_of(app_id)
         dump = st.dump()
         defaults = item.app.config_defaults() if item.app else {}
-        hexes = sorted((set(dump["config"]) | set(dump["state"]) | set(bound)) - {""})
+        homes = {t: s["key"] for s in self._sets(app_id) for t in s["tags"] if t in bound}
+        hexes = sorted(h for h in set(dump["config"]) | set(dump["state"]) | set(bound)
+                       if h and not h.startswith("set:"))
         tags = [{"hex_id": hx, "bound": hx in bound,
-                 "config": {**defaults, **dump["config"].get(hx, {})},
-                 "state": dump["state"].get(hx, {}),
-                 "updated": dump["updated"].get(hx),
+                 "config": {**defaults, **dump["config"].get(homes.get(hx, hx), {})},
+                 "state": dump["state"].get(homes.get(hx, hx), {}),
+                 "updated": dump["updated"].get(homes.get(hx, hx)),
                  "last_push_at": (bound.get(hx) or {}).get("last_push_at")}
                 for hx in hexes]
         size = sum(p.stat().st_size for p in st.path.parent.glob(st.path.name + "*")
@@ -366,6 +373,128 @@ class AppHost:
         self._log(app_id, f"[{hex_id}] {what} failed: {type(exc).__name__}: {exc}\n{tail.strip()}")
         return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
 
+    # ── sets: several tags as one view ─────────────────────────────────────
+    # A set has settings and data of its own, kept in the app's store under its key, so a tag can
+    # leave it, also the first one, and the rest goes on. A tag that leaves takes a copy along.
+    def _sets(self, app_id: str) -> list[dict]:
+        return (self.store.setting(SETS_KEY, {}) or {}).get(app_id, [])
+
+    def _save_sets(self, app_id: str, sets: list[dict]) -> None:
+        every = {k: v for k, v in (self.store.setting(SETS_KEY, {}) or {}).items() if k != app_id}
+        if sets:
+            every[app_id] = sets
+        self.store.set_setting(SETS_KEY, every)
+
+    def _bound_to(self, app_id: str) -> set[str]:
+        return {b["hex_id"] for b in self.store.app_bindings() if b["app_id"] == app_id}
+
+    def _set_of(self, app_id: str, hex_id: str) -> tuple[str, list[str]]:
+        """(where its settings and data are, the tags it is one view with, in order)."""
+        for s in self._sets(app_id):
+            if hex_id in s["tags"]:
+                bound = self._bound_to(app_id)
+                if hex_id in bound:
+                    return s["key"], [t for t in s["tags"] if t in bound]
+        return hex_id, [hex_id]
+
+    @staticmethod
+    def _copy(st: AppStore, source: str, target: str) -> None:
+        if source != target:
+            st.set_config(target, st.config(source))
+            st.set_state(target, st.state(source))
+
+    def set_sets(self, app_id: str, wanted: list) -> dict:
+        """All sets of an app: [[hex, hex, ...], ...], each in the order of its screens. A new set
+        starts with the settings and data of its first tag. Then what changed is redrawn."""
+        try:
+            self._app(app_id)
+        except AppError as exc:
+            return {"ok": False, "error": str(exc)}
+        bound, seen = self._bound_to(app_id), set()
+        if not isinstance(wanted, list) or not all(isinstance(tags, list) for tags in wanted):
+            return {"ok": False, "error": "sets is a list of lists of tags"}
+        wanted = [[str(t).upper() for t in tags] for tags in wanted]
+        for tags in wanted:
+            if not 2 <= len(tags) <= SET_MAX:
+                return {"ok": False, "error": f"a set has 2 to {SET_MAX} tags"}
+            for t in tags:
+                if t not in bound:
+                    return {"ok": False, "error": f"tag {t} does not run this app"}
+                if t in seen:
+                    return {"ok": False, "error": f"tag {t} can be in a set once"}
+                seen.add(t)
+        with self._app_lock(app_id):
+            st, old = self.store_of(app_id), self._sets(app_id)
+            was = {t: (s["key"], s["tags"]) for s in old for t in s["tags"]}
+            new, used = [], set()
+            for tags in wanted:             # a set that only gains, loses or moves tags stays that set
+                same = max((s for s in old if s["key"] not in used),
+                           key=lambda s: (len(set(s["tags"]) & set(tags)), tags[0] in s["tags"]), default=None)
+                if same and set(same["tags"]) & set(tags):
+                    key = same["key"]
+                else:
+                    key = f"set:{uuid.uuid4().hex[:6]}"
+                    self._copy(st, was.get(tags[0], (tags[0],))[0], key)
+                used.add(key)
+                new.append({"key": key, "tags": tags})
+            now = {t: (s["key"], s["tags"]) for s in new for t in s["tags"]}
+            for t, (key, _) in was.items():
+                if t not in now:
+                    self._copy(st, key, t)
+            for s in old:
+                if s["key"] not in used:
+                    st.forget_tag(s["key"])
+            self._save_sets(app_id, new)
+        changed = sorted(t for t in was.keys() | now.keys() if was.get(t) != now.get(t) and t in bound)
+        for t in changed:
+            self._forget_due(t)
+        self._log(app_id, "sets: " + ("; ".join(" + ".join(s["tags"]) for s in new) or "none"))
+        return self._redraw(app_id, changed)
+
+    def _redraw(self, app_id: str, hexes: list[str]) -> dict:
+        """refresh() for these tags, once per set."""
+        done, pushed, errors = set(), False, []
+        for t in hexes:
+            if t not in done:
+                done.update(self._set_of(app_id, t)[1])
+                self._stale(app_id, t)
+                r = self.refresh(t)
+                pushed = pushed or bool(r.get("pushed"))
+                if not r.get("ok"):
+                    errors.append(r.get("error") or "")
+        return {"ok": not errors, "pushed": pushed, "skipped": None if pushed else "identical",
+                "error": "; ".join(errors) or None}
+
+    def _leave_set(self, app_id: str, hex_id: str, copy: bool = True) -> list[str]:
+        """The tag is no longer in a set; returns the tags that stay. A set of one is no set."""
+        with self._app_lock(app_id):
+            sets = self._sets(app_id)
+            mine = next((s for s in sets if hex_id in s["tags"]), None)
+            if mine is None:
+                return []
+            rest = [t for t in mine["tags"] if t != hex_id]
+            if app_id in self.loaded:            # else its folder is gone, and the data with it
+                st = self.store_of(app_id)
+                if copy:
+                    self._copy(st, mine["key"], hex_id)
+                if len(rest) == 1:
+                    self._copy(st, mine["key"], rest[0])
+                    st.forget_tag(mine["key"])
+            self._save_sets(app_id, [s if s is not mine else {**s, "tags": rest} for s in sets
+                                     if s is not mine or len(rest) > 1])
+        for t in rest:
+            self._forget_due(t)
+        return rest
+
+    def tidy_sets(self) -> None:
+        """A tag can lose its app elsewhere (it got a template): then the rest of its set goes on."""
+        for app_id, sets in list((self.store.setting(SETS_KEY, {}) or {}).items()):
+            bound = self._bound_to(app_id)
+            for t in [t for s in sets for t in s["tags"] if t not in bound]:
+                rest = [x for x in self._leave_set(app_id, t) if x in bound]
+                if rest:
+                    self._redraw(app_id, rest)
+
     # ── bindings ───────────────────────────────────────────────────────────
     def bind(self, hex_id: str, app_id: str, config: dict | None = None) -> dict:
         """Give the tag's screen to the app, save its settings, push its first screen."""
@@ -375,22 +504,29 @@ class AppHost:
             config = app.check_config(config) if config is not None else None
         except (AppError, ValueError) as exc:
             return {"ok": False, "error": str(exc)}
+        before = self.store.app_binding(hex_id)
+        if before and before["app_id"] != app_id:
+            self.unbind(hex_id)
         if config is not None:
-            self.store_of(app_id).set_config(hex_id, config)
+            self.store_of(app_id).set_config(self._set_of(app_id, hex_id)[0], config)
         self.store.bind_app(hex_id, app_id)
         self._log(app_id, f"[{hex_id}] bound")
         self._forget_due(hex_id)
         self._run_timers(hex_id)                 # fresh data before the first screen
         return self.refresh(hex_id, force=True)
 
-    def unbind(self, hex_id: str) -> dict:
-        """The tag no longer runs an app. Its data stays in the app's store."""
+    def unbind(self, hex_id: str, redraw: bool = True) -> dict:
+        """The tag no longer runs an app. Its data stays in the app's store. The tags it was in a
+        set with are redrawn, unless they are about to be stopped too (redraw=False)."""
         hex_id = hex_id.upper()
         binding = self.store.app_binding(hex_id)
+        rest = self._leave_set(binding["app_id"], hex_id) if binding else []
         self.store.unbind_app(hex_id)
         self._forget_due(hex_id)
         if binding:
             self._log(binding["app_id"], f"[{hex_id}] unbound")
+        if rest and redraw:
+            self._redraw(binding["app_id"], rest)
         return {"ok": True}
 
     def set_config(self, hex_id: str, config: dict) -> dict:
@@ -402,7 +538,7 @@ class AppHost:
             config = self._app(binding["app_id"]).check_config(config)
         except (AppError, ValueError) as exc:
             return {"ok": False, "error": str(exc)}
-        self.store_of(binding["app_id"]).set_config(hex_id, config)
+        self.store_of(binding["app_id"]).set_config(self._set_of(binding["app_id"], hex_id)[0], config)
         self._stale(binding["app_id"], hex_id)
         return self.refresh(hex_id)
 
@@ -416,14 +552,14 @@ class AppHost:
         if unknown:
             raise ValueError(f"{app.title} has no setting {', '.join(unknown)}")
         with self._app_lock(app_id):
-            st = self.store_of(app_id)
-            old = st.config(hex_id)
+            st, home = self.store_of(app_id), self._set_of(app_id, hex_id)[0]
+            old = st.config(home)
             # only the new ones are checked: an old one may be from before a rule
             kept = {k: v for k, v in old.items() if k not in changes}
             new = {**kept, **app.check_config(changes)}
             if app.read_config(new) == app.read_config(old):
                 return False
-            st.set_config(hex_id, new)
+            st.set_config(home, new)
         self._stale(app_id, hex_id)
         return True
 
@@ -432,11 +568,14 @@ class AppHost:
 
     def _stale(self, app_id: str, hex_id: str) -> None:
         """Its sensors may say something else now."""
+        members = self._set_of(app_id, hex_id)[1]
         with self._lock:
-            old = self._readings.get((app_id, hex_id))
-            if old:
-                self._readings[(app_id, hex_id)] = (float("-inf"), old[1])
-        self.on_change(hex_id)
+            for t in members:
+                old = self._readings.get((app_id, t))
+                if old:
+                    self._readings[(app_id, t)] = (float("-inf"), old[1])
+        for t in members:
+            self.on_change(t)
 
     def app_of(self, hex_id: str) -> InkApp | None:
         """The app on this tag, when it is loaded and enabled."""
@@ -446,7 +585,7 @@ class AppHost:
 
     def settings_of(self, hex_id: str) -> dict:
         app = self.app_of(hex_id)
-        return app.read_config(self.store_of(app.id).config(hex_id)) if app else {}
+        return app.read_config(self.store_of(app.id).config(self._set_of(app.id, hex_id.upper())[0])) if app else {}
 
     def readings(self, hex_id: str) -> dict:
         """{sensor id: value} of the tag's app. Never waits long: while the app is busy (a slow
@@ -485,10 +624,17 @@ class AppHost:
     def rename_tag(self, old_hex: str, new_hex: str) -> None:
         """The tag got a new id: every app's data for it follows (the binding itself
         is moved by Store.rename_tag)."""
+        for app_id, sets in list((self.store.setting(SETS_KEY, {}) or {}).items()):
+            if any(old_hex in s["tags"] for s in sets):
+                self._save_sets(app_id, [{**s, "tags": list(dict.fromkeys(
+                    new_hex if t == old_hex else t for t in s["tags"]))} for s in sets])
         for st in self._existing_stores():
             st.rename_tag(old_hex, new_hex)
 
     def forget_tags(self, hex_ids) -> None:
+        for app_id in list(self.store.setting(SETS_KEY, {}) or {}):
+            rest = {t for hex_id in hex_ids for t in self._leave_set(app_id, hex_id, copy=False)}
+            self._redraw(app_id, sorted(rest & self._bound_to(app_id)))
         for st in self._existing_stores():
             for hex_id in hex_ids:
                 st.forget_tag(hex_id)
@@ -515,16 +661,22 @@ class AppHost:
         return AppStore(":memory:", app_id), True
 
     def _context(self, app: InkApp, hex_id: str, st: AppStore | None = None) -> TagContext:
-        info = {}
-        try:
-            info = self.tag_info(hex_id) or {}
-        except Exception:  # noqa: BLE001 - the tag's details are a nicety
-            pass
+        def details(of: str) -> dict:
+            try:
+                return self.tag_info(of) or {}
+            except Exception:  # noqa: BLE001 - the tag's details are a nicety
+                return {}
+
+        info = details(hex_id)
+        home, members = self._set_of(app.id, hex_id)
+        first = info if members[0] == hex_id else details(members[0])
         st = st or self.store_of(app.id)
         return TagContext(
-            hex_id=hex_id, alias=info.get("alias"), notes=info.get("notes"),
-            config=app.read_config(st.config(hex_id)),
-            data=st.state(hex_id), shared=st.state(""), db=st.sql,
+            hex_id=members[0], alias=first.get("alias"), notes=first.get("notes"),
+            screen_index=members.index(hex_id),
+            set_displays=[displays.preset(details(t).get("display")) for t in members] if len(members) > 1 else [],
+            config=app.read_config(st.config(home)),
+            data=st.state(home), shared=st.state(""), db=st.sql,
             battery=info.get("battery"), display=displays.preset(info.get("display")),
             now=self.clock(), fetch=self.fetch, tokens=self._token,
             vars=appsettings.variables(self.store, app.id),
@@ -541,6 +693,7 @@ class AppHost:
         size, error, cut}].
         cut: the layout's warnings (text cut, a colour it has not). Nothing is sent, and a layout's warnings are not logged."""
         out, was = [], tag.display
+        tag.screen_index, tag.set_displays = 0, []      # as a tag on its own
         try:
             for screen in self._screens(app):
                 tag.display = displays.preset(screen["display"])
@@ -578,18 +731,22 @@ class AppHost:
                 if throwaway:
                     st.close()
 
+    @staticmethod
+    def _who(tag: TagContext) -> str:
+        return tag.hex_id + (f" screen {tag.screen_number}" if tag.screen_count > 1 else "")
+
     def _draw(self, app: InkApp, tag: TagContext):
         """(image, layout result or None); layout warnings go to the app's log."""
         try:
             image, result = draw_screen(app, tag, self._orientation(app))
         except LayoutError as exc:
             for d in exc.result.diagnostics:
-                self._log(app.id, f"[{tag.hex_id}] layout {d['level']}: {d['at']}: {d['msg']}")
+                self._log(app.id, f"[{self._who(tag)}] layout {d['level']}: {d['at']}: {d['msg']}")
             raise
         if result is not None:
             for d in result.diagnostics:
                 if d["level"] != "info":
-                    self._log(app.id, f"[{tag.hex_id}] layout {d['level']}: {d['at']}: {d['msg']}")
+                    self._log(app.id, f"[{self._who(tag)}] layout {d['level']}: {d['at']}: {d['msg']}")
         return image, result
 
     def page_blocks(self, app: InkApp, tag: TagContext) -> list[dict]:
@@ -618,7 +775,7 @@ class AppHost:
             tag.emitted.clear()
             tag.log("tag.emit() does nothing while drawing or reading: use it in a button, tap or timer")
         for _, line in tag.logs:
-            self._log(app_id, f"[{tag.hex_id}] {line}")
+            self._log(app_id, f"[{self._who(tag)}] {line}")
         tag.logs.clear()
 
     @staticmethod
@@ -636,6 +793,8 @@ class AppHost:
             tag = self._context(app, hex_id.upper(), st)
             if display:
                 tag.display = displays.preset(display)
+                if tag.set_displays:
+                    tag.set_displays[tag.screen_index] = tag.display
             try:
                 return self._draw(app, tag)
             except AppError:
@@ -667,10 +826,22 @@ class AppHost:
         return self._render(app_id or self._bound(hex_id), hex_id)[1]
 
     def refresh(self, hex_id: str, force: bool = False) -> dict:
-        """Draw the tag's screen and queue it, unless it equals what was queued last."""
+        """Draw the tag's screen and queue it, unless it equals what was queued last. The other tags
+        of its set are drawn too. force: send this tag's picture also when it is the same."""
+        hex_id = hex_id.upper()
+        binding = self.store.app_binding(hex_id)
+        members = self._set_of(binding["app_id"], hex_id)[1] if binding else [hex_id]
+        results = [self._refresh_one(t, force and t == hex_id) for t in members]
+        if len(results) == 1:
+            return results[0]
+        errors = [f"{t}: {r.get('error')}" for t, r in zip(members, results) if not r.get("ok")]
+        pushed = any(r.get("pushed") for r in results)
+        return {"ok": not errors, "pushed": pushed, "skipped": None if pushed else "identical",
+                **({"error": "; ".join(errors)} if errors else {})}
+
+    def _refresh_one(self, hex_id: str, force: bool) -> dict:
         from .. import preview
 
-        hex_id = hex_id.upper()
         binding = self.store.app_binding(hex_id)
         if binding is None:
             return {"ok": False, "error": f"tag {hex_id} runs no app"}
@@ -727,7 +898,8 @@ class AppHost:
             return {"ok": False, "error": f"app {app_id!r} has no {what}"}
 
         with self._app_lock(app_id):
-            tag = self._context(app, hex_id)
+            home, members = self._set_of(app_id, hex_id)
+            tag = self._context(app, members[0])     # any tag of a set speaks for all of it
             failure = None
             try:
                 fn(tag, *args)
@@ -736,14 +908,14 @@ class AppHost:
             finally:
                 # saved even after an exception: losing a half-made change is worse
                 st = self.store_of(app_id)
-                st.set_state(hex_id, tag.data)
+                st.set_state(home, tag.data)
                 st.set_state("", tag.shared)
                 happened = list(tag.emitted)
                 tag.emitted.clear()
                 self._flush_logs(app_id, tag)
         self._stale(app_id, hex_id)
         for event, details in happened:
-            self.on_emit(hex_id, app_id, event, details)
+            self.on_emit(members[0], app_id, event, details)
         if failure:
             return failure
         if not refresh:
@@ -847,8 +1019,11 @@ class AppHost:
         now = time.monotonic() if now is None else now
         ran = 0
         live = set()
+        self.tidy_sets()
         for b in self.store.app_bindings():
             app_id, timers = self._timers_of(b["hex_id"])
+            if self._set_of(app_id, b["hex_id"])[1][0] != b["hex_id"]:
+                continue                                     # once per set, for its first tag
             for timer in timers:
                 key = (app_id, b["hex_id"], timer.id)
                 live.add(key)

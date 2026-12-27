@@ -23,7 +23,8 @@
     POST /api/inkapps/remove   {app}          take it out; its folder goes to data/removed-apps/
     GET  /api/layout/icons                    InkLayout's pixel icons, as rows ('#' ink, 'r' red, 'w' white, '.' nothing; 12 or 32 rows)
     POST /api/inkapps/bind     {tag, app, config?}
-    POST /api/inkapps/unbind   {tag}
+    POST /api/inkapps/unbind   {tag, redraw?}   redraw false: its set is not redrawn (all of it stops)
+    POST /api/inkapps/sets     {app, sets}      the tags that are one view: [[hex, hex], ...], in order
     POST /api/inkapps/config   {tag, config}
     POST /api/inkapps/action   {tag, action, value?}     what a phone button will do
     POST /api/inkapps/open     {tag}                     what an NFC tap will do
@@ -70,6 +71,7 @@ def _tags(app) -> list[dict]:
     with app.lock:
         known = sorted(set(app.tags) | set(app.tag_meta))
         return [{"id": f"{a:04X}", "alias": (app.tag_meta.get(a) or {}).get("alias"),
+                 "silent": app.presence(a) == "silent",
                  "panel": app._panel_of(a),
                  "display": displays.preset_for_board(app._board_of(a)).id}
                 for a in known]
@@ -204,6 +206,9 @@ def handle_post(handler, path: str, body: dict) -> bool:
         handler._json(host.set_orientation(str(body.get("app") or ""),
                                            str(body.get("orientation") or "") or None))
         return True
+    if path == "/api/inkapps/sets":
+        handler._json(host.set_sets(str(body.get("app") or ""), body.get("sets")))
+        return True
     if path == "/api/inkapps/create":
         handler._json(host.create(body, dry_run=bool(body.get("dry_run"))))
         return True
@@ -222,7 +227,7 @@ def handle_post(handler, path: str, body: dict) -> bool:
         config = body.get("config") if isinstance(body.get("config"), dict) else None
         handler._json(host.bind(tag, str(body.get("app") or ""), config))
     elif path == "/api/inkapps/unbind":
-        handler._json(host.unbind(tag))
+        handler._json(host.unbind(tag, redraw=body.get("redraw") is not False))
     elif path == "/api/inkapps/config":
         config = body.get("config")
         if not isinstance(config, dict):

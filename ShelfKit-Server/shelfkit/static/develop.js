@@ -28,6 +28,7 @@
     file: "",                   // the file in the editor
     tab: stored("dev.tab", "code"),
     vt: null,                   // last /api/dev/virtual answer
+    setOf: 1,                   // the virtual tag as the first of a set of this many
     pretend: "",                // "" = now, else "YYYY-MM-DDTHH:MM"
     draft: null,                // {png, diagnostics, label}: an unsaved layout drawn
     showProposal: true,         // the glass shows the agent's proposal when there is one
@@ -1001,7 +1002,8 @@
     if (!D.app) return;
     const app = D.app, display = D.display;
     try {
-      const r = await api("/api/dev/virtual", { app, do: what, now: D.pretend || null, display, ...extra });
+      const r = await api("/api/dev/virtual", { app, do: what, now: D.pretend || null, display,
+        screens: appOf(app).spreads ? D.setOf : 1, ...extra });
       if (app !== D.app || display !== D.display) return;
       D.vt = r;
     } catch (e) {
@@ -1104,6 +1106,8 @@
       ${D.all ? allHtml(a) : `<span class="tag-case" style="${glassStyle(size, k)}"><span class="glass ${size[0] * k > 400 ? "wide" : ""}">${src
     ? `<img src="data:image/png;base64,${src}" alt="The virtual tag's screen">`
     : `<span class="dev-glass-err">${esc(vt.error || "Drawing…")}</span>`}</span></span>
+      ${src === vt.png ? (vt.set || []).map((x, i) => `<span class="tag-case" style="${glassStyle(size, k)}"><span class="glass ${size[0] * k > 400 ? "wide" : ""}">${x.png
+    ? `<img src="data:image/png;base64,${x.png}" alt="Screen ${i + 2} of the set">` : `<span class="dev-glass-err">${esc(x.error)}</span>`}</span></span>`).join("") : ""}
       <span class="app-glass-cap">${size.join(" × ")} ${colourDots(d)}${mainLayout() ? ` · <code>${esc(layoutOf(d))}</code>` : ""}<br>${esc(cap)}${vt.ms != null && src === vt.png ? ` · ${vt.ms} ms` : ""}</span>
       ${mainLayout() && layoutOf(d) === mainLayout() && d.id !== D.displays.find((x) => layoutOf(x) === mainLayout()).id
     ? `<button type="button" data-own="${d.id}" title="Starts as a copy of ${esc(mainLayout())}">Give this screen its own layout</button>` : ""}`}
@@ -1114,6 +1118,8 @@
         <label class="dev-pretend">Pretend it is
           <input type="datetime-local" id="dev-pretend" value="${esc(D.pretend)}"></label>
         ${D.pretend ? '<button type="button" data-now>Now</button>' : ""}
+        ${a.spreads ? `<label class="dev-pretend" title="Tags linked into one view: the next goes on where the first is full">Tags in the set
+          <select id="dev-setof">${[1, 2, 3, 4].map((n) => `<option ${n === D.setOf ? "selected" : ""}>${n}</option>`).join("")}</select></label>` : ""}
       </div>
       <div class="app-glass-actions">
         <button type="button" data-vt="draw">Draw again</button>
@@ -1338,6 +1344,7 @@
       }
     });
     box.addEventListener("change", (e) => {
+      if (e.target.id === "dev-setof") { D.setOf = Number(e.target.value); setAll(false); virtual("draw"); }
       if (e.target.id === "dev-pretend") { D.pretend = e.target.value; virtual("draw"); }
     });
   }

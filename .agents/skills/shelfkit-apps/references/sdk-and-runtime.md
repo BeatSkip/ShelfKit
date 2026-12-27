@@ -57,10 +57,13 @@ def update(tag): tag.data["wx"] = tag.fetch_json("https://api.open-meteo.com/v1/
 - `shared`: one JSON document shared by every tag running the app
 - `db`: a raw `sqlite3` connection to the app's own database, for its own tables; the app commits itself
 - `now`: the host's clock, which tests can set
+- `screen_index` (from 0), `screen_number` (from 1), `screen_count`, `screens` (each display, in order): the tag's place in a **set**, 0 / 1 / 1 on its own
 - `log(msg)`: a line in the app's log
 - `fetch_json(url, params)`: http(s) only, 2 MB cap, generic User-Agent. Use it only from a timer or an action, never from `data` or `render`.
 
 **`Canvas`** (for `@app.render`): `text(xy, s, size, color, bold, max_width)`, `wrap(...)`, `rect(box, fill, outline)`, `line(points)`, `paste(image, xy)`, plus `canvas.image`/`canvas.draw` (PIL). Text is 1-bit and clipped to the canvas.
+
+**Sets.** The owner can link tags of an app into one view (`host.set_sets`, main store setting `inkapps.sets`). Settings and data are then the set's (in the app's database under `set:<key>`); a tap, button or timer runs once, as the first tag, and every tag is drawn by itself and sent only when its picture changed. `hex_id` and `alias` are the first tag's on all of them. An app that divides its content says `InkApp(..., spreads=True)`; `meds` is the example (`_spread`). Any other app shows the same on each.
 
 **The smart home** (Home Assistant, Gladys). Nothing of an app is seen there until the owner shares it (Settings > Smart home); then its buttons, texts and settings are too.
 

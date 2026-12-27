@@ -312,7 +312,7 @@
     const page = $("apps-page");
     if (!a) { page.innerHTML = ""; A.shape = ""; return; }
     if (!a.tags.includes(A.tag[a.id])) A.tag[a.id] = a.tags[0] || null;
-    const shape = JSON.stringify([a, A.tag[a.id], A.list.tags, A.list.tags.map((t) => ranBy(t.id)),
+    const shape = JSON.stringify([a, A.tag[a.id], A.list.tags.map((t) => (a.tags.includes(t.id) ? t : { ...t, silent: 0 })), A.list.tags.map((t) => ranBy(t.id)),
       A.list.phone_base, Boolean(A.icons)]);
     if (shape !== A.shape) {
       A.shape = shape;
@@ -390,13 +390,19 @@
   const quoted = (list) => list.length === 1 ? `“${list[0]}”`
     : `${list.slice(0, -1).map((x) => `“${x}”`).join(", ")} and “${list[list.length - 1]}”`;
 
+  const setOf = (a, hex) => a.sets.find((set) => set.includes(hex)) || null;
+
   function cardsHtml(a, tag) {
     const out = [];
-    const chips = a.tags.map((hex) => `<button type="button" class="app-chip" data-pick="${hex}"
-        aria-pressed="${hex === tag}"><code>${hex}</code>${tagInfo(hex).alias ? ` ${esc(tagInfo(hex).alias)}` : ""}</button>`).join("");
+    const chip = (hex) => `<button type="button" class="app-chip" data-pick="${hex}"
+        aria-pressed="${hex === tag}"><code>${hex}</code>${tagInfo(hex).alias ? ` ${esc(tagInfo(hex).alias)}` : ""}${tagInfo(hex).silent ? ' <span class="app-chip-off">silent</span>' : ""}</button>`;
+    const chips = [
+      ...a.sets.map((set) => `<span class="app-set" role="group" aria-label="One view: ${esc(set.map(tagName).join(", then "))}">${set.map(chip).join('<span aria-hidden="true">→</span>')}</span>`),
+      ...a.tags.filter((hex) => !setOf(a, hex)).map(chip)].join("");
+    const link = a.tags.length > 1 ? `<button type="button" data-link title="Two or more tags as one view: the next goes on where the first is full">${setOf(a, tag) ? "Change set" : "Link tags"}</button> ` : "";
     out.push(appCard("Runs on", a.tags.length ? `<span class="app-chips">${chips}</span>`
       : "Not on a tag yet. Pick one or more tags; each keeps its own settings and data.",
-    '<button type="button" data-run>Choose tags</button>', true));
+    `<span class="app-card-buttons">${link}<button type="button" data-run>Choose tags</button></span>`, true));
     if (a.config_fields.length) {
       out.push(appCard("Settings for each tag",
         a.config_fields.map((f) => esc(f.label) + (f.default !== "" && f.default != null ? ` (default ${esc(defaultText(f))})` : "")).join("<br>"),
@@ -588,6 +594,8 @@
     const phone = `NFC link: <a href="${esc(base)}/tag/${tag}/view" target="_blank" rel="noopener"><code>${esc(base)}/tag/${tag}</code></a>` +
       (A.list.phone_base_local ? `<br>Only this computer can open it. Forward <code>/tag/</code> from a
         reverse proxy and enter its address under <a href="#settings">Settings</a>.` : "");
+    const set = setOf(a, tag);
+    const quiet = set ? set.filter((hex) => tagInfo(hex).silent) : [];
     return `
       <section class="app-tagpanel" aria-labelledby="app-tag-title">
         <div class="row">
@@ -596,10 +604,12 @@
           <button type="button" data-stop="${tag}"
             title="The tag keeps its last picture until something else is sent">Stop on this tag</button>
         </div>
+        ${set ? `<p class="hint">Screen ${set.indexOf(tag) + 1} of ${set.length} in a set. Settings, buttons and taps are for the whole set.${
+    quiet.length ? ` <span class="apps-opt-warn">${esc(quiet.map(tagName).join(", "))} ${quiet.length > 1 ? "are" : "is"} silent and may show an old part.</span>` : ""}</p>` : ""}
         <p id="app-msg" class="app-msg" role="status"></p>
         <div class="app-tagpanel-cols">
           ${fields ? `<form id="app-config" class="app-fields" novalidate>
-            <h4>Settings for this tag</h4><div class="app-fields" id="app-config-fields"></div>
+            <h4>Settings for this ${set ? "set" : "tag"}</h4><div class="app-fields" id="app-config-fields"></div>
             <button type="submit">Save settings</button></form>` : ""}
           ${controls ? `<div class="app-controls">
             <h4>Try the phone page</h4>
@@ -973,6 +983,47 @@
     });
   }
 
+  // Tags as one view of the app, in the order they are picked.
+  function askLink(id) {
+    const a = appOf(id);
+    const was = setOf(a, A.tag[id]);
+    let picks = was ? [...was] : [];
+    const draw = () => sheet(`
+      <h3>${was ? "Change the set" : "Link tags into a set"}</h3>
+      <p class="hint">${a.spreads ? "The tags become one view: the next one goes on where the first is full."
+        : "This app doesn't divide its screen, so every tag of the set shows the same."}
+        Pick them in order. They share one group of settings and data${was ? "" : ", from the first tag"}. A tap on any of them counts for all.</p>
+      <div class="apps-pick" role="group" aria-label="Tags in the set">${a.tags.map((hex) => {
+        const n = picks.indexOf(hex) + 1;
+        const other = setOf(a, hex);
+        return `<button type="button" class="apps-opt row" role="checkbox" data-pick="${hex}" aria-checked="${n > 0}">
+          <span class="app-set-n">${n || ""}</span><code>${hex}</code><span>${esc(tagInfo(hex).alias || "")}</span><span class="grow"></span>
+          <span class="hint">${esc(displayOf(tagInfo(hex).display).label)}</span>
+          ${other && other !== was ? '<span class="apps-opt-warn">In another set</span>' : ""}</button>`;
+      }).join("")}</div>
+      <div class="apps-sheet-actions"><button type="button" data-x>Cancel</button>
+        ${was ? '<button type="button" data-undo title="Each tag goes on by itself, with a copy of the settings and data">Unlink all</button>' : ""}
+        <button type="button" class="primary" data-ok ${picks.length < 2 ? "disabled" : ""}>${was ? "Save" : picks.length < 2 ? "Link" : `Link ${picks.length} tags`}</button></div>`, async (event) => {
+      const p = event.target.closest("[data-pick]");
+      if (p) {
+        const hex = p.dataset.pick;
+        picks = picks.includes(hex) ? picks.filter((x) => x !== hex) : [...picks, hex];
+        draw();
+        $("apps-sheet").querySelector(`[data-pick="${hex}"]`)?.focus();
+        return;
+      }
+      const undo = event.target.closest("[data-undo]");
+      if (!undo && !event.target.closest("[data-ok]")) return;
+      closeSheet();
+      const rest = a.sets.filter((set) => set !== was).map((set) => set.filter((hex) => undo || !picks.includes(hex)))
+        .filter((set) => set.length > 1);
+      const r = await act(null, "/api/inkapps/sets", { app: id, sets: undo ? rest : [...rest, picks] },
+        () => { if (!undo) A.tag[id] = picks[0]; });
+      toast(r.bad ? r.text : undo ? "Unlinked. Each tag goes on by itself." : `${picks.length} tags are one view now.`, r.bad);
+    });
+    draw();
+  }
+
   function askStop(id, only) {
     const a = appOf(id);
     const tags = only ? [only] : [...a.tags];
@@ -984,7 +1035,7 @@
         <button type="button" class="danger armed" data-ok>Stop</button></div>`, async (event) => {
       if (!event.target.closest("[data-ok]")) return;
       closeSheet();
-      for (const hex of tags) await api("/api/inkapps/unbind", { tag: hex }).catch((err) => toast(err.message, true));
+      for (const hex of tags) await api("/api/inkapps/unbind", { tag: hex, redraw: tags.length === 1 }).catch((err) => toast(err.message, true));
       A.msg = { text: `Stopped on ${tags.join(", ")}.`, bad: false };
       A.shape = "";
       await load();
@@ -1642,6 +1693,7 @@
     else if (b.id === "app-stop-all") askStop(app);
     else if (b.id === "app-enable") enable(app);
     else if (b.matches("[data-run]")) askRun(app);
+    else if (b.matches("[data-link]")) askLink(app);
     else if (b.matches("[data-read]")) showCode(app);
     else if (b.matches("[data-update]")) askUpdate(app, b);
     else if (b.matches("[data-code]")) (window.openDevelop ? window.openDevelop(app, b.dataset.code) : showCode(app));

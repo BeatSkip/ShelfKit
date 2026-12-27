@@ -21,6 +21,10 @@ is due at once. Nothing is left out unsaid: when even the smallest print doesn't
 screen names the times it left out ("Also due 6pm, 9pm") or ends with "+2 more", and the phone
 page has the whole list.
 
+More than one tag can work as one (Link tags on the app's page): what doesn't fit on the first
+goes on the next, in the largest print in which everything fits. "+2 more" then only comes when
+all of them are full.
+
 Settings (Apps > the tag > settings):
   person   the name at the top
   screen   as set for the app, portrait, or landscape (extra-large print)
@@ -72,7 +76,7 @@ SLOT_LABELS = {"am": "Morning", "noon": "Noon", "pm": "Evening", "bed": "Bedtime
 
 app = InkApp("meds", title="Medicine reminders",
              description="A person's medicines for today, by time of day, with the date.",
-             layout="layout.xml", icon="pill")
+             layout="layout.xml", icon="pill", spreads=True)
 app.config_field("person", label="Name at the top", default="")
 app.config_field("screen", label="Screen", type="choice", default="auto",
                  options=[("auto", "As set for the app"), ("portrait", "Portrait"),
@@ -344,6 +348,64 @@ def _variants(d: dict, landscape: bool, short_side: int):
         yield {**d, "z": z, "focus": one, "big": one if d["big"] else [], "also": also(1)}
 
 
+def _spread(tag, d: dict, landscape: bool, draw):
+    """A set of tags: what this one shows of the day. The first is filled, the next goes on, all in
+    the largest print in which everything fits. Each tag works out the same division by itself."""
+    focus = [] if d["errors"] and landscape else d["focus"]
+    units = [(slot, med) for slot in focus for med in slot["meds"]]
+    ladders = [_ladder(landscape, min(p.width, p.height)) for p in tag.screens]
+
+    def part(k: int, a: int, b: int) -> dict:
+        slots = []
+        for slot, med in units[a:b]:
+            if not slots or slots[-1]["slot"] != slot["slot"]:
+                slots.append({**slot, "meds": []})
+            slots[-1]["meds"].append(med)
+        for slot in slots:
+            slot["meds_text"] = ", ".join(m["text"] for m in slot["meds"])
+        footer = d["footer"] if k == 0 else "" if slots else "Nothing more now"
+        out = {**d, "focus": slots, "footer": footer,
+               "big": slots[:1] if not d["errors"] else [], "big_footer": "" if slots else footer,
+               "done": d["done"] if k == 0 else "", "later": d["later"] if b >= len(units) else "",
+               "also": "More on the next tag" if b < len(units) else ""}
+        out["small"] = "" if d["errors"] else " · ".join(
+            t for t in (out["done"], out["also"] or (
+                "Also due " + ", ".join(s["short"] for s in slots[1:]) if slots[1:] else ""), out["later"]) if t)
+        return out
+
+    def divide(step: int) -> list[tuple[int, int]]:
+        cuts, a = [], 0
+        for k, ladder in enumerate(ladders):
+            z, top = ladder[min(step, len(ladder) - 1)], len(units)
+            if landscape:                       # one time of day per tag
+                while top > a and units[top - 1][0]["slot"] != units[a][0]["slot"]:
+                    top -= 1
+
+            def fits(b: int) -> bool:
+                return not draw({**part(k, a, b), "z": z}, tag.screens[k])[1]
+
+            low, high = a, top                  # the most that fits: all of it, or by halves
+            if low < high and not fits(high):
+                while high - low > 1:
+                    mid = (low + high) // 2
+                    low, high = (mid, high) if fits(mid) else (low, mid)
+                high = low
+            cuts.append((a, high))
+            a = high
+        return cuts
+
+    for step in range(max(map(len, ladders))):
+        cuts = divide(step)
+        if cuts[-1][1] == len(units):
+            break
+    me, (a, b) = tag.screen_index, cuts[tag.screen_index]
+    if me == len(cuts) - 1 and b < len(units):  # even the last is full: say what is left out
+        rest = part(me, a, len(units))
+        return _variants(rest, landscape, min(tag.display.width, tag.display.height))
+    ladder = ladders[me]
+    return [{**part(me, a, b), "z": z} for z in ladder[min(step, len(ladder) - 1):]]
+
+
 @app.render
 def render(tag, canvas):
     """Draws layout.xml (portrait) or layout.landscape.xml (extra-large print). The tag's
@@ -358,13 +420,20 @@ def render(tag, canvas):
         chosen = "landscape" if canvas.width > canvas.height else "portrait"
     name = "layout.landscape.xml" if chosen == "landscape" else "layout.xml"
     source = (Path(__file__).parent / name).read_text(encoding="utf-8")
-    best, best_cuts = None, []
-    for d in _variants(data(tag), chosen == "landscape", min(canvas.width, canvas.height)):
-        result = inklayout.render(source, d, tag=tag_view(tag), display=tag.display.id,
+
+    def draw(d, display):
+        result = inklayout.render(source, d, tag=tag_view(tag), display=display.id,
                                   now=tag.now, shared=tag.shared, orientation=chosen)
         if not result.ok:
             raise LayoutError(result)
-        cuts = [x["msg"] for x in result.diagnostics if x["level"] == "warn"]
+        return result, [x["msg"] for x in result.diagnostics if x["level"] == "warn"]
+
+    d, landscape = data(tag), chosen == "landscape"
+    variants = (_spread(tag, d, landscape, draw) if tag.screen_count > 1
+                else _variants(d, landscape, min(canvas.width, canvas.height)))
+    best, best_cuts = None, []
+    for d in variants:
+        result, cuts = draw(d, tag.display)
         if best is None or len(cuts) < len(best_cuts):
             best, best_cuts = result, cuts
         if not cuts:

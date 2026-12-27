@@ -193,8 +193,14 @@ class TagContext:
     db     - the app's own SQLite database for its own tables (None in the
              render CLI); commit what you write
     now    - the time to draw for (the host's clock, so tests can pick one)
+
+    Tags the owner linked into a set are one view: config and data are the set's, a callback runs
+    once for all of them, and every tag is drawn by itself, with these to tell which part it is:
+    screen_index  - 0 on the first tag (and on a tag on its own), 1 on the next
+    screen_number - the same counted from 1; screen_count - how many there are
+    screens       - the display of each, in order, to work out what fits on the ones before
     """
-    hex_id: str
+    hex_id: str                             # in a set: the first tag's, on every tag of it
     alias: str | None
     notes: str | None
     config: dict
@@ -211,6 +217,20 @@ class TagContext:
     secrets: Callable | None = None         # name -> str | None; the app's secrets, then API tokens
     events: dict | None = None              # the app's declared events: id -> label (None: not checked)
     emitted: list = field(default_factory=list)     # [(event id, details)], picked up by the host
+    screen_index: int = 0
+    set_displays: list = field(default_factory=list)    # of a set's tags; empty for a tag on its own
+
+    @property
+    def screens(self) -> list[DisplayPreset]:
+        return self.set_displays or [self.display]
+
+    @property
+    def screen_count(self) -> int:
+        return len(self.screens)
+
+    @property
+    def screen_number(self) -> int:
+        return self.screen_index + 1
 
     def log(self, msg: str) -> None:
         """A line in the app's log (Apps tab), stamped with the tag's id by the host."""
@@ -322,7 +342,8 @@ class InkApp:
 
     def __init__(self, app_id: str, title: str = "", description: str = "",
                  layout: str | None = None, icon: str | None = None,
-                 phone_screen: bool = True, orientation: str | None = None) -> None:
+                 phone_screen: bool = True, orientation: str | None = None,
+                 spreads: bool = False) -> None:
         if not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", app_id):
             raise ValueError(f"app id {app_id!r}: use lower-case letters, digits, - and _")
         if orientation is not None and orientation not in ORIENTATIONS:
@@ -330,6 +351,8 @@ class InkApp:
         # how the screen sits on the tag; None = what layout.xml says, else portrait. The
         # owner can change it on the Apps page, which wins over this.
         self.orientation = orientation
+        # it divides its content over a set of tags (tag.screen_index); else each shows the same
+        self.spreads = bool(spreads)
         self.id = app_id
         self.title = title or app_id
         self.description = description
@@ -530,7 +553,7 @@ class InkApp:
                 "layout": self.layout if self.render_fn is None else None,
                 "has_on_open": self.on_open_fn is not None,
                 "has_on_tap": self.on_tap_fn is not None,
-                "orientation": self.orientation,
+                "orientation": self.orientation, "spreads": self.spreads,
                 "has_page": self.page_fn is not None,
                 "sensors": [s.as_dict() for s in self.sensors],
                 "events": [{"id": i, "label": label} for i, label in self.events.items()],

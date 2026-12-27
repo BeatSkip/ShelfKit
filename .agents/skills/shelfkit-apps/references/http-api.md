@@ -25,7 +25,8 @@ All on the server's one port. The admin routes are meant for `127.0.0.1` only. A
 | `POST /api/inkapps/remove` | `{app}` | Moves the folder to `data/removed-apps/`, deletes its variables and secrets |
 | `POST /api/inkapps/orientation` | `{app, orientation}` | The Apps page's Screen card: `portrait`, `landscape`, `portrait-flipped`, `landscape-flipped`, or `""` for what the app says. Redraws the app's tags. |
 | `POST /api/inkapps/bind` | `{tag, app, config?}` | Puts the app on the tag: runs its timers, renders, pushes. Returns `{ok, pushed, skipped}` or `{ok:false, error}`. |
-| `POST /api/inkapps/unbind` | `{tag}` | Stops the app on that tag (its data is kept) |
+| `POST /api/inkapps/unbind` | `{tag, redraw?}` | Stops the app on that tag (its data is kept). `redraw: false`: don't redraw the rest of its set, when all of it is stopped |
+| `POST /api/inkapps/sets` | `{app, sets: [[hex, hex], ...]}` | The tags that work as one view, in order; replaces all sets of that app |
 | `POST /api/inkapps/config` | `{tag, config}` | Saves the tag's settings, then refreshes. `{ok: false, error}` when a value doesn't fit its field |
 | `POST /api/inkapps/action` | `{tag, action, value?}` | Runs a button or text control as the phone would |
 | `POST /api/inkapps/open` | `{tag}` | Simulates an NFC tap (`on_tap`, then `on_open`) |
@@ -50,7 +51,7 @@ What one entry of `GET /api/inkapps` `apps[]` looks like (from `InkApp.describe(
 
 The other fields:
 - `bindings[]`: `{hex_id, app_id, last_hash, last_push_at}`.
-- `tags[]`: every tag the server knows, as `{id, alias, display}`.
+- `tags[]`: every tag the server knows, as `{id, alias, display, silent}`. An app has `sets` and `spreads` (it divides its content over a set).
 - `phone_base`: the address the NFC links use (Settings → "Address phones use", or the server's own address).
 - `phone_base_local`: true when only this computer can open that address.
 
