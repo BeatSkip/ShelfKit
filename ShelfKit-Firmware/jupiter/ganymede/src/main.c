@@ -215,6 +215,9 @@ static void img_raw_chunk(const uint8_t *m, uint8_t len)
         return;
     }
 
+    if (plane < img_plane || (plane == img_plane && (uint32_t)off + n <= img_off)) {
+        return;                         /* a repeat: the hub missed our ACK and sent it again */
+    }
     if (plane != img_plane || off != img_off || (uint32_t)off + n > BWRY_HALF_BYTES) {
         img_abort();
         return;
@@ -258,6 +261,9 @@ static void img_eco_end_plane(const uint8_t *m, uint8_t len)
     }
     uint8_t  plane = m[1];
     uint16_t total = (uint16_t)m[2] | ((uint16_t)m[3] << 8);
+    if (eco_plane_done(plane)) {
+        return;                         /* a repeat: already checked and in the MAC */
+    }
     if (!eco_end_plane(plane, total)) {
         if (eco_wrong_size()) {
             img_failed(SM_IMG_ST_SIZE);
@@ -478,6 +484,9 @@ static void on_rx(const struct sl_rx *rx)
         img_eco_end_plane(m, len);
         break;
     case SM_OP_IMG_END:
+        if (img_mode == IMG_NONE || img_end_due) {
+            break;                      /* a repeat, or nothing left to end: keep the result */
+        }
         if (tk_img_ok()) {
             img_end_due = 1u;
         } else {

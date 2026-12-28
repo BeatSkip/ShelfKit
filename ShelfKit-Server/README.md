@@ -45,6 +45,7 @@ ShelfKit-Server/
   tests/bench_drawing.py how long drawing and compressing take
   native/draw/           the ECO encoder in Rust; without it eco.py does the work
   tests/perf_http_test.py asset caching, gzip, poll versioning/wakeup, and BWR imaging
+  tests/ganymede_repeat_test.py a picture whose blocks arrive twice, in the tag's own decoder (needs gcc)
   tests/upgrade_test.py  an update from the last release, and the way back
   tests/native_core_test.py native loader, installer, and Rust vs Python comparison tests
   docs/                  the interface spec this layout follows

@@ -30,8 +30,12 @@
 void eco_reset(void);
 
 /* Appends a ZCHUNK payload at `offset` for `plane` (0..ECO_MAX_COLOURS-1).
- * Chunks for a stream must arrive in order, one stream at a time. */
+ * Chunks for a stream must arrive in order, one stream at a time. A repeat (the hub missed
+ * our ACK and sent its batch again) is skipped; only a gap is an error. */
 bool eco_chunk(uint8_t plane, uint16_t offset, const uint8_t *data, uint8_t len);
+
+/* eco_end_plane() took this plane already: another ZEND for it is a repeat. */
+bool eco_plane_done(uint8_t plane);
 
 /* Marks `plane` complete at `total_len` bytes and validates its 480x800 ECO header.
  * When plane == 0 carries a native multi-colour ECO file (ColorPaletteSize = N > 1),

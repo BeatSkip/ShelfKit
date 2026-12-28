@@ -431,7 +431,10 @@ bool eco_chunk(uint8_t plane, uint16_t offset, const uint8_t *data, uint8_t len)
         return false;
     }
     if (cur_plane < 0) {
-        if (offset != 0u || ec[plane].valid) {
+        if (ec[plane].valid) {
+            return true;                /* a repeat of a file that is complete */
+        }
+        if (offset != 0u) {
             return false;
         }
         cur_plane = (int8_t)plane;
@@ -440,8 +443,11 @@ bool eco_chunk(uint8_t plane, uint16_t offset, const uint8_t *data, uint8_t len)
     } else if (cur_plane != (int8_t)plane) {
         return false;
     }
+    if ((uint32_t)offset + len <= cur_len) {
+        return true;                    /* a repeat: the hub missed our ACK and sent it again */
+    }
     if (offset != cur_len) {
-        return false;
+        return false;                   /* a gap */
     }
     if ((uint32_t)pool_used + (uint32_t)len > ECO_POOL_SIZE) {
         return false;
@@ -451,6 +457,11 @@ bool eco_chunk(uint8_t plane, uint16_t offset, const uint8_t *data, uint8_t len)
     }
     cur_len = (uint16_t)(cur_len + len);
     return true;
+}
+
+bool eco_plane_done(uint8_t plane)
+{
+    return plane < ECO_MAX_COLOURS && cur_plane < 0 && ec[plane].valid;
 }
 
 bool eco_end_plane(uint8_t plane, uint16_t total_len)
