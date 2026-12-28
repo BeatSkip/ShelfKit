@@ -45,6 +45,7 @@ ShelfKit-Server/
   tests/bench_drawing.py how long drawing and compressing take
   native/draw/           the ECO encoder in Rust; without it eco.py does the work
   tests/perf_http_test.py asset caching, gzip, poll versioning/wakeup, and BWR imaging
+  tests/upgrade_test.py  an update from the last release, and the way back
   tests/native_core_test.py native loader, installer, and Rust vs Python comparison tests
   docs/                  the interface spec this layout follows
   requirements.txt       pyserial, pillow
@@ -861,14 +862,22 @@ to `webapp`. `app.App` owns the panes, their logs (a 5000-line ring buffer per p
 stamped and sequenced), the tag list and the image push; `serial_link` owns the ports and one reader
 thread each. Nothing in `app` or `serial_link` knows a browser exists.
 
-The page polls `GET /api/poll?c=<pane>=<epoch>:<seq>,…&e=<id>&v=<ver>&wait=4` and gets back only the
+The page polls `GET /api/poll?c=<pane>=<epoch>:<seq>,…&e=<id>&v=<ver>&wait=5` and gets back only the
 lines and events it has not seen yet. When the server's state version `v` has not changed, the server
 holds the request up to `wait` seconds (waking at once on any serial line, event or state change) and
 replies with `state_unchanged: true` instead of resending the whole state; polling pauses while the
 browser tab is hidden. `Clear` bumps the pane's epoch so the next poll tells the browser to wipe that
-pane. Static assets are pre-compressed with gzip once per file version and revalidated with `ETag`
-(`Cache-Control: no-cache`), and dynamic JSON responses are gzipped on request. The full endpoint list
-is in the docstring of [`shelfkit/webapp.py`](shelfkit/webapp.py).
+pane. Dynamic JSON responses are gzipped on request. The full endpoint list is in the docstring of
+[`shelfkit/webapp.py`](shelfkit/webapp.py).
+
+The page is asked for again at every visit (`no-cache` and an `ETag`). `webapp.py` puts `?v=<hash of
+the file>` behind its style sheet and scripts, so a browser keeps those for good and still gets a
+changed file at the next reload; there is no build step. They are compressed once, right after the
+start. `index.html` only has `app.js`; that draws the first screen and then loads the others
+(`LATE_SCRIPTS` in `app.js`: a new script goes in there and in `ASSETS` in `webapp.py`). A screen whose
+script is not there yet says so and keeps trying. When the server turns out to have been updated
+before all scripts were in, the page reloads once instead of mixing two versions. The console lines
+and events from before the page opened are fetched when Hubs or Logs is opened.
 
 The screens keep the spec's vocabulary on purpose: hex ids are always 4 uppercase characters with no
 prefix, the status marks are the same everywhere, and `image-rendering: pixelated` keeps the preview

@@ -75,6 +75,8 @@ Tests are plain scripts, not pytest, and need no hardware. On Linux it is `.venv
 
 - Test builds use `--no-record` and their own `--out` folder. Without them a build takes the next version
   number and replaces the files in `Release/`.
+- An update must not break an install: keep what is stored, older firmware, open pages and apps working, or bring the step that
+  converts them. The rules are in `README.md` (Making a release); `tests/upgrade_test.py` checks them against the last release.
 - `version.json` on `main` is the only build counter: forks and branches build with `--no-record`.
 - A recorded build gets a line in `Documentation/version-history.md`: what changed, made on which commit, in git with which.
 - Never restore `version.json` or `build-log.md` from git: tags in use carry those numbers.

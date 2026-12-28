@@ -32,6 +32,7 @@ long-lived poll connection per browser tab. The API is small and boring:
                                "title": "...", "show_alias": true, "stats": true,
                                "stats_interval_s": 1800, "rotate": 90, "refresh": true}
     GET  /api/poll?c=a:1:12&e=0  new log lines per pane, new events, and the state
+                               (e=tail: only events from now on)
     GET  /api/log              both logs merged, as plain text (optional ?tail=N&pane=hub&grep=...&format=json)
     GET  /api/admin/status     process pid, uptime, supervisor state (localhost only)
     POST /api/admin/restart    clean supervised restart (localhost only)
@@ -112,7 +113,6 @@ import base64
 import gzip
 import hashlib
 import json
-import mimetypes
 import re
 import sys
 import threading
@@ -125,12 +125,14 @@ from . import hub_types
 from .app import App
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
-# Static asset cache: name -> ((mtime_ns, size), raw, gz_or_none, etag, content_type).
-# Invalidated automatically whenever the file's (st_mtime_ns, st_size) changes on disk.
-_ASSET_CACHE: dict[str, tuple[tuple[int, int], bytes, bytes | None, str, str]] = {}
+# Static asset cache: name -> (stamp, raw, gz_or_none, etag, content_type).
+# Read again whenever the file changes on disk (its _stamp).
+_ASSET_CACHE: dict[str, tuple[tuple, bytes, bytes | None, str, str]] = {}
 _ASSET_LOCK = threading.Lock()
 _COMPRESSIBLE_TYPES = ("application/json", "text/", "application/javascript")
 _GZIP_MIN_BYTES = 512
+_CONTENT_TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8",
+                  ".css": "text/css; charset=utf-8"}
 
 
 def _etag_matches(header: str | None, etag: str) -> bool:
@@ -147,20 +149,54 @@ def _etag_matches(header: str | None, etag: str) -> bool:
     return False
 
 
+def _stamp(name: str) -> tuple:
+    """Changes with the file. The page's also changes with the files whose versions it carries."""
+    stat = (STATIC_DIR / name).stat()
+    own = (stat.st_mtime_ns, stat.st_size)
+    return (own, *(_stamp(other) for other in _VERSIONED)) if name == "index.html" else own
+
+
+def _etag(raw: bytes) -> str:
+    return f'"{hashlib.sha256(raw).hexdigest()[:16]}"'
+
+
+def _version(etag: str) -> str:
+    """The start of its ETag: app.js compares the two."""
+    return etag.strip('"')[:8]
+
+
+def _with_versions(page: bytes) -> bytes:
+    """index.html with ?v=<content hash> behind its files, so that a browser can keep them for good
+    and never mixes two versions. window.__assetVer has them for the scripts app.js loads."""
+    versions = {name: _version(_etag((STATIC_DIR / name).read_bytes())) for name in _VERSIONED}
+    for name in ("style.css", "app.js"):
+        page = page.replace(f'"./{name}"'.encode(), f'"./{name}?v={versions[name]}"'.encode(), 1)
+    script = f"<script>window.__assetVer={json.dumps(versions, separators=(',', ':'))};</script>\n  "
+    return page.replace(b"<script>", script.encode() + b"<script>", 1)
+
+
+def _warm_assets() -> None:
+    """Compress everything right after the start, so that the first visitor does not wait for it."""
+    for name in ("index.html", *_VERSIONED):
+        try:
+            _load_asset(name)
+        except OSError:
+            pass                                       # a request for it says what is wrong
+
+
 def _load_asset(name: str) -> tuple[bytes, bytes | None, str, str]:
-    """Read, ETag, and pre-compress a static asset once per (mtime_ns, size)."""
+    """Read, ETag, and pre-compress a static asset once per version of the file."""
     path = STATIC_DIR / name
-    stat = path.stat()
-    stamp = (stat.st_mtime_ns, stat.st_size)
+    stamp = _stamp(name)
     with _ASSET_LOCK:
         hit = _ASSET_CACHE.get(name)
         if hit is not None and hit[0] == stamp:
             return hit[1], hit[2], hit[3], hit[4]
     raw = path.read_bytes()
-    content_type = mimetypes.guess_type(name)[0] or "application/octet-stream"
-    if content_type.startswith("text/") or content_type == "application/javascript":
-        content_type += "; charset=utf-8"
-    etag = f'"{hashlib.sha256(raw).hexdigest()[:16]}"'
+    if name == "index.html":
+        raw = _with_versions(raw)
+    content_type = _CONTENT_TYPES[path.suffix]
+    etag = _etag(raw)
     gz = None
     if len(raw) >= _GZIP_MIN_BYTES and content_type.startswith(_COMPRESSIBLE_TYPES):
         compressed = gzip.compress(raw, compresslevel=6)
@@ -169,6 +205,8 @@ def _load_asset(name: str) -> tuple[bytes, bytes | None, str, str]:
     with _ASSET_LOCK:
         _ASSET_CACHE[name] = (stamp, raw, gz, etag, content_type)
     return raw, gz, etag, content_type
+
+
 # Only these are served, so a request path can never escape STATIC_DIR.
 ASSETS = {
     "/": "index.html",
@@ -188,17 +226,27 @@ ASSETS = {
     "/style.css": "style.css",
     "/inkapps.html": "inkapps.html",     # InkServices + InkLayout development page
 }
+_VERSIONED = sorted((name for name in ASSETS.values() if not name.endswith(".html")),
+                    key=("style.css", "app.js").__contains__, reverse=True)      # what a page needs first
 
 
 class Handler(BaseHTTPRequestHandler):
     server_version = "ShelfKit-Server"
     protocol_version = "HTTP/1.1"
+    wbufsize = 64 * 1024               # headers and body go out together,
+    disable_nagle_algorithm = True     # and at once
     app: App = None  # set by serve()
     base_path = ""   # "/shelfkit": also serve everything under it
 
     # ── plumbing ───────────────────────────────────────────────────────────
     def log_message(self, fmt: str, *args) -> None:  # noqa: A003 - base class name
         """Silence the access log: the UI polls several times a second."""
+
+    def handle_expect_100(self) -> bool:
+        """The client waits for this one before it sends its body, so it can't stay in the buffer."""
+        go_on = super().handle_expect_100()
+        self.wfile.flush()
+        return go_on
 
     def _accepts_gzip(self) -> bool:
         return "gzip" in (self.headers.get("Accept-Encoding") or "").lower()
@@ -213,7 +261,7 @@ class Handler(BaseHTTPRequestHandler):
                 out = pre_gz
                 use_gz = True
             elif len(body) >= _GZIP_MIN_BYTES:
-                compressed = gzip.compress(body, compresslevel=4)
+                compressed = gzip.compress(body, compresslevel=2)   # a third of the time of level 4
                 if len(compressed) < len(body):
                     out = compressed
                     use_gz = True
@@ -226,8 +274,9 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Vary", "Accept-Encoding")
         if etag is not None:
             self.send_header("ETag", etag)
-        # Dynamic API responses use no-store; static assets use no-cache + ETag so a
-        # reload revalidates cheaply (304) and still picks up changes after a restart.
+        # Dynamic API responses use no-store; the page uses no-cache + ETag so a reload
+        # revalidates cheaply (304) and still picks up changes after a restart. Its files
+        # are kept for good under the version it asks for (_with_versions).
         # Preview PNGs opt in to max-age + immutable: their token is a content hash.
         self.send_header("Cache-Control", cache)
         self.end_headers()
@@ -309,7 +358,7 @@ class Handler(BaseHTTPRequestHandler):
             if inkphone.handle_get(self, path, url.query):
                 return None
         if path in ASSETS:
-            return self._serve_asset(ASSETS[path])
+            return self._serve_asset(ASSETS[path], (query.get("v") or [""])[0])
         if path == "/api/inkapps" or path.startswith(("/api/inkapps/", "/api/layout/")):
             if path.startswith("/api/inkapps"):
                 self.app.wait_services()
@@ -419,8 +468,9 @@ class Handler(BaseHTTPRequestHandler):
                               "text/csv; charset=utf-8")
         if path == "/api/poll":
             cursors = parse_cursors((query.get("c") or [""])[0])
+            event_text = (query.get("e") or ["0"])[0]
             try:
-                event_cursor = int((query.get("e") or ["0"])[0])
+                event_cursor = self.app.event_cursor() if event_text == "tail" else int(event_text)
             except ValueError:
                 event_cursor = 0
             state_version = None
@@ -877,14 +927,16 @@ class Handler(BaseHTTPRequestHandler):
         # The token is a hash of the render inputs, so this document never changes.
         self._send(HTTPStatus.OK, body, "image/png", cache=cache, etag=etag)
 
-    def _serve_asset(self, name: str) -> None:
+    def _serve_asset(self, name: str, version: str = "") -> None:
         try:
             raw, gz, etag, content_type = _load_asset(name)
         except OSError as exc:
             return self._error(f"cannot read {name}: {exc}", HTTPStatus.INTERNAL_SERVER_ERROR)
+        # an old version's address gets the file of now, which nobody may keep under that name
+        cache = "max-age=31536000, immutable" if version and version == _version(etag) else "no-cache"
         if _etag_matches(self.headers.get("If-None-Match"), etag):
-            return self._send_304(etag, cache="no-cache", vary=True)
-        self._send(HTTPStatus.OK, raw, content_type, cache="no-cache", etag=etag, pre_gz=gz)
+            return self._send_304(etag, cache=cache, vary=True)
+        self._send(HTTPStatus.OK, raw, content_type, cache=cache, etag=etag, pre_gz=gz)
 
 
 def parse_cursors(value: str) -> dict[str, str]:
@@ -952,6 +1004,7 @@ def make_server(app: App, host: str = "127.0.0.1", port: int = 8765, base_path: 
     server = QuietServer((host, port), handler)
     server.daemon_threads = True
     app.long_poll = True
+    threading.Thread(target=_warm_assets, name="asset-warm", daemon=True).start()
     # where the tag pages are, unless Settings names the address phones use (a proxy)
     bound, real_port = server.server_address[:2]
     shown = lan_address() if bound in ("0.0.0.0", "::", "") else bound

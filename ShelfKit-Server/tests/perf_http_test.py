@@ -5,6 +5,7 @@
 
 No pytest, no hardware. Covers the optimisations added for Pi 3 web UX:
 * pre-compressed static assets, ETag / 304 Not Modified, and disk-change invalidation,
+* the page's files under content versions: kept for good, new when a file changes, also under a path,
 * gzip on dynamic JSON APIs and ETag / 304 on /api/preview.png,
 * /api/poll state_version + state_unchanged and invalidation on mutations,
 * /api/poll?wait= immediate wakeup on log line, state change, and shutdown,
@@ -19,6 +20,9 @@ import gzip
 import http.client
 import json
 import os
+import re
+import shutil
+import socket
 import sys
 import tempfile
 import threading
@@ -95,6 +99,60 @@ def test_static_and_gzip(port: int) -> None:
             webapp._ASSET_CACHE.pop("probe.js", None)
 
 
+def test_versions(app: App, port: int) -> None:
+    print("\n-- the page's files under the version of their content --")
+    _, h, page = req(port, "/")
+    versions = json.loads(re.search(rb"window\.__assetVer=(\{.*?\});", page)[1])
+    source = (webapp.STATIC_DIR / "app.js").read_text(encoding="utf-8")
+    late = json.loads(re.search(r"LATE_SCRIPTS = (\[.*?\]);", source, re.S)[1])
+    check("the page itself is asked for again each time", h["cache-control"] == "no-cache")
+    check("every script the page needs has a version", set(late) | {"app.js", "style.css"} == set(versions),
+          set(late) ^ set(versions))
+    links = re.findall(rb'(?:src|href)="([^"]+\?v=[^"]+)"', page)
+    check("its links are relative and carry them",
+          links == [f"./{n}?v={versions[n]}".encode() for n in ("style.css", "app.js")], links)
+    for name in ("app.js", "diag.js"):
+        _, h, body = req(port, f"/{name}?v={versions[name]}")
+        check(f"{name} is kept for good", "immutable" in h["cache-control"] and h["etag"].strip('"').startswith(versions[name]))
+        _, old, same = req(port, f"/{name}?v=00000000")
+        check(f"{name} under an old version is not", old["cache-control"] == "no-cache" and same == body)
+
+    real = webapp.STATIC_DIR
+    with tempfile.TemporaryDirectory() as td:       # a changed file, without touching the real ones
+        webapp.STATIC_DIR = Path(shutil.copytree(real, Path(td) / "static"))
+        webapp._ASSET_CACHE.clear()
+        try:
+            _, before, _ = req(port, "/")
+            with (webapp.STATIC_DIR / "diag.js").open("a", encoding="utf-8") as f:
+                f.write("\n// changed\n")
+            st, after, page = req(port, "/", {"If-None-Match": before["etag"]})
+            changed = json.loads(re.search(rb"window\.__assetVer=(\{.*?\});", page)[1])
+            check("a changed script gives a new page with only its version new",
+                  st == 200 and [n for n in versions if versions[n] != changed[n]] == ["diag.js"], st)
+        finally:
+            webapp.STATIC_DIR = real
+            webapp._ASSET_CACHE.clear()
+
+    under = webapp.make_server(app, "127.0.0.1", 0, "/shelfkit")
+    threading.Thread(target=under.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
+    try:
+        sub = under.server_address[1]
+        check("the same page under a path", req(sub, "/shelfkit/")[2] == req(port, "/")[2])
+        check("and its files", "immutable" in req(sub, f"/shelfkit/app.js?v={versions['app.js']}")[1]["cache-control"])
+    finally:
+        under.shutdown()
+        under.server_close()
+
+
+def test_connection(port: int) -> None:
+    print("\n-- one connection --")
+    with socket.create_connection(("127.0.0.1", port), timeout=5) as s:
+        s.sendall(b"POST /api/prefs HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 2\r\nExpect: 100-continue\r\n\r\n")
+        check("100 Continue comes before the body is sent", s.recv(100).startswith(b"HTTP/1.1 100"))
+        s.sendall(b"{}")
+        check("then the answer", b" 200 " in s.recv(100))
+
+
 def test_state_and_poll(app: App, port: int) -> None:
     print("\n-- /api/state, /api/poll versioning & wakeup --")
     st, h, body = req(port, "/api/state", {"Accept-Encoding": "gzip"})
@@ -125,6 +183,13 @@ def test_state_and_poll(app: App, port: int) -> None:
     check("a missed change is sent after the longest time a version may stand",
           (late.get("state") or {}).get("tag_info", {}).get("256", {}).get("notes") == "unannounced", str(late)[:200])
     ver = late["state_version"]
+
+    tail = json.loads(req(port, f"/api/poll?c={cursors}&e=tail")[2])
+    check("e=tail skips the events so far", tail["events"] == [] and tail["event_cursor"] == app.event_cursor())
+    app.store.add_event("push", "0100", "newer")
+    newer = json.loads(req(port, f"/api/poll?c={cursors}&e={tail['event_cursor']}")[2])
+    check("and gets the ones after", [row[4] for row in newer["events"]] == ["newer"], newer["events"])
+    ec = newer["event_cursor"]
 
     # Mutate tag metadata -> version must advance immediately (no stale cache!)
     app.set_tag("0100", alias="Kitchen")
@@ -282,6 +347,8 @@ def main() -> int:
         port = server.server_address[1]
         try:
             test_static_and_gzip(port)
+            test_versions(app, port)
+            test_connection(port)
             test_state_and_poll(app, port)
             test_preview_etag(app, store, port, tmp)
             test_store_event_cursor(tmp)

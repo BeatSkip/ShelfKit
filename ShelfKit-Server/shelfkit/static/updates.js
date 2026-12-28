@@ -126,3 +126,4 @@ window.updateNotice = (version) => {        // app.js, with every state
   if (version) setText(upUi.noticeText, `Update to ${version}`);
 };
 upUi.notice.addEventListener("click", () => showSettingsTab("updates"));
+if (screen === "settings" && settingsTab === "updates") upLoad();     // open before this file loaded

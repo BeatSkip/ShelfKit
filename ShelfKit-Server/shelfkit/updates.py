@@ -9,6 +9,9 @@ to pull. The steps themselves are install.sh's, run with --code-only: it needs n
 of the database, and goes back by itself when a step fails. Then the server restarts through its
 supervisor, and when the new version does not start, the supervisor calls rollback().
 
+The steps are those of the version that was there before. So what a new version needs besides its code, the
+new version gets itself when it starts: compiled_parts().
+
 Anyone who can open the page can press the button, but never choose what is installed: the server
 takes only the release GitHub calls the latest, from the address in REPO_URL.
 """
@@ -29,6 +32,7 @@ SETTING_KEY = "updates"
 CHECK_S = 24 * 3600
 FIRST_CHECK_S = 60
 RETRY_S = 3600                  # GitHub was out of reach
+PARTS_TRIES = 24                # once an hour: a release may be out before its compiled parts are
 SETTLE_S = 8                    # the new version is good once it has served this long
 INSTALL_LIMIT_S = 30 * 60       # a first install of the packages on a small Pi is slow
 BUSY_LIMIT_S = 15 * 60          # wait this long for a transfer to end before the restart
@@ -139,6 +143,44 @@ class Updates:
             threading.Thread(target=lambda: self._current, name="updates-ver", daemon=True).start()
         if read_note(self.root).get("state") == "restarting":
             threading.Timer(SETTLE_S, self.settled).start()
+        if self.channel is not None and os.name != "nt":
+            threading.Thread(target=self._parts_loop, name="compiled-parts", daemon=True).start()
+
+    def _parts_loop(self) -> None:
+        time.sleep(SETTLE_S)            # not while the server and its hubs start
+        for _try in range(PARTS_TRIES):
+            if self.compiled_parts():
+                return
+            time.sleep(RETRY_S)
+
+    def compiled_parts(self) -> bool:
+        """Get the compiled parts (native/) of this release, if the update did not bring them: the one that
+        installs an update is the version before it, which may not know them. False = try again later."""
+        from . import eco, firmware, native, native_install
+
+        if native.platform_tag() is None or os.environ.get("SHELFKIT_NO_NATIVE"):
+            return True
+        tag = self._current or (self.latest or {}).get("version")
+        if not number(tag):
+            return False
+        try:
+            stamp = (native.BIN_DIR / native.platform_tag() / native_install.STAMP_NAME).read_text(encoding="utf-8").strip()
+        except OSError:
+            stamp = None
+        # a copy that follows main gets those of the newest release, which its last tag may not say
+        if stamp and (stamp == tag or self.channel == "main" and stamp == (self.latest or {}).get("version")):
+            return True
+        try:
+            ok, why = native_install.install_native(tag=tag)
+        except Exception as exc:  # noqa: BLE001 - the server works without them
+            ok, why = False, str(exc)
+        if not ok:
+            return "no archive" in why          # not made for this computer: asking again won't help
+        native.reset_cache()
+        firmware._reset_native()
+        eco._native.cache_clear()
+        self.app._event("update", None, f"compiled parts of {tag} installed")
+        return True
 
     def _loop(self) -> None:
         time.sleep(FIRST_CHECK_S)

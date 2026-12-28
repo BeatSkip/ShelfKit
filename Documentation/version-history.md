@@ -13,6 +13,7 @@ A release has its own version, which is not the firmware's. Each file in it carr
 
 | Release | Commit | Firmware in it |
 |---|---|---|
+| [1.4.4](https://github.com/BeatSkip/ShelfKit/releases/tag/v1.4.4) | the tag `v1.4.4`, 2026-12-28 | The same firmware as 1.4.3. Server: a faster page, compiled parts that arrive by themselves after an update, a check that updates break nothing |
 | [1.4.3](https://github.com/BeatSkip/ShelfKit/releases/tag/v1.4.3) | the tag `v1.4.3`, 2026-12-28 | Galileo 1.3.0-97; the rest as in 1.4.2. Server: faster, with compiled parts; the work channel; tags handed over to another ShelfKit; flashing over a Pi's pins in one go |
 | [1.4.2](https://github.com/BeatSkip/ShelfKit/releases/tag/v1.4.2) | the tag `v1.4.2`, 2026-12-27 | The same firmware as 1.4.1. Server: the Develop agent knows the ShelfKit system, `tag.server()` for apps, short names for USB hubs, Juno on the one serial port of an older Pi |
 | [1.4.1](https://github.com/BeatSkip/ShelfKit/releases/tag/v1.4.1) | the tag `v1.4.1`, 2026-12-27 | Juno and Ganymede 1.3.0-96; Callisto 1.3.0-94, Europa 1.3.0-93, Galileo 1.2.0-91, AXSDB 1.2.0-90, Hubble 1.1.1-76. Server: installer for Linux, updates from the page, hub types |

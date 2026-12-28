@@ -106,6 +106,37 @@ def installing(app: App) -> None:
     up._why_not, up.job = why, None
 
 
+def compiled_parts(app: App, root: Path) -> None:
+    """The updater of 1.4.2 and older doesn't know them: the new version gets them itself."""
+    from shelfkit import native, native_install
+    kept = native.BIN_DIR, native_install.install_native, native.platform_tag, app.updates.channel
+    asked: list[str] = []
+    answer = [(False, "release v1.5.0 has no native checksums")]
+
+    def fake(tag=None, **_more):
+        asked.append(tag)
+        return answer[0]
+
+    native.BIN_DIR, native_install.install_native = root / "bin", fake
+    native.platform_tag = lambda: "linux-arm64"
+    up = app.updates
+    try:
+        up.channel, up._current = "v1.5.0", "v1.5.0"
+        check("not there yet: tried again later", up.compiled_parts() is False and asked == ["v1.5.0"])
+        answer[0] = (False, "release v1.5.0 has no archive x")
+        check("not made for this computer: left at that", up.compiled_parts())
+        answer[0] = (True, "installed")
+        check("fetched", up.compiled_parts() and len(asked) == 3)
+        (root / "bin" / "linux-arm64").mkdir(parents=True)
+        (root / "bin" / "linux-arm64" / ".release").write_text("v1.5.0\n", encoding="utf-8")
+        check("not when the update brought them", up.compiled_parts() and len(asked) == 3)
+        up._current = "v1.4.0"
+        check("those of another version are replaced", up.compiled_parts() and asked[-1] == "v1.4.0")
+    finally:
+        native.BIN_DIR, native_install.install_native, native.platform_tag, up.channel = kept
+        native.reset_cache()
+
+
 def rolling_back(root: Path) -> None:
     git(root.parent, "init", "-q", str(root))
     (root / "code.py").write_text("one\n", encoding="utf-8")
@@ -188,6 +219,7 @@ def main() -> int:
         installing(app)
         under_a_path(app)
         check("the find is kept", updates.Updates(app, Path(folder)).latest["version"] == "v1.5.0")
+        compiled_parts(app, Path(folder))
         rolling_back(Path(folder) / "repo")
         relative_pages()
         opening_hubs()

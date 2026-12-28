@@ -348,6 +348,21 @@ gh release create v1.2.0 <files> --title "ShelfKit 1.2.0" --notes-file notes.md
   the same work in Python, slower. To have them there from the start, make the release a draft, run the workflow by
   hand with its tag, and publish it then.
 
+**Updates don't break anything.** Every release either works with what is already out there, or brings the step that
+carries it over. That goes for:
+
+| What is out there | The rule |
+|---|---|
+| **The database, settings and apps' data** | Kept. A change of format is converted at the first start (`Store._migrate`). The version before must still run on it: the updater goes back when a new version doesn't start |
+| **Tags and hubs with older firmware** | Keep working with the new server. New firmware is never needed for what worked before |
+| **A page that is still open** | Finds the addresses and fields it reads, until it is loaded again |
+| **Apps, links in tags, MQTT names, the API** | Keep their meaning. Add a new one next to it rather than changing it |
+| **What an install needs besides the code** (packages, compiled parts, files) | The *old* version runs the update, so the new one gets what is missing by itself when it starts |
+
+- If neither is possible, it is no patch or minor release: the notes start with what the owner has to do, and the update asks first.
+- Before a release: `tests/upgrade_test.py` (from the last release and back again), and one real update from the page of an
+  install that runs the last release.
+
 ## Repository layout
 
 | Path | What it is |

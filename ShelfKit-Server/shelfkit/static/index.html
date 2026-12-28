@@ -12,8 +12,10 @@
   <noscript><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=JetBrains+Mono:wght@400;500;700&amp;display=swap"></noscript>
   <link rel="stylesheet" href="./style.css">
   <script>
-    /* Start fetching the first fleet state right away, in parallel with CSS and scripts. */
-    window.__earlyState = (typeof fetch === "function")
+    /* Start fetching the first fleet state right away, in parallel with CSS and scripts.
+     * Skipped in the browser Demo (where webapp.py does not inject __assetVer and the
+     * service worker has not started Pyodide yet). */
+    window.__earlyState = (window.__assetVer && typeof fetch === "function")
       ? fetch("api/state", { cache: "no-store" })
           .then(function (r) { return r.ok ? r.json() : null; })
           .catch(function () { return null; })
@@ -1425,17 +1427,6 @@
   </dialog>
   <div id="newtag-cards" class="link-cards" role="region" aria-label="New tags and locks" aria-live="polite" hidden></div>
   <div id="toasts" class="toasts" aria-live="polite"></div>
-  <script src="./app.js" defer></script>
-  <script src="./diag.js" defer></script>
-  <script src="./diagfleet.js" defer></script>
-  <script src="./airefs.js" defer></script>
-  <script src="./aimodel.js" defer></script>
-  <script src="./apps.js" defer></script>
-  <script src="./codeedit.js" defer></script>
-  <script src="./develop.js" defer></script>
-  <script src="./integrations.js" defer></script>
-  <script src="./locks.js" defer></script>
-  <script src="./updates.js" defer></script>
-  <script src="./templates.js" defer></script>
+  <script src="./app.js"></script>
 </body>
 </html>

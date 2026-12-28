@@ -78,7 +78,10 @@ const GLYPHS = {
   T: "11111 00100 00100 00100 00100 00100 00100",
 };
 
+const pixelPaths = new Map();      // text -> path: the same tag ids over and over
+
 function pixelPath(text) {
+  if (pixelPaths.has(text)) return pixelPaths.get(text);
   let path = "";
   [...text].forEach((char, index) => {
     const glyph = GLYPHS[char];
@@ -89,6 +92,7 @@ function pixelPath(text) {
       });
     });
   });
+  pixelPaths.set(text, path);
   return path;
 }
 
@@ -338,8 +342,9 @@ let pickAnchor = null;            // the last tag clicked: where a Shift+click r
 const cursorState = new Map();    // key -> "epoch:seq" for /api/poll
 const replayed = new Set();       // panes whose retained history we have announced
 const lastThumb = new Map();      // hex -> frame last seen on the wall (for the refresh)
-let eventCursor = 0;              // newest event id the page has asked for
+let eventCursor = "tail";         // newest event id the page has asked for; "tail": none before now
 let newestEventId = 0;            // newest event id the page has shown
+let historyLoaded = false;        // the events and console lines from before the page opened
 let fleetFilter = "all";
 let fleetSearch = "";
 let fleetSort = { key: "hex", dir: 1 };
@@ -536,6 +541,95 @@ document.addEventListener("keydown", (event) => {
 });
 applySide(document.documentElement.dataset.side === "rail");
 
+// ── the other screens' scripts ──────────────────────────────────────────────
+// Diagnostics, Apps, Templates, Develop, Smart home, Locks and Updates load behind the first
+// drawn page, all of them, one after the other in this order. They fill in window.templatesShown
+// and the like, and each shows its own screen when that is the one already open.
+const LATE_SCRIPTS = ["diag.js", "diagfleet.js", "airefs.js", "aimodel.js", "apps.js", "codeedit.js",
+  "develop.js", "integrations.js", "locks.js", "updates.js", "templates.js"];
+const LATE_SCREENS = ["diagnostics", "apps", "templates", "develop"];
+const LATE_TABS = ["ai", "smarthome", "develop", "updates"];
+const DEMO_VERSION = new URL(document.currentScript?.src || location.href).searchParams.get("v");  // one for all files
+let lateState = "waiting";         // waiting | loading | failed | ready
+let lateDone = 0;                  // how many of them have run
+
+const lateVersion = (name) => window.__assetVer?.[name] || DEMO_VERSION;
+const lateUrl = (name) => `./${name}${lateVersion(name) ? `?v=${lateVersion(name)}` : ""}`;
+
+/** Downloads one, so that running it needs no connection. False: the server has another version. */
+async function fetchLate(name) {
+  const response = await fetch(lateUrl(name));
+  if (!response.ok) throw new Error(`${name}: ${response.status}`);
+  await response.arrayBuffer();
+  const etag = response.headers.get("ETag");
+  return !window.__assetVer || !etag || etag.includes(window.__assetVer[name]);
+}
+
+function runLate(name) {
+  return new Promise((resolve, reject) => {
+    const script = el("script");
+    script.src = lateUrl(name);
+    script.onload = resolve;
+    script.onerror = () => { script.remove(); reject(new Error(name)); };
+    document.body.append(script);
+  });
+}
+
+async function loadLate() {
+  try {
+    const current = await Promise.all(LATE_SCRIPTS.slice(lateDone).map(fetchLate));
+    // ShelfKit was updated since this page loaded: take the new page rather than mix the two.
+    // Only once, or a cache in between that keeps an old page would make it go round.
+    const page = JSON.stringify(window.__assetVer);
+    if (current.includes(false) && stored("shelfkit-reloaded", "") !== page) {
+      store("shelfkit-reloaded", page);
+      if (stored("shelfkit-reloaded", "") === page) {      // not where storage is off
+        location.reload();
+        return;
+      }
+    }
+    while (lateDone < LATE_SCRIPTS.length) {
+      await runLate(LATE_SCRIPTS[lateDone]);
+      lateDone += 1;
+    }
+    lateState = "ready";
+  } catch (err) {
+    lateState = "failed";
+    setTimeout(loadLate, 3000);
+  }
+  renderLateNote();
+  if (lateState === "ready") {
+    renderChrome();
+    draw();
+  }
+}
+
+function startLate() {
+  if (lateState !== "waiting") return;
+  lateState = "loading";
+  loadLate();
+}
+
+/** On a screen whose script is not there yet: say so, and don't wait any longer to get it. */
+function renderLateNote() {
+  const section = document.querySelector(`.screen[data-screen="${screen}"]`);
+  const needed = LATE_SCREENS.includes(screen) || (screen === "settings" && LATE_TABS.includes(settingsTab));
+  let note = $("late-note");
+  if (lateState === "ready" || !needed) {
+    note?.remove();
+    return;
+  }
+  startLate();
+  if (!note) {
+    note = el("p", "screen-loading");
+    note.id = "late-note";
+    note.setAttribute("role", "status");
+  }
+  setText(note, lateState === "failed" ? "Couldn't load this screen. Trying again…" : "Loading…");
+  const place = screen === "settings" ? section.querySelector(`section[data-tab="${settingsTab}"]`) : section;
+  if (note.parentElement !== place) place.prepend(note);
+}
+
 // ── routing ────────────────────────────────────────────────────────────────
 function show(name) {
   if (name === "console") { name = "hub"; hubTab = "console"; }   // the console lives on the Hubs screen
@@ -550,6 +644,8 @@ function show(name) {
   if (location.hash !== `#${name}`) history.replaceState(null, "", `#${name}`);
   window.scrollTo(0, 0);
   draw();
+  renderLateNote();
+  if (name === "logs" || name === "hub") loadHistory();
   if (name === "flash") refreshFlash();
   if (name === "templates" && window.templatesShown) window.templatesShown();   // templates.js
   if (name === "apps" && window.appsShown) window.appsShown();     // apps.js
@@ -914,20 +1010,30 @@ function paintBattery(node, row) {
 
 function updateSlot(node, row) {
   const parts = node._parts;
-  setClass(node, [
-    "slot",
-    row.panel[0] > row.panel[1] ? "wide" : "",
-    row.status === "silent" ? "silent" : "",
-    picked.has(row.hex) ? "picked" : "",
-    inspected === row.hex ? "open" : "",
-    (landedUntil.get(row.hex) || 0) > Date.now() ? "landed" : "",
-  ].filter(Boolean).join(" "));
-  parts.open.setAttribute("aria-pressed", String(picked.has(row.hex)));
+  const thumb = row.push?.thumb || "";
+  const isPicked = picked.has(row.hex);
+  const isOpen = inspected === row.hex;
+  const isLanded = (landedUntil.get(row.hex) || 0) > Date.now();
+  const heard = row.failed ? row.reason : `${statusWord(row)}, ${heardText(row).toLowerCase()}`;
+  const sendProg = row.status === "sending" ? (state?.progress || "") : "";
+  const sig = `${row.panel[0]}x${row.panel[1]}|${row.status}|${isPicked ? 1 : 0}|${isOpen ? 1 : 0}|`
+    + `${isLanded ? 1 : 0}|${wallSize}|${thumb}|${row.push?.name || ""}|${row.alias || ""}|`
+    + `${row.failed ? 1 : 0}|${heard}|${row.low ? 1 : 0}|${row.battery ?? ""}|${row.batteryPct ?? ""}|${sendProg}`;
+  if (node._sig === sig) return;
+  node._sig = sig;
+
+  let cls = "slot";
+  if (row.panel[0] > row.panel[1]) cls += " wide";
+  if (row.status === "silent") cls += " silent";
+  if (isPicked) cls += " picked";
+  if (isOpen) cls += " open";
+  if (isLanded) cls += " landed";
+  setClass(node, cls);
+  parts.open.setAttribute("aria-pressed", String(isPicked));
   setPixelText(parts.id, row.hex, captionIdScale());
   sizeGlass(node, row);
   paintGlass(parts.glass, row, glassIdScale());
 
-  const thumb = row.push?.thumb || "";
   if (lastThumb.has(row.hex) && lastThumb.get(row.hex) !== thumb && thumb) {
     playRefresh(parts.glass);
   }
@@ -938,10 +1044,13 @@ function updateSlot(node, row) {
   // a low battery has its own red line, so the state line keeps saying if the tag checks in
   setClass(parts.mark, `mark ${row.failed ? "s-alert" : `s-${row.status}`}`);
   setClass(parts.word, row.failed ? "reason" : "");
-  setText(parts.word, row.failed ? row.reason : `${statusWord(row)}, ${heardText(row).toLowerCase()}`);
-  parts.open.setAttribute("aria-label",
-    `Tag ${row.hex}${row.alias ? `, ${row.alias}` : ""}. ${statusWord(row)}. Open details. `
-    + "Alt and the arrow keys move it on the shelf.");
+  setText(parts.word, heard);
+  const ariaLabel = `Tag ${row.hex}${row.alias ? `, ${row.alias}` : ""}. ${statusWord(row)}. Open details. `
+    + "Alt and the arrow keys move it on the shelf.";
+  if (parts.open._ariaLabel !== ariaLabel) {
+    parts.open._ariaLabel = ariaLabel;
+    parts.open.setAttribute("aria-label", ariaLabel);
+  }
   paintBattery(parts.battery, row);
 }
 
@@ -1024,22 +1133,34 @@ function wallRects() {
 
 function animateWall(before) {
   const still = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-  for (const slot of ui.fleetWall.querySelectorAll(".slot")) {
-    if (still || !slot.animate) break;
-    const was = before.get(slot.dataset.hex);
-    const now = slot.getBoundingClientRect();
-    if (!was || !was.width) {
-      slot.animate([{ opacity: 0, transform: "scale(0.92)" }, { opacity: 1, transform: "none" }],
-        { duration: 320, easing: "ease-out" });
-      continue;
+  // read every place first, then start the animations: in turns, each read is a new layout
+  const moves = [];
+  const onScreen = (rect) => rect.bottom > 0 && rect.top < window.innerHeight;
+  if (!still) {
+    for (const slot of ui.fleetWall.querySelectorAll(".slot")) {
+      if (!slot.animate) break;
+      const was = before.get(slot.dataset.hex);
+      const now = slot.getBoundingClientRect();
+      if (!onScreen(now) && !(was && onScreen(was))) continue;       // nobody sees it move
+      if (!was || !was.width) {
+        moves.push({ slot, enter: true });
+        continue;
+      }
+      const dx = was.left - now.left;
+      const dy = was.top - now.top;
+      if (Math.abs(dx) >= 1 || Math.abs(dy) >= 1) moves.push({ slot, dx, dy });
     }
-    const dx = was.left - now.left;
-    const dy = was.top - now.top;
-    if (Math.abs(dx) < 1 && Math.abs(dy) < 1) continue;
-    // a longer trip takes a little longer, so a jump between shelves stays readable
-    const duration = Math.min(700, 360 + Math.hypot(dx, dy) / 4);
-    slot.animate([{ transform: `translate(${dx}px, ${dy}px)` }, { transform: "none" }],
-      { duration, easing: "cubic-bezier(0.2, 0.8, 0.2, 1)" });
+    for (const m of moves) {
+      if (m.enter) {
+        m.slot.animate([{ opacity: 0, transform: "scale(0.92)" }, { opacity: 1, transform: "none" }],
+          { duration: 320, easing: "ease-out" });
+      } else {
+        // a longer trip takes a little longer, so a jump between shelves stays readable
+        const duration = Math.min(700, 360 + Math.hypot(m.dx, m.dy) / 4);
+        m.slot.animate([{ transform: `translate(${m.dx}px, ${m.dy}px)` }, { transform: "none" }],
+          { duration, easing: "cubic-bezier(0.2, 0.8, 0.2, 1)" });
+      }
+    }
   }
   const landed = landedHex && ui.fleetWall.querySelector(`.slot[data-hex="${landedHex}"]`);
   if (landed) {
@@ -1047,12 +1168,14 @@ function animateWall(before) {
     // highlight too (landedUntil) rather than it living on the node alone
     const hex = landedHex;
     landedUntil.set(hex, Date.now() + 1600);
+    landed._sig = "";
     landed.classList.remove("landed");
     void landed.offsetWidth;          // restart the highlight
     landed.classList.add("landed");
     setTimeout(() => {
       landedUntil.delete(hex);
-      ui.fleetWall.querySelector(`.slot[data-hex="${hex}"]`)?.classList.remove("landed");
+      const slot = ui.fleetWall.querySelector(`.slot[data-hex="${hex}"]`);
+      if (slot) { slot._sig = ""; slot.classList.remove("landed"); }
     }, 1600);
   }
   landedHex = null;
@@ -1466,18 +1589,27 @@ function createFleetRow(row) {
 
 function updateFleetRow(tr, row) {
   const parts = tr._parts;
-  setClass(tr, [picked.has(row.hex) ? "picked" : "", inspected === row.hex ? "open" : ""]
-    .filter(Boolean).join(" "));
-  parts.box.checked = picked.has(row.hex);
+  const isPicked = picked.has(row.hex);
+  const isOpen = inspected === row.hex;
+  const heard = heardText(row);
+  const thumbUrl = row.push?.thumb || "";
+  const shelfTxt = row.row === null ? "Not set" : `${row.row}, slot ${row.col ?? "not set"}`;
+  const sig = `${isPicked ? 1 : 0}|${isOpen ? 1 : 0}|${row.alias || ""}|${row.status}|`
+    + `${row.failed ? row.reason : ""}|${heard}|${row.low ? 1 : 0}|${row.battery ?? ""}|`
+    + `${row.batteryPct ?? ""}|${thumbUrl}|${row.push?.name || ""}|${row.panel}|${shelfTxt}`;
+  if (tr._sig === sig) return;
+  tr._sig = sig;
+
+  setClass(tr, isPicked && isOpen ? "picked open" : isPicked ? "picked" : isOpen ? "open" : "");
+  parts.box.checked = isPicked;
   setClass(parts.alias, row.alias ? "" : "dim");
   setText(parts.alias, row.alias || "No alias");
   setClass(parts.mark, `mark ${row.failed ? "s-alert" : `s-${row.status}`}`);
   setClass(parts.word, row.failed ? "reason" : "");
   setText(parts.word, row.failed ? row.reason : statusWord(row));
-  setText(parts.heard, heardText(row));
+  setText(parts.heard, heard);
   paintBattery(parts.battery, row);
 
-  const thumbUrl = row.push?.thumb || "";
   const signature = `${thumbUrl}|${row.push?.name || ""}|${row.panel}`;
   if (parts.thumb.dataset.sig !== signature) {
     parts.thumb.dataset.sig = signature;
@@ -1497,7 +1629,7 @@ function updateFleetRow(tr, row) {
     parts.thumb.append(name);
     sizeGlass(parts.thumb, row);
   }
-  setText(parts.shelf, row.row === null ? "Not set" : `${row.row}, slot ${row.col ?? "not set"}`);
+  setText(parts.shelf, shelfTxt);
 }
 
 function renderTable(rows) {
@@ -3763,6 +3895,7 @@ function showSettingsTab(name) {
   if (name === "develop" && window.devConfigShown) window.devConfigShown(); // develop.js
   if (name === "gpio") loadGpio();
   if (name === "updates" && window.updatesShown) window.updatesShown();    // updates.js
+  renderLateNote();
 }
 
 // ── settings › Raspberry Pi GPIO (only on a Pi) ───────────────────────────
@@ -4437,10 +4570,28 @@ function draw() {
 }
 
 // ── polling ────────────────────────────────────────────────────────────────
+/** Logs and Hubs show what happened before the page opened. Fetched when one of them is, not at
+ *  the first load: the kept console lines and events are most of what that would transfer. */
+function loadHistory() {
+  if (historyLoaded) return;
+  historyLoaded = true;
+  events.length = 0;
+  newestEventId = 0;
+  eventCursor = 0;
+  for (const [key, value] of cursorState) {
+    clearLog(key);
+    replayed.delete(key);
+    cursorState.set(key, `${value.split(":")[0]}:0`);
+  }
+  abortPoll();
+  tick();
+}
+
 function pollWaitSeconds() {
   const liveConsole = screen === "hub" && hubTab === "console";
   const activeWork = !!(state?.sending || state?.flash?.active || state?.hub_connect?.active);
-  return liveConsole || activeWork ? 2 : 4;
+  // 5 is the longest the server waits (POLL_WAIT_MAX_S)
+  return liveConsole || activeWork ? 2 : 5;
 }
 
 function schedule(delayMs = POLL_MS) {
@@ -5009,11 +5160,15 @@ async function boot() {
   setOfflineUI(false);
   if (typeof state.state_version === "number") stateVersion = state.state_version;
   stateAt = Date.now() / 1000;
-  for (const pane of state.panes) cursorState.set(pane.key, `${pane.epoch}:0`);
+  for (const pane of state.panes) cursorState.set(pane.key, `${pane.epoch}:${pane.cursor}`);   // the rest: loadHistory
   applyPrefs(state.prefs);             // the first draw already uses the saved tag size etc.
   renderChrome();
   show(location.hash.slice(1) || "fleet");
   schedule(50);
+  // after the first pictures; the load event can wait long for a font that can't be reached
+  if (document.readyState === "complete") startLate();
+  window.addEventListener("load", startLate);
+  setTimeout(startLate, 400);
 }
 
 boot();

@@ -1,4 +1,4 @@
-"""Discover and load compiled native shared libraries (`shelfkit_core`, `shelfkit_draw`, `shelfkit_web`).
+"""Discover and load compiled native shared libraries (`shelfkit_core`, `shelfkit_draw`).
 
 Libraries live in the git-ignored folder:
 
@@ -24,7 +24,7 @@ from pathlib import Path
 
 NATIVE_DIR = Path(__file__).resolve().parents[1] / "native"
 BIN_DIR = NATIVE_DIR / "bin"
-KNOWN_LIBRARIES = ("shelfkit_core", "shelfkit_draw", "shelfkit_web")
+KNOWN_LIBRARIES = ("shelfkit_core", "shelfkit_draw")
 
 _lock = threading.Lock()
 _libs: dict[str, object | None] = {}
@@ -124,7 +124,7 @@ def load(name: str, abi: int | None = None):
     """Load `name` (e.g. 'shelfkit_core' or 'core') via ctypes. Returns CDLL or None.
 
     `abi`: the version the caller was written for, which the library must give in
-    `sk_<core|draw|web>_abi_version()`. An update whose download failed leaves the libraries of the
+    `sk_<core|draw>_abi_version()`. An update whose download failed leaves the libraries of the
     version before it, and those must not be called in another way than they expect."""
     base = normalize_name(name)
     with _lock:

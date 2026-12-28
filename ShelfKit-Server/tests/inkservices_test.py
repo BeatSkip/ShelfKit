@@ -1633,7 +1633,7 @@ def test_web(tmp: Path) -> None:
             check("source of an unknown app refused", exc.code == 404)
         status, _, body = get("/")
         check("main page has the Apps screen", b'data-screen="apps"' in body
-              and b"/apps.js" in body)
+              and b'"apps.js":' in body)       # app.js loads it, under this version
         status, ctype, body = get("/apps.js")
         check("apps.js served", status == 200 and "javascript" in ctype and b"renderApps" in body)
         status, ctype, body = get("/api/layout/skill")

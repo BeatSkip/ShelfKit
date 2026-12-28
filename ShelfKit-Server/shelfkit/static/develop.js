@@ -2037,6 +2037,7 @@
   wireAi();
   wireDevConfig();
   if (!document.querySelector('section[data-tab="develop"]').hidden) window.devConfigShown();
+  if (screenIs("develop")) window.developShown();     // the page was opened at #develop
   // app.js picks the remembered Settings tab before this file loads: fill AI services now if it is the one shown
   if (!document.querySelector('section[data-tab="ai"]').hidden) window.aiSettingsShown();
 })();
