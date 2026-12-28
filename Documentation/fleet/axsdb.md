@@ -90,14 +90,23 @@ flashes and checks each board by itself; see
 
 ## Status
 
-- **Build `1.3.0-99` is on the adapter (COM16) since 2026-12-28: it reads a locked tag right whenever the pins touch.** Up to 90 it looked
+- **Build `1.3.0-102` is on the adapter (COM16) since 2026-12-28.** Since 99 it reads a locked tag right whenever the pins touch. Up to 90 it looked
   for them at 15 MHz. Measured on a locked tag through the pogo programmer: right in 80 of about 383 tries at 15 MHz, and
   in all 1,532 at 7.5 MHz and slower. It now finds and unlocks at 3.75 MHz. Three locked tags after that all passed
   (Europa 1.3.0-93, 4.4 to 4.5 s).
-- **Pressing the pogo pins on is still fiddly.** The second of those tags lost contact once and then gave no answer for
-  47 s. Measured after that on a locked tag, four ways of waking the chip side by side: they answered and fell silent
-  together (46 to 48 of 468 tries each), and an open link answered 1,490 of 1,496 times. So a silent tag is most likely
-  the contact of the pins, not a sleeping chip or the clock.
+- **Why locked tags took minutes of fiddling**, measured on 2026-12-28 with `bulk-flash.py --debug`:
+  1. **Stock firmware sleeps, and then the chip does not answer.** The debug interface is in the microcontroller's
+     power domain, and only PB3 low ends deep sleep (datasheet). With CLK and DATA both touching, locked tags were silent
+     for seconds, answered for 0.1 s, and were silent again; unlocked ones answered at once. The adapter wanted 1.6 s of
+     steady answers. Since `1.3.0-102` it keeps `DBG_EN` high, pulses PB3, asks all the time and erases at the first
+     confirmed answer: the first chips it caught that way answered within 84 to 122 ms of listening. Whether the pulse
+     or the waiting does it is not known.
+  2. After the unlock the second press only counted when the board had been gone for 0.8 s; after a quicker lift a tag
+     that answered "ready" was ignored, for 71 s in one case. Fixed in `1.3.0-101`.
+  3. DATA sometimes does not touch while CLK does. The red LED flashes fast then.
+
+  The adapter cannot feel `DBG_EN` and PB3 (`en` and `pb3` read the same with and without a board). The Flash page and
+  the Pi's pins do not listen like this yet: they try a locked chip once.
 - **Bulk mode** came with build `1.2.0-90` (2026-12-23). Two stock Europa tags passed
   (Europa 1.2.0-85, 4.0 s each, clock 7.5 MHz on the pogo programmer). The second went through bulk mode
   completely: locked, erased, lifted, pressed on again, flashed. New tags on this build start up and join a hub.

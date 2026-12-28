@@ -103,3 +103,6 @@ Appended by `Tooling/build-all.py`. `dirty` = the build had uncommitted changes,
 | 2026-12-28 01:57 | 1.3.0 | 97 | 9ef038e dirty | probes/galileo 2094cd6316a1317f (69888 B); probes/juno 918b8bc293525b7f (35819 B); probes/mariner 86644afe5f247b09 (26893 B); probes/voyager 6ddba29ef273a283 (87040 B) |
 | 2026-12-28 11:24 | 1.3.0 | 98 | 7278942 dirty | jupiter/ganymede c7a7030c5a46a33e (180109 B) |
 | 2026-12-28 15:26 | 1.3.0 | 99 | 39afec1 dirty | telescopes/axsdb 3f8b798f36dbc4b7 (116224 B) |
+| 2026-12-28 15:38 | 1.3.0 | 100 | 6456b1f dirty | telescopes/axsdb cf369a4066789df0 (117248 B) |
+| 2026-12-28 15:41 | 1.3.0 | 101 | 6456b1f dirty | telescopes/axsdb 42413e94f1f3b8dc (118272 B) |
+| 2026-12-28 15:50 | 1.3.0 | 102 | 6456b1f dirty | telescopes/axsdb 24a5be17d84552ef (119296 B) |

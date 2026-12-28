@@ -12,6 +12,10 @@ const char *transport_read(uint32_t clocks, uint8_t *output, size_t *output_leng
 const char *transport_idle(uint32_t clocks, bool drive_high);
 const char *transport_set_pins(uint8_t mask);
 const char *transport_disconnect(void);
+/* Which pins touch a board, for debugging the contact: CLK, DATA, DBG_EN, PB3, RST_N. */
+#define AXSDB_FELT_PINS 5u
+#define AXSDB_RISE_MAX  2000u
+void transport_feel_pins(uint16_t rise[AXSDB_FELT_PINS]);
 /* While claimed, the LED bits of the pin mask are ignored. */
 void transport_claim_leds(bool claimed);
 /* One command and its one-byte reply over the slower v1 primitives, which also work where the

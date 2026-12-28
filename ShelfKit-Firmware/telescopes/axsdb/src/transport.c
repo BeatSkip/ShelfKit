@@ -5,6 +5,7 @@
 #include "hardware/clocks.h"
 #include "hardware/gpio.h"
 #include "hardware/pio.h"
+#include "hardware/sync.h"
 #include "libmftypes.h"
 #include "pico/stdlib.h"
 #include "pico/time.h"
@@ -665,6 +666,37 @@ const char *transport_set_pins(uint8_t mask)
     stop_pio();
     apply_mask(mask);
     return NULL;
+}
+
+/* How long a pin takes to rise through the RP2350's own weak pull-up, in loop turns. A wire to a board adds
+ * capacitance, a lamp or a driven level, so a pin that touches gives another number than an open one. */
+static uint16_t rise_time(uint pin)
+{
+    uint16_t turns = 0u;
+    uint32_t irq = save_and_disable_interrupts();
+
+    gpio_put(pin, false);                   /* only ever pulled low, never driven high */
+    gpio_set_dir(pin, GPIO_OUT);
+    busy_wait_us_32(2u);
+    gpio_set_pulls(pin, true, false);
+    gpio_set_dir(pin, GPIO_IN);
+    while (!gpio_get(pin) && turns < AXSDB_RISE_MAX)
+        turns++;
+    restore_interrupts(irq);
+    gpio_set_pulls(pin, false, false);
+    return turns;
+}
+
+void transport_feel_pins(uint16_t rise[AXSDB_FELT_PINS])
+{
+    static const uint8_t pins[AXSDB_FELT_PINS] = {PIN_CLK, PIN_DATA, PIN_DBG_EN, PIN_PB3, PIN_RST_N};
+
+    if (!ready)
+        return;
+    transport_set_pins(AXSDB_MASK_PB3);     /* debug off, and the data line without its pull-up */
+    for (unsigned i = 0; i < AXSDB_FELT_PINS; i++)
+        rise[i] = rise_time(pins[i]);
+    transport_set_pins(AXSDB_MASK_PB3);
 }
 
 const char *transport_disconnect(void)

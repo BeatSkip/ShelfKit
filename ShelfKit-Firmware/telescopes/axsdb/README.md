@@ -68,7 +68,7 @@ Send ASCII lines terminated by `\n` (`\r` is ignored). Replies are `OK`, `OK <he
 | `D` | Disconnect and release the target pins |
 | `V` | Return protocol/firmware/board version bytes (`02 ...` for protocol v2) |
 | `F <n>` | Clock of the fast transceiver = 15 MHz / n (1..64), until the adapter restarts. The host tool connects at n = 4 and then takes the fastest clock that reads back without errors |
-| `B 1` / `B 0` | Start / stop [bulk mode](#bulk-flashing); while it runs every other command gets `ERR` |
+| `B 1` / `B 2` / `B 0` | Start / start with debug lines / stop [bulk mode](#bulk-flashing); while it runs every other command gets `ERR` |
 
 Host frames contain six idle-one bits, a zero start bit, eight data bits LSB-first, and a one stop
 bit. Target replies use the same start/data/stop framing without the six idle bits. Reply frames
@@ -114,9 +114,11 @@ gets the newest bootloader with it. The script puts the image (bootloader + appl
 The adapter then does everything itself:
 
 1. It looks for a chip about eight times a second, at 3.75 MHz: through pogo pins 15 MHz answered wrong most of the time.
-2. Found: the LED flashes orange for 1 s. One missed answer is forgiven, two in a row are not, and a last check
-   connects again from scratch. If either fails, nothing is written and it looks again.
-3. A locked chip (a tag with its original firmware) is **erased completely** first, see below.
+2. A locked chip (a tag with its original firmware) is **erased completely as soon as it answers**, see below. That
+   firmware sleeps nearly all the time and a sleeping chip is silent, so while the pins touch the adapter keeps
+   listening and tries to wake it: hold still.
+3. An unlocked board: the LED flashes orange for 1 s. One missed answer is forgiven, two in a row are not, and a
+   last check connects again from scratch. If either fails, nothing is written and it looks again.
 4. It finds the fastest clock that reads back without errors, from 15 MHz down.
 5. It erases, writes and reads back all 63 pages, checks that the calibration page did not change, and
    starts the board.
@@ -125,6 +127,7 @@ The adapter then does everything itself:
 | State | GP6 green + GP7 red | Onboard LED |
 |---|---|---|
 | Looking | off | short blink |
+| Only one of CLK and DATA touches: tilt or shift the programmer | red, flashing fast | same |
 | Found | orange (both), flashing | flashing |
 | Unlocking or flashing: do not lift | orange, steady | steady |
 | Unlocked: lift the board and press again | green and red in turn | steady |
@@ -140,7 +143,8 @@ The adapter then does everything itself:
 - **A board is flashed once per contact.** One that passed is recognised as long as it keeps its power. To
   flash it again, take its power off first.
 - **Made for pogo pins:** a short loss of contact while flashing is retried from the same page, and a board
-  counts as lifted only after about 0.8 s without contact. `RESET_N` (GP2) may be missing; without it
+  that passed counts as lifted only after about 0.8 s without contact. One that failed, or that was just
+  unlocked, can be pressed on again at once. `RESET_N` (GP2) may be missing; without it
   only the second press for locked tags is needed.
 - **A tag that already ran ShelfKit keeps its id and radio settings:** they are in the external flash, which
   is not touched.
@@ -150,6 +154,11 @@ The adapter then does everything itself:
 - Bulk mode stops with Ctrl+C or when the port closes; a board in progress is finished first. The image
   stays in RAM until the adapter loses power, so a serial terminal can start it again with `B 1`.
 - The tag's green and blue LEDs flicker while the adapter talks: they are on the data and clock pins.
+
+- **A tag that will not connect:** `bulk-flash.py europa --debug log.txt` writes a line for every attempt: how far it
+  came (`step`), and how long each pin takes to rise (`clk`, `data`, `en`, `pb3`, `rst`). On the pogo programmer an open
+  CLK reads about 11 and an open DATA about 17; on a board they read about 150, 0 or 2000. The other three say
+  nothing about contact there.
 
 Status lines on the serial port start with `BULK `:
 

@@ -10,6 +10,8 @@
 const char *bulk_data(uint16_t offset, const uint8_t *data, size_t length);
 const char *bulk_commit(uint32_t crc);
 const char *bulk_start(void);
+/* Also report every attempt to connect: why it failed, and which pins touch. */
+void bulk_debug(bool on);
 void bulk_stop(void);
 bool bulk_running(void);
 void bulk_task(void);

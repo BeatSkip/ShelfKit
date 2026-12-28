@@ -361,12 +361,13 @@ static void handle_line(char *text)
 
     switch (command) {
     case 'B':
-        if (!strcmp(text, "1")) {
+        if (!strcmp(text, "1") || !strcmp(text, "2")) {
+            bulk_debug(text[0] == '2');
             error = bulk_start();
         } else if (!strcmp(text, "0")) {
             bulk_stop();
         } else {
-            respond_error("B expects 1 (start) or 0 (stop)");
+            respond_error("B expects 1 (start), 2 (start, with debug lines) or 0 (stop)");
             return;
         }
         break;

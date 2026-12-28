@@ -43,6 +43,21 @@ def find_adapter() -> str:
     raise DebugError("no RP2350 AXSDB adapter found: is it plugged in?")
 
 
+def wait_for_adapter(port: str | None) -> str:
+    """After a short loss of USB. The image was in its RAM, so it is loaded again."""
+    from serial.tools import list_ports
+    print("Waiting for the adapter ...", flush=True)
+    while True:
+        time.sleep(1)
+        if port is None or port in [found.device for found in list_ports.comports()]:
+            try:
+                found = port or find_adapter()
+            except DebugError:
+                continue
+            time.sleep(1)
+            return found
+
+
 def ask_firmware() -> str:
     names = list(BOARDS)
     print("Which firmware?")
@@ -99,13 +114,19 @@ def newest(name: str) -> Path:
     return app if number(app) > number(full) else full
 
 
+debug_log = None            # --debug: the open file that gets every line
+
+
 def show(line: str) -> None:
-    if line:
+    if debug_log and line:
+        debug_log.write(f"{time.time():.3f} {line}\n")
+        debug_log.flush()
+    if line and not line.startswith("BULK dbg "):
         print(f"{time.strftime('%H:%M:%S')}  {line.removeprefix('BULK ')}", flush=True)
 
 
 def run(transport: SerialTransport) -> None:
-    transport.bulk_start(show)
+    transport.bulk_start(show, debug=debug_log is not None)
     try:
         while True:
             show(transport.bulk_line())
@@ -119,18 +140,31 @@ def main(argv: list[str] | None = None) -> int:
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("firmware", nargs="?", help="europa, callisto, galileo, or a .hex file")
     parser.add_argument("--port", help="serial port of the adapter (default: find it)")
+    parser.add_argument("--debug", metavar="FILE", help="write every attempt to connect to this file: why it "
+                                                       "failed, and how each pin feels")
     args = parser.parse_args(argv)
+    global debug_log
+    if args.debug:
+        debug_log = open(args.debug, "a", encoding="utf-8")
     try:
         path, data, label = load_image(args.firmware or ask_firmware())
-        port = args.port or find_adapter()
-        # Longer than one board takes, so a stop waits for the board in progress.
-        with SerialTransport(port, timeout=5.0) as transport:
-            transport.version()
-            crc = transport.bulk_load(data)
-            print(f"{label} ({path.name}, crc {crc:08x}) is in the adapter on {port}.\n"
-                  "Connect a board to flash it. Ctrl+C stops.\n", flush=True)
-            run(transport)
-        return 0
+        port, started = args.port or find_adapter(), False
+        while True:
+            try:
+                # Longer than one board takes, so a stop waits for the board in progress.
+                with SerialTransport(port, timeout=5.0) as transport:
+                    transport.version()
+                    crc = transport.bulk_load(data)
+                    print(f"{label} ({path.name}, crc {crc:08x}) is in the adapter on {port}.\n"
+                          "Connect a board to flash it. Ctrl+C stops.\n", flush=True)
+                    started = True
+                    run(transport)
+                return 0
+            except OSError as exc:      # its USB dropped out: load it again when it is back
+                if not started:
+                    raise
+                show(f"BULK the adapter is gone from USB ({exc})")
+                port = wait_for_adapter(args.port)
     except KeyboardInterrupt:
         return 0
     except ImportError:

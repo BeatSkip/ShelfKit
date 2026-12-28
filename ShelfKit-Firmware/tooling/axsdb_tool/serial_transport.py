@@ -272,8 +272,9 @@ class SerialTransport:
             raise
         return crc
 
-    def bulk_start(self, on_line: Callable[[str], None] = lambda line: None) -> None:
-        self._bulk_command(b"B 1\n", on_line)
+    def bulk_start(self, on_line: Callable[[str], None] = lambda line: None, debug: bool = False) -> None:
+        """debug: also a "BULK dbg" line for every attempt to connect (firmware 1.3.0-100 and newer)."""
+        self._bulk_command(b"B 2\n" if debug else b"B 1\n", on_line)
 
     def bulk_line(self) -> str:
         """The next status line, or '' when the adapter was quiet for the read timeout."""
