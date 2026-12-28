@@ -1,0 +1,14 @@
+<screen padding="6" gap="6">
+  <row bg="black" padding="4 6" radius="3">
+    <icon name="info" color="white"/>
+    <text color="white" bold="true" size="40">{{ tag.alias }}</text>
+  </row>
+  <text size="48" bold="true" fit="shrink" lines="2">{{ data.title }}</text>
+  <col gap="0">
+    <text size="28">TAPS</text>
+    <text size="96" bold="true" color="red">{{ data.taps }}</text>
+  </col>
+  <spacer h="fill"/>
+  <line/>
+  <text size="28" align="center">Edit inkapps/system_status/</text>
+</screen>
