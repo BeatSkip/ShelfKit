@@ -125,6 +125,10 @@ jobs:
         if: github.event_name == 'release' || inputs.tag != ''
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
           TAG: ${{ github.event.release.tag_name || inputs.tag }}
         run: |
+          if [ "$GITHUB_EVENT_NAME" = release ] && gh release view "$TAG" --json assets -q '.assets[].name' | grep -qx SHA256SUMS-native.txt; then
+            echo "attached before it was published"; exit 0
+          fi
           gh release upload "$TAG" dist/shelfkit-native-* dist/SHA256SUMS-native.txt --clobber
