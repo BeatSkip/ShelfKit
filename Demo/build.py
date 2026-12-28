@@ -71,6 +71,11 @@ def page(name: str) -> str:
 def index(version: str) -> str:
     """The first page. Its links carry the version, so a new demo never mixes with files a browser kept."""
     html = page("index.html")
+    # the page asks for its first state before the scripts load: here nobody answers yet
+    early = '(typeof fetch === "function")'
+    if html.count(early) != 1:
+        raise SystemExit("index.html fetches its first state another way: look at Demo/build.py")
+    html = html.replace(early, "false")
     scripts = re.findall(r'^\s*<script src="(\./[^"]+)"(?: defer)?></script>\n', html, re.M)
     if not scripts:
         raise SystemExit("index.html has no script tags any more: look at Demo/build.py")
