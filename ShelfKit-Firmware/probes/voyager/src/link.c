@@ -152,6 +152,9 @@ static void handle_rx(struct link *l, const struct radio_pkt *p)
         break;
 
     default:        /* POLL, DATA */
+        /* two hubs that ACK at the same moment drown each other */
+        if (rx->type == SL_T_DATA && l->owns && !l->owns(l, rx->src))
+            break;
         l->stats.rx_ok++;
         rx->dup = dedupe(l, rx->src, rx->seq);
         if (rx->dup)

@@ -21,6 +21,7 @@ import re
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 from datetime import datetime
+from functools import lru_cache
 
 from PIL import Image, ImageDraw
 
@@ -105,6 +106,8 @@ class _Ctx:
         self.nodes = 0
         self.assets = assets
         self._sprites: dict[str, object] = {}
+        self._measure_cache: dict[tuple[int, int, str], tuple[int, int]] = {}
+        self._diag_seen: set[tuple[str, str]] = set()
 
     def sprite(self, node: Node):
         """The node's <image src> in the display's colours, or None (with an error)."""
@@ -118,7 +121,9 @@ class _Ctx:
         return self._sprites[src]
 
     def diag(self, level: str, at: str, msg: str) -> None:
-        if not any(d["at"] == at and d["msg"] == msg for d in self.diags):
+        key = (at, msg)
+        if key not in self._diag_seen:
+            self._diag_seen.add(key)
             self.diags.append({"level": level, "at": at, "msg": msg})
 
     # ── attribute helpers ──────────────────────────────────────────────────
@@ -225,30 +230,41 @@ class _Ctx:
         raw = str(node.attrs.get(attr, "") or "").strip()
         if raw in ("", "auto"):
             return ("auto", None)
-        m = re.fullmatch(r"fill(?::(\d+(?:\.\d+)?))?", raw)
+        if raw == "fill":
+            return ("fill", 1.0)
+        if raw.isdecimal():
+            return ("px", int(raw))
+        m = _RE_FILL.fullmatch(raw)
         if m:
             return ("fill", float(m.group(1) or 1))
-        m = re.fullmatch(r"(\d+(?:\.\d+)?)%", raw)
+        m = _RE_PCT.fullmatch(raw)
         if m:
             return ("pct", float(m.group(1)) / 100.0)
-        m = re.fullmatch(r"\d+", raw)
-        if m:
-            return ("px", int(raw))
         self.diag("error", node.path, f"{attr}=\"{raw}\": use a number of pixels, a percentage "
                   "(50%), fill, fill:2 or auto")
         return ("auto", None)
 
 
 # ── parse + expand ─────────────────────────────────────────────────────────
+_RE_DOCTYPE = re.compile(r"<!(DOCTYPE|ENTITY)", re.I)
+_RE_FILL = re.compile(r"fill(?::(\d+(?:\.\d+)?))?")
+_RE_PCT = re.compile(r"(\d+(?:\.\d+)?)%")
+
+
+@lru_cache(maxsize=64)
+def _parse_xml(source: str):
+    return ET.fromstring(source)
+
+
 def _parse(source: str, ctx: _Ctx):
     if len(source) > MAX_SOURCE:
         ctx.diag("error", "screen", f"the layout is {len(source)} bytes; the limit is {MAX_SOURCE}")
         return None
-    if re.search(r"<!(DOCTYPE|ENTITY)", source, re.I):
+    if "<!" in source and _RE_DOCTYPE.search(source):
         ctx.diag("error", "screen", "<!DOCTYPE> and <!ENTITY> are not allowed in a layout")
         return None
     try:
-        root = ET.fromstring(source)
+        root = _parse_xml(source)
     except ET.ParseError as exc:
         ctx.diag("error", "screen", f"the XML is not well-formed: {exc}. Check that every "
                  "element is closed (<text>..</text> or <spacer/>) and & is written &amp;")
@@ -405,6 +421,7 @@ def _font(node: Node, ctx: _Ctx, size: int):
     return _load_font(size, mono=family == "mono", bold=bold)
 
 
+@lru_cache(maxsize=4096)
 def _ink(f, text: str) -> tuple[int, int]:
     """(left, right) of the ink when drawn 1-bit: the size it really takes."""
     if not text:
@@ -421,6 +438,7 @@ def _width(f, text: str) -> int:
     return right - left
 
 
+@lru_cache(maxsize=4096)
 def _ink_v(f, text: str) -> tuple[int, int]:
     """(top, bottom) of the ink below the drawing origin, drawn 1-bit."""
     try:
@@ -430,6 +448,7 @@ def _ink_v(f, text: str) -> tuple[int, int]:
     return int(box[1]), int(box[3])
 
 
+@lru_cache(maxsize=128)
 def _line_h(f) -> int:
     try:
         ascent, descent = f.getmetrics()
@@ -517,6 +536,10 @@ def _pad(ctx, node):
 
 def _measure(node: Node, ctx: _Ctx, max_w: int) -> tuple[int, int]:
     """Natural (w, h) of a node that may be at most max_w wide."""
+    cache_key = (id(node), max_w, node.axis)
+    cached = ctx._measure_cache.get(cache_key)
+    if cached is not None:
+        return cached
     kind_w, val_w = ctx.size_spec(node, "w")
     kind_h, val_h = ctx.size_spec(node, "h")
     if kind_w == "px":
@@ -593,7 +616,9 @@ def _measure(node: Node, ctx: _Ctx, max_w: int) -> tuple[int, int]:
         w = val_w
     if kind_h == "px":
         h = val_h
-    return min(w, max_w) if kind_w != "px" else w, h
+    out = (min(w, max_w) if kind_w != "px" else w, h)
+    ctx._measure_cache[cache_key] = out
+    return out
 
 
 def _icon_size(node: Node, ctx: _Ctx) -> int:
@@ -787,24 +812,66 @@ def _arrange_flex(node: Node, ctx: _Ctx, ix, iy, iw, ih, is_row: bool) -> None:
 
 
 # ── draw ───────────────────────────────────────────────────────────────────
+# Prebuilt 1-bit pattern masks, periodic in 12x12 (LCM of 2, 3, 4), sized to cover
+# any panel up to 800x480 with a single crop + paste.
+_PAT_PERIOD = 12
+_PAT_TILE_W = 816   # >= 800 + 12, multiple of 12 and 8
+_PAT_TILE_H = 492   # >= 480 + 12, multiple of 12
+_PAT_MASKS: dict[str, Image.Image] = {}
+
+
+def _pattern_mask(kind: str, x0: int, y0: int, w: int, h: int) -> Image.Image:
+    base = _PAT_MASKS.get(kind)
+    if base is None:
+        # Build 12 rows of _PAT_TILE_W pixels packed MSB-first into 1-bit image
+        row_bytes = _PAT_TILE_W // 8
+        period_rows = []
+        for y in range(_PAT_PERIOD):
+            row = bytearray(row_bytes)
+            for x in range(_PAT_TILE_W):
+                if ((kind == "checker" and (x + y) % 2 == 0)
+                        or (kind == "dots" and x % 3 == 0 and y % 3 == 0)
+                        or (kind == "hatch" and (x + y) % 4 == 0)):
+                    row[x >> 3] |= 0x80 >> (x & 7)
+            period_rows.append(bytes(row))
+        raw = b"".join(period_rows[y % _PAT_PERIOD] for y in range(_PAT_TILE_H))
+        base = Image.frombytes("1", (_PAT_TILE_W, _PAT_TILE_H), raw)
+        _PAT_MASKS[kind] = base
+    ox, oy = x0 % _PAT_PERIOD, y0 % _PAT_PERIOD
+    if ox + w <= _PAT_TILE_W and oy + h <= _PAT_TILE_H:
+        return base.crop((ox, oy, ox + w, oy + h))
+    # Fallback for unusually large virtual canvases (>800x480)
+    out = Image.new("1", (w, h), 0)
+    ty = 0
+    while ty < h:
+        sh = min(h - ty, _PAT_TILE_H - ((y0 + ty) % _PAT_PERIOD))
+        sy = (y0 + ty) % _PAT_PERIOD
+        tx = 0
+        while tx < w:
+            sw = min(w - tx, _PAT_TILE_W - ((x0 + tx) % _PAT_PERIOD))
+            sx = (x0 + tx) % _PAT_PERIOD
+            out.paste(base.crop((sx, sy, sx + sw, sy + sh)), (tx, ty))
+            tx += sw
+        ty += sh
+    return out
+
+
 def _fill(img: Image.Image, ox: int, oy: int, rect, spec) -> None:
     x0, y0, x1, y1 = rect
     if spec is None or x1 <= x0 or y1 <= y0:
         return
-    draw = ImageDraw.Draw(img)
     if spec[0] == "solid":
+        draw = ImageDraw.Draw(img)
         draw.rectangle([x0 - ox, y0 - oy, x1 - ox - 1, y1 - oy - 1], fill=spec[1])
         return
     _, kind, ink = spec
-    pts = []
-    for y in range(y0, y1):           # absolute coordinates: patterns line up across boxes
-        for x in range(x0, x1):
-            if ((kind == "checker" and (x + y) % 2 == 0)
-                    or (kind == "dots" and x % 3 == 0 and y % 3 == 0)
-                    or (kind == "hatch" and (x + y) % 4 == 0)):
-                pts.append((x - ox, y - oy))
-    if pts:
-        draw.point(pts, fill=ink)
+    # Clamp to img bounds so we never build a mask larger than the visible region
+    vx0, vy0 = max(x0, ox), max(y0, oy)
+    vx1, vy1 = min(x1, ox + img.width), min(y1, oy + img.height)
+    if vx1 <= vx0 or vy1 <= vy0:
+        return
+    mask = _pattern_mask(kind, vx0, vy0, vx1 - vx0, vy1 - vy0)
+    img.paste(ink, (vx0 - ox, vy0 - oy, vx1 - ox, vy1 - oy), mask)
 
 
 def _clip(img: Image.Image, ox: int, oy: int, rect):
@@ -818,32 +885,48 @@ def _clip(img: Image.Image, ox: int, oy: int, rect):
 
 
 def _draw(node: Node, ctx: _Ctx, img: Image.Image, ox: int, oy: int) -> None:
-    rect = (node.x, node.y, node.x + node.w, node.y + node.h)
-    piece = _clip(img, ox, oy, rect)
-    if piece is None:
+    tag = node.tag
+    if tag == "spacer":
         return
-    sub, sx, sy = piece
-    draw = ImageDraw.Draw(sub)
-    draw.fontmode = "1"
+    x0, y0, x1, y1 = node.x, node.y, node.x + node.w, node.y + node.h
+    if x1 <= ox or y1 <= oy or x0 >= ox + img.width or y0 >= oy + img.height or x1 <= x0 or y1 <= y0:
+        return
+
+    in_bounds = (x0 >= ox and y0 >= oy and x1 <= ox + img.width and y1 <= oy + img.height)
+    rect = (x0, y0, x1, y1)
+    # Containers only draw their own bg/border strictly inside rect, so when rect fits
+    # inside img we can paint directly on img and avoid crop+paste copies.
+    # Not with a border thicker than the box: PIL would draw that outside it.
+    bw, bcol = ctx.border(node)
+    direct = in_bounds and tag in CONTAINERS and 2 * bw <= min(node.w, node.h)
+    if direct:
+        sub, sx, sy = img, ox, oy
+    else:
+        piece = _clip(img, ox, oy, rect)
+        if piece is None:
+            return
+        sub, sx, sy = piece
 
     radius = ctx.integer(node, "radius", 0, 0, 100)
-    spec = ctx.fill_spec(node) if node.tag != "screen" else None
-    if spec and radius and spec[0] == "solid":
-        draw.rounded_rectangle([node.x - sx, node.y - sy, node.x + node.w - sx - 1,
-                                node.y + node.h - sy - 1], radius=radius, fill=spec[1])
+    spec = ctx.fill_spec(node) if tag != "screen" else None
+    if (spec and radius and spec[0] == "solid") or (bw and node.w > 0 and node.h > 0):
+        draw = ImageDraw.Draw(sub)
+        draw.fontmode = "1"
     else:
+        draw = None
+    if spec and radius and spec[0] == "solid":
+        draw.rounded_rectangle([x0 - sx, y0 - sy, x1 - sx - 1, y1 - sy - 1], radius=radius, fill=spec[1])
+    elif spec:
         _fill(sub, sx, sy, rect, spec)
-    bw, bcol = ctx.border(node)
     if bw and node.w > 0 and node.h > 0:
-        box = [node.x - sx, node.y - sy, node.x + node.w - sx - 1, node.y + node.h - sy - 1]
+        box = [x0 - sx, y0 - sy, x1 - sx - 1, y1 - sy - 1]
         if radius:
             draw.rounded_rectangle(box, radius=radius, outline=bcol, width=bw)
         else:
             draw.rectangle(box, outline=bcol, width=bw)
 
     t, r, b, left = _pad(ctx, node)
-    inner = (node.x + left, node.y + t, node.x + node.w - r, node.y + node.h - b)
-    tag = node.tag
+    inner = (x0 + left, y0 + t, x1 - r, y1 - b)
     if tag == "text":
         _draw_text(node, ctx, sub, sx, sy, inner)
     elif tag == "icon":
@@ -861,13 +944,24 @@ def _draw(node: Node, ctx: _Ctx, img: Image.Image, ox: int, oy: int) -> None:
     elif tag == "line":
         _draw_line(node, ctx, sub, sx, sy, inner)
     elif node.children:
-        part = _clip(sub, sx, sy, inner)
-        if part is not None:
-            psub, px, py = part
-            for c in node.children:
-                _draw(c, ctx, psub, px, py)
-            sub.paste(psub, (px - sx, py - sy))
-    img.paste(sub, (sx - ox, sy - oy))
+        ix0, iy0, ix1, iy1 = inner
+        if ix1 > ix0 and iy1 > iy0:
+            kids_fit = all(
+                c.x >= ix0 and c.y >= iy0 and c.x + c.w <= ix1 and c.y + c.h <= iy1
+                for c in node.children
+            )
+            if kids_fit and ix0 >= sx and iy0 >= sy and ix1 <= sx + sub.width and iy1 <= sy + sub.height:
+                for c in node.children:
+                    _draw(c, ctx, sub, sx, sy)
+            else:
+                part = _clip(sub, sx, sy, inner)
+                if part is not None:
+                    psub, px, py = part
+                    for c in node.children:
+                        _draw(c, ctx, psub, px, py)
+                    sub.paste(psub, (px - sx, py - sy))
+    if not direct:
+        img.paste(sub, (sx - ox, sy - oy))
 
 
 def _draw_text(node, ctx, img, ox, oy, inner) -> None:
@@ -893,6 +987,30 @@ def _draw_text(node, ctx, img, ox, oy, inner) -> None:
         draw.text((x - left - ox, y - oy), line, font=f, fill=colour)
 
 
+@lru_cache(maxsize=256)
+def _icon_masks(name: str, size: int) -> tuple[tuple[str, Image.Image], ...]:
+    """Cached 1-bit masks per ink character for an icon at `size`."""
+    rows = icons.ICONS[name]
+    base_sz = len(rows)
+    k = max(1, size // base_sz)
+    out_sz = base_sz * k
+    present = {ch for row in rows for ch in row if ch != "."}
+    out = []
+    for ch in ("#", "r", "w"):
+        if ch not in present:
+            continue
+        m = Image.new("1", (base_sz, base_sz), 0)
+        px = m.load()
+        for y, row in enumerate(rows):
+            for x, c in enumerate(row):
+                if c == ch:
+                    px[x, y] = 1
+        if k > 1:
+            m = m.resize((out_sz, out_sz), Image.NEAREST)
+        out.append((ch, m))
+    return tuple(out)
+
+
 def _draw_icon(node, ctx, img, ox, oy, inner) -> None:
     name = node.attrs.get("name", "")
     if name not in icons.ICONS:
@@ -905,14 +1023,10 @@ def _draw_icon(node, ctx, img, ox, oy, inner) -> None:
             "r": chosen or tuple(ctx.preset.colors.get("red", black)),
             "w": tuple(ctx.preset.colors.get("white", (255, 255, 255)))}
     x0, y0, x1, y1 = inner
-    x0 += max(0, (x1 - x0 - s) // 2)
-    y0 += max(0, (y1 - y0 - s) // 2)
-    pts: dict[str, list] = {}
-    for px, py, ink in icons.pixels(name, s):
-        pts.setdefault(ink, []).append((x0 + px - ox, y0 + py - oy))
-    draw = ImageDraw.Draw(img)
-    for ink, where in pts.items():
-        draw.point(where, fill=inks[ink])
+    x0 += max(0, (x1 - x0 - s) // 2) - ox
+    y0 += max(0, (y1 - y0 - s) // 2) - oy
+    for ink, mask in _icon_masks(name, s):
+        img.paste(inks[ink], (x0, y0, x0 + mask.width, y0 + mask.height), mask)
 
 
 def _image_fit(node, ctx) -> str:
@@ -979,10 +1093,19 @@ def _draw_qr(node, ctx, img, ox, oy, inner) -> None:
     draw = ImageDraw.Draw(img)
     draw.rectangle((x0, y0, x0 + side * k - 1, y0 + side * k - 1), fill=tuple(ctx.preset.colors.get("white", (255,) * 3)))
     colour = ctx.colour(node, "color", tuple(ctx.preset.colors.get("black", (0, 0, 0))))
-    for y, row in enumerate(code, qr.QUIET):
-        for x, dark in enumerate(row, qr.QUIET):
+    if colour is None:                          # color="none": white on white
+        return
+    n = len(code)
+    qr_mask = Image.new("1", (n, n), 0)
+    qpx = qr_mask.load()
+    for y, row in enumerate(code):
+        for x, dark in enumerate(row):
             if dark:
-                draw.rectangle((x0 + x * k, y0 + y * k, x0 + x * k + k - 1, y0 + y * k + k - 1), fill=colour)
+                qpx[x, y] = 1
+    if k > 1:
+        qr_mask = qr_mask.resize((n * k, n * k), Image.NEAREST)
+    qx, qy = x0 + qr.QUIET * k, y0 + qr.QUIET * k
+    img.paste(colour, (qx, qy, qx + n * k, qy + n * k), qr_mask)
 
 
 CHART_H = 60
@@ -1220,20 +1343,32 @@ def _draw_line(node, ctx, img, ox, oy, inner) -> None:
     colour = ctx.colour(node, "color", tuple(ctx.preset.colors.get("black", (0, 0, 0))))
     lw = ctx.integer(node, "width", 1, 1, 20)
     dash = ctx.integer(node, "dash", 0, 0, 50)
+    if colour is None:
+        colour = (255, 255, 255)
     x0, y0, x1, y1 = inner
     draw = ImageDraw.Draw(img)
     if node.axis == "row":                      # vertical rule between items of a row
+        if y1 <= y0:
+            return
         x = x0 + max(0, (x1 - x0 - lw) // 2)
-        for y in range(y0, y1):
-            if dash and (y - y0) // dash % 2:
-                continue
-            draw.line([(x - ox, y - oy), (x + lw - 1 - ox, y - oy)], fill=colour)
+        if not dash:
+            draw.rectangle([x - ox, y0 - oy, x + lw - 1 - ox, y1 - 1 - oy], fill=colour)
+            return
+        step = dash * 2
+        for y in range(y0, y1, step):
+            ye = min(y + dash, y1) - 1
+            draw.rectangle([x - ox, y - oy, x + lw - 1 - ox, ye - oy], fill=colour)
     else:
+        if x1 <= x0:
+            return
         y = y0 + max(0, (y1 - y0 - lw) // 2)
-        for x in range(x0, x1):
-            if dash and (x - x0) // dash % 2:
-                continue
-            draw.line([(x - ox, y - oy), (x - ox, y + lw - 1 - oy)], fill=colour)
+        if not dash:
+            draw.rectangle([x0 - ox, y - oy, x1 - 1 - ox, y + lw - 1 - oy], fill=colour)
+            return
+        step = dash * 2
+        for x in range(x0, x1, step):
+            xe = min(x + dash, x1) - 1
+            draw.rectangle([x - ox, y - oy, xe - ox, y + lw - 1 - oy], fill=colour)
 
 
 # ── reporting ──────────────────────────────────────────────────────────────

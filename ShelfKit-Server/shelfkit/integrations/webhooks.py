@@ -15,11 +15,9 @@ import json
 import secrets
 import threading
 import time
-import urllib.error
-import urllib.request
 from datetime import datetime
 
-from .homeassistant import _OPENER
+from .homeassistant import _get_opener
 
 EVENTS = {
     "tap": "Somebody taps the tag",
@@ -49,11 +47,14 @@ def signature(secret: str, body: bytes) -> str:
 
 def post(url: str, secret: str, body: bytes, timeout: float = TIMEOUT_S) -> tuple[str | None, bool]:
     """-> (None or what went wrong, whether trying again makes sense)"""
+    import urllib.error
+    import urllib.request
+
     request = urllib.request.Request(url, body, {
         "Content-Type": "application/json", "User-Agent": "ShelfKit",
         "X-ShelfKit-Signature": signature(secret, body)})
     try:
-        with _OPENER.open(request, timeout=timeout):
+        with _get_opener().open(request, timeout=timeout):
             return None, False
     except urllib.error.HTTPError as exc:
         exc.close()

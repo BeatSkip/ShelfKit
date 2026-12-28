@@ -2616,3 +2616,8 @@ button.tpl-shot:hover:not(:disabled) { background: var(--case); border-color: va
 
 /* Settings > Updates */
 .up-notes { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 24rem; overflow: auto; font: inherit; }
+
+/* Immediate feedback on buttons, calm loading notes and offline recovery */
+button.is-busy { opacity: 0.65; cursor: progress; }
+.screen-loading { color: var(--ink-2); padding: 24px 0; margin: 0; font-size: 0.95rem; }
+body[data-offline="1"] .status.reconnecting { color: var(--warn); }

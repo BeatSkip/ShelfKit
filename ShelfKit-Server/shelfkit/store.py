@@ -214,6 +214,16 @@ class Store:
             self._db.execute("PRAGMA synchronous=NORMAL")
             self._migrate()
         self._trim_events()
+        # Cached MAX(id) of events so idle polls skip SQLite completely.
+        # Invalidated/updated on every insert or delete on `events`.
+        self._latest_event_id = self._query_latest_event_id()
+        # In-memory cache of raw JSON strings from `settings`, decoded on every read: a caller may
+        # change what it gets.
+        # This process is the only writer of the database.
+        self._settings_raw: dict[str, str] = {}
+        with self._lock:
+            for row in self._db.execute("SELECT key, value FROM settings"):
+                self._settings_raw[row["key"]] = row["value"]
 
     # ── schema ─────────────────────────────────────────────────────────────
     def _migrate(self) -> None:
@@ -305,30 +315,32 @@ class Store:
     # ── settings ───────────────────────────────────────────────────────────
     def setting(self, key: str, default=None):
         with self._lock:
-            row = self._db.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
-        if row is None:
+            raw = self._settings_raw.get(key)
+        if raw is None:
             return default
         try:
-            return json.loads(row["value"])
+            return json.loads(raw)
         except ValueError:
             return default
 
     def set_setting(self, key: str, value) -> None:
+        raw = json.dumps(value)
         with self._lock:
             self._db.execute(
                 "INSERT INTO settings(key, value, updated_at) VALUES(?,?,?) "
                 "ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
-                (key, json.dumps(value), time.time()),
+                (key, raw, time.time()),
             )
             self._db.commit()
+            self._settings_raw[key] = raw
 
     def settings(self) -> dict:
         with self._lock:
-            rows = self._db.execute("SELECT key, value FROM settings").fetchall()
+            items = list(self._settings_raw.items())
         out = {}
-        for row in rows:
+        for key, raw in items:
             try:
-                out[row["key"]] = json.loads(row["value"])
+                out[key] = json.loads(raw)
             except ValueError:
                 continue
         return out
@@ -337,6 +349,7 @@ class Store:
         with self._lock:
             self._db.execute("DELETE FROM settings WHERE key=?", (key,))
             self._db.commit()
+            self._settings_raw.pop(key, None)
 
     # ── tags ───────────────────────────────────────────────────────────────
     def tags(self) -> list[dict]:
@@ -369,6 +382,56 @@ class Store:
             self._db.commit()
             row = self._db.execute("SELECT seen_count FROM tags WHERE hex_id=?", (hex_id,)).fetchone()
         return int(row["seen_count"]) if row else 0
+
+    def _running_fw(self, hex_id: str) -> str | None:
+        """The firmware of its last report, such as 1.4.0-98. Under self._lock."""
+        row = self._db.execute(
+            "SELECT version FROM fw_reports WHERE hex_id=? ORDER BY at DESC LIMIT 1", (hex_id,)).fetchone()
+        return row["version"] if row else None
+
+    def record_poll(self, hex_id: str, *, hub_pane: str | None = None, radio: int | None = None,
+                    rail_off: int | None = None, board: int | None = None, fw_info: dict | None = None,
+                    voltage: tuple[int, float, dict] | None = None,
+                    events: list[tuple[str, str | None, str | None]] = ()) -> int:
+        """Everything one check-in said, in one transaction: all of it is kept or nothing.
+        Returns how often the tag was seen. A new firmware adds an "installed" event."""
+        when, events = time.time(), list(events)
+        fields = {name: value for name, value in (("hub_pane", hub_pane), ("radio", radio),
+                                                  ("rail_off", rail_off), ("board", board))
+                  if value is not None}
+        with self._lock:
+            try:
+                self._ensure_tag(hex_id, when)
+                if fw_info is not None:
+                    before, now = self._running_fw(hex_id), f"{fw_info['version']}-{fw_info['build']}"
+                    self._db.execute(
+                        "INSERT INTO fw_reports(hex_id, at, version, avg_ua, uptime_s) VALUES(?,?,?,?,?)",
+                        (hex_id, fw_info["at"], now, fw_info["avg_ua"], fw_info.get("uptime_s")))
+                    fields.update(fw_version=fw_info["version"], fw_build=fw_info["build"], avg_ua=fw_info["avg_ua"],
+                                  life_days=fw_info["life_days"], fw_at=fw_info["at"])
+                    if before != now:
+                        events.append(("installed", hex_id, f"{before} -> {now}" if before else f"first report: {now}"))
+                self._db.execute(
+                    "UPDATE tags SET last_seen=?, seen_count=seen_count+1"
+                    + "".join(f", {name}=?" for name in fields) + " WHERE hex_id=?",
+                    (when, *fields.values(), hex_id))
+                if voltage is not None:
+                    raw, at, load = voltage
+                    self._db.execute(
+                        "INSERT INTO voltage(hex_id, at, raw, fw, sag, temp, esag) VALUES(?,?,?,?,?,?,?)",
+                        (hex_id, at, int(raw), self._running_fw(hex_id),
+                         load.get("sag"), load.get("temp"), load.get("esag")))
+                last = self._latest_event_id
+                for name, about, detail in events:
+                    last = int(self._db.execute("INSERT INTO events(at, hex_id, event, detail) VALUES(?,?,?,?)",
+                                                (when, about, name, detail)).lastrowid)
+                seen = self._db.execute("SELECT seen_count FROM tags WHERE hex_id=?", (hex_id,)).fetchone()
+                self._db.commit()
+            except BaseException:
+                self._db.rollback()
+                raise
+            self._latest_event_id = max(self._latest_event_id, last)
+        return int(seen["seen_count"])
 
     def record_fw(self, hex_id: str, version: str, build: int, avg_ua: int,
                   life_days: int, at: float | None = None,
@@ -522,6 +585,7 @@ class Store:
                 self._db.execute("UPDATE jobs SET params=NULL WHERE hex_id=?", (hex_id,))   # not queued again
             self._prune_links()
             self._db.commit()
+            self._latest_event_id = self._query_latest_event_id()
         return removed
 
     # ── templates: label layouts, and which tag shows which ───────────────
@@ -761,10 +825,7 @@ class Store:
         when = time.time() if at is None else at
         with self._lock:
             if fw is None:
-                row = self._db.execute(
-                    "SELECT version FROM fw_reports WHERE hex_id=? ORDER BY at DESC LIMIT 1",
-                    (hex_id,)).fetchone()
-                fw = row["version"] if row else None
+                fw = self._running_fw(hex_id)
             self._db.execute(
                 "INSERT INTO voltage(hex_id, at, raw, fw, sag, temp, esag) VALUES(?,?,?,?,?,?,?)",
                 (hex_id, when, int(raw), fw, sag, temp, esag)
@@ -960,6 +1021,11 @@ class Store:
         return [dict(row) for row in rows]
 
     # ── events ─────────────────────────────────────────────────────────────
+    def _query_latest_event_id(self) -> int:
+        with self._lock:
+            row = self._db.execute("SELECT MAX(id) AS id FROM events").fetchone()
+        return int(row["id"] or 0)
+
     def add_event(self, event: str, hex_id: str | None = None, detail: str | None = None,
                   at: float | None = None) -> int:
         when = time.time() if at is None else at
@@ -969,15 +1035,21 @@ class Store:
                 (when, hex_id, event, detail),
             )
             self._db.commit()
-            return int(cursor.lastrowid)
+            row_id = int(cursor.lastrowid)
+            if row_id > self._latest_event_id:
+                self._latest_event_id = row_id
+            return row_id
 
     def events_since(self, since: int = 0, limit: int = 500) -> list[list]:
         """Newest-first window of events with id > since, returned oldest-first."""
+        since_i = int(since)
+        if since_i >= self._latest_event_id:
+            return []
         with self._lock:
             rows = self._db.execute(
                 "SELECT id, at, hex_id, event, detail FROM events WHERE id > ?"
                 " ORDER BY id DESC LIMIT ?",
-                (int(since), limit),
+                (since_i, limit),
             ).fetchall()
         return [
             [row["id"], row["at"], row["hex_id"], row["event"], row["detail"]]
@@ -998,9 +1070,7 @@ class Store:
         ]
 
     def latest_event_id(self) -> int:
-        with self._lock:
-            row = self._db.execute("SELECT MAX(id) AS id FROM events").fetchone()
-        return int(row["id"] or 0)
+        return self._latest_event_id
 
     def _trim_events(self) -> None:
         with self._lock:
@@ -1008,3 +1078,5 @@ class Store:
                 "DELETE FROM events WHERE id <= (SELECT MAX(id) - ? FROM events)", (MAX_EVENTS,)
             )
             self._db.commit()
+            if hasattr(self, "_latest_event_id"):
+                self._latest_event_id = self._query_latest_event_id()

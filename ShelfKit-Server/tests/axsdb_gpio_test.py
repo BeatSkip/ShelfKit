@@ -310,7 +310,7 @@ def pin_tests() -> None:
             patch.object(gt.gpio_lines, "pi_model", lambda: "Raspberry Pi 5"), \
             patch.object(gt.gpio_lines, "header_chip", lambda: None):
         message = raised(lambda: gt.resolve_chip(None), gt.DebugError)
-    check("a Pi whose header chip isn't recognised is refused", "label" in (message or ""), message)
+    check("a Pi whose header chip isn't recognised is refused", "gpiochip0" in (message or ""), message)
 
     board, lines = new_board(), []
     make = sim.line_factory(board, lines)
@@ -345,7 +345,7 @@ def server_tests(make) -> None:
     except ImportError:
         print("  SKIP the server flow: pyserial is not installed here")
         return
-    from shelfkit import axsdb_gpio, gpio_config, gpio_lines
+    from shelfkit import axsdb_gpio, gpio_config, gpio_lines, rp2350
     from shelfkit import flasher as flasher_mod
 
     class App:
@@ -403,7 +403,8 @@ def server_tests(make) -> None:
               not result["ok"] and "hub boot" in result["error"], result)
         app.panes = {}
         result = app.flash.start("gpio", str(partial))
-        check("a partial image needs confirmation", result.get("needs_confirm") is True, result)
+        check("an application gets the bootloader by itself, and it must be there",
+              not result["ok"] and "bootloader" in result["error"] and "needs_confirm" not in result, result)
 
         started = []
 
@@ -429,7 +430,7 @@ def server_tests(make) -> None:
         def loader():
             return client_mod, image_mod, small, None
 
-        def flash(board, setup=lambda flasher: None):
+        def flash(board, setup=lambda flasher: None, file=path):
             app = App("Raspberry Pi 4 Model B")
             chips = []
 
@@ -439,7 +440,7 @@ def server_tests(make) -> None:
 
             setup(app.flash)
             app.flash.method = "gpio"
-            result = axsdb_gpio.run(app.flash, path, loader=loader, transport=transport)
+            result = axsdb_gpio.run(app.flash, file, loader=loader, transport=transport)
             return app.flash, result
 
         board = new_board()
@@ -450,6 +451,52 @@ def server_tests(make) -> None:
               (result, flasher.log[-4:]))
         check("with the pins safe afterwards and no faults", board.safe() and not board.faults,
               (board.host, board.faults[:3]))
+
+        # a board with its original firmware: locked with the manufacturer's key
+        board = new_board(key=b"\x12" * 8)
+        before = bytes(board.target.flash)
+        flasher, result = flash(board, file=None)
+        check("the check of a locked board says the wiring is good, and that it is locked",
+              result == ("ok", None) and flasher.info()["locked"] and board.safe(), (result, flasher.log))
+        check("and erases nothing", bytes(board.target.flash) == before
+              and not any(command[0] == 0x54 for command in board.target.commands))
+        flasher, result = flash(board)
+        check("writing erases it completely, resets it and flashes it in one go",
+              result == ("ok", None) and bytes(board.target.flash[:4]) == b"\x02\xD8\x38\x55"
+              and not flasher.info()["locked"] and board.safe() and not board.faults,
+              (result, flasher.log[-4:], board.faults[:3]))
+        erases = sum(command[0] == 0x54 for command in board.target.commands)
+        flasher, result = flash(board)
+        check("a board that is not locked is never erased that way", result == ("ok", None)
+              and sum(command[0] == 0x54 for command in board.target.commands) == erases, result)
+        board = new_board(gt.GpioPins(reset=None), key=b"\x12" * 8)
+        asked = []
+
+        def owner(flasher):                     # gives it a power-up as soon as the page asks
+            step = flasher._step
+
+            def watch(key, state, detail=None):
+                step(key, state, detail)
+                if "power away" in (detail or ""):
+                    asked.append(detail)
+                    board.target.restart()
+            flasher._step = watch
+
+        flasher, result = flash(board, owner)
+        check("without RESET it asks for the power, then goes on by itself",
+              result == ("ok", None) and len(asked) == 1, (result, asked, flasher.log[-4:]))
+        board = new_board(gt.GpioPins(reset=None), key=b"\x12" * 8)
+
+        def stop(flasher):
+            step = flasher._step
+            flasher._step = lambda key, state, detail=None: (
+                step(key, state, detail), "power away" in (detail or "") and flasher._cancel.set())
+
+        flasher, result = flash(board, stop)
+        check("and Stop works while it waits", result == ("cancelled", None) and board.safe(), result)
+        with patch.object(rp2350, "POWER_WAIT", 0):
+            flasher, result = flash(new_board(gt.GpioPins(reset=None), key=b"\x12" * 8))
+        check("it does not wait for ever", result[0] == "failed" and "did not restart" in result[1], result)
 
         board = new_board()
 

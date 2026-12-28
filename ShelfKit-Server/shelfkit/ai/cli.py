@@ -58,21 +58,35 @@ def program(provider: str) -> str | None:
     return _find(name)
 
 
+# Cache CLI binary lookup for 60 s per (name, PATH, id(shutil.which)) so Settings /
+# Templates / Develop don't rescan PATH on every view.
+_FIND_CACHE: dict[tuple[str, str, int], tuple[float, str | None]] = {}
+_FIND_TTL_S = 60.0
+
+
 def _find(name: str) -> str | None:
+    key = (name, os.environ.get("PATH", ""), id(shutil.which))
+    now = time.monotonic()
+    hit = _FIND_CACHE.get(key)
+    if hit is not None and now - hit[0] < _FIND_TTL_S:
+        return hit[1]
     exe = f"{name}.exe" if WINDOWS else name
     found = shutil.which(exe)
-    if found:
-        return found
-    # where their installers put them, also when the server was started without it on PATH
-    candidates = [Path.home() / ".local" / "bin" / exe]
-    if name == "agy":
-        if WINDOWS and os.environ.get("LOCALAPPDATA"):
-            candidates.insert(0, Path(os.environ["LOCALAPPDATA"]) / "agy" / "bin" / exe)
-        candidates.append(Path.home() / ".agy" / "bin" / exe)
-    for own in candidates:
-        if own.is_file():
-            return str(own)
-    return None
+    if not found:
+        # where their installers put them, also when the server was started without it on PATH
+        candidates = [Path.home() / ".local" / "bin" / exe]
+        if name == "agy":
+            if WINDOWS and os.environ.get("LOCALAPPDATA"):
+                candidates.insert(0, Path(os.environ["LOCALAPPDATA"]) / "agy" / "bin" / exe)
+            candidates.append(Path.home() / ".agy" / "bin" / exe)
+        for own in candidates:
+            if own.is_file():
+                found = str(own)
+                break
+    if len(_FIND_CACHE) > 32:
+        _FIND_CACHE.clear()
+    _FIND_CACHE[key] = (now, found)
+    return found
 
 
 def _env(provider: str) -> dict:

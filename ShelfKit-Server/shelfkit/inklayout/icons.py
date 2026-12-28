@@ -2049,20 +2049,26 @@ def _parse(art, size: int, inks: str) -> list[str]:
     return rows
 
 
-ICONS: dict[str, list[str]] = {name: _parse(art, BASE, "#") for name, art in _ART.items()}
-ICONS.update({name: _parse(art, BIG, "#rw") for name, art in _BIG.items()})
+ICONS: dict[str, list[str]] = {name: art.strip("\n").splitlines() for name, art in _ART.items()}
+ICONS.update({name: list(art) for name, art in _BIG.items()})
+
+_ALL_NAMES = tuple(sorted(ICONS))
+_SMALL_NAMES = tuple(n for n in _ALL_NAMES if len(ICONS[n]) == BASE)
+_BIG_NAMES = tuple(n for n in _ALL_NAMES if len(ICONS[n]) != BASE)
 
 
 def names() -> list[str]:
-    return sorted(ICONS)
+    return list(_ALL_NAMES) if len(ICONS) == len(_ALL_NAMES) else sorted(ICONS)
 
 
 def small_names() -> list[str]:
-    return sorted(n for n in ICONS if len(ICONS[n]) == BASE)
+    return list(_SMALL_NAMES) if len(ICONS) == len(_ALL_NAMES) else sorted(
+        n for n in ICONS if len(ICONS[n]) == BASE)
 
 
 def big_names() -> list[str]:
-    return sorted(n for n in ICONS if len(ICONS[n]) != BASE)
+    return list(_BIG_NAMES) if len(ICONS) == len(_ALL_NAMES) else sorted(
+        n for n in ICONS if len(ICONS[n]) != BASE)
 
 
 def base(name: str) -> int:

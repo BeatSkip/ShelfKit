@@ -44,6 +44,7 @@ Two limits of the tags, kept here:
 from __future__ import annotations
 
 import re
+from functools import lru_cache
 from itertools import accumulate
 from operator import xor
 from typing import Sequence
@@ -302,13 +303,43 @@ def _smallest(tables, w_px: int, h_px: int) -> bytes:
     return min((_encode(tables, a, w_px, h_px) for a in (1, 2, 3, 4)), key=len)
 
 
+@lru_cache(maxsize=1)
+def _native():
+    """sk_eco_compress() of native/draw, or None: then the Python code here does it."""
+    try:
+        from . import native
+    except ImportError:             # run as a script: shelfkit/ is on sys.path
+        import native
+    lib = native.load("shelfkit_draw", abi=1)
+    if lib is None:
+        return None
+    import ctypes
+    lib.sk_eco_compress.argtypes = [ctypes.c_char_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_char_p,
+                                    ctypes.c_uint32, ctypes.c_char_p, ctypes.c_size_t]
+    lib.sk_eco_compress.restype = ctypes.c_int32
+    return lib.sk_eco_compress
+
+
+def _compress_native(pixels: bytes, w: int, h: int, colours: bytes) -> bytes | None:
+    """The file of a picture of one byte per pixel, `colours` the values in palette order. None
+    without the library."""
+    fn = _native()
+    if fn is None or len(pixels) != w * h:          # it reads w * h bytes, whatever it is given
+        return None
+    from ctypes import create_string_buffer
+    out = create_string_buffer(w * h + 64)          # more than any picture needs
+    n = fn(pixels, w, h, colours, len(colours), out, len(out))
+    return out.raw[:n] if n >= 0 else None
+
+
 def compress(plane: bytes, size: tuple[int, int] = (W, H)) -> bytes:
     """One black/white or red plane (0 = ink) of a `size` panel, Europa's by default -> the
     smallest N = 1 ECO file over alpha = 1..4."""
     w, h = size
     if len(plane) != w * h // 8:
         raise ValueError(f"a {w}x{h} plane is {w * h // 8} bytes, got {len(plane)}")
-    return _smallest([_items(_chains(_mtf(_membership(plane)), w))], w, h)
+    ink = _membership(plane)
+    return _compress_native(bytes(ink), w, h, b"\1") or _smallest([_items(_chains(_mtf(ink), w))], w, h)
 
 
 def _mask_pixels(mask, n: int) -> bytearray:
@@ -366,6 +397,9 @@ def compress_bwry(frame_2bpp: bytes, w: int = BWRY_W, h: int = BWRY_H) -> bytes:
     """Ganymede's native 2bpp frame (96,000 bytes, png2epd.to_bwry_frame, or the two
     to_bwry_planes halves joined) -> one N = 3 ECO file [black, red, yellow]."""
     codes = bytes(bwry_codes(frame_2bpp, w, h))
+    packed = _compress_native(codes, w, h, bytes(BWRY_CHANNELS))
+    if packed is not None:
+        return packed
     masks = []
     for code in BWRY_CHANNELS:
         table = bytearray(256)

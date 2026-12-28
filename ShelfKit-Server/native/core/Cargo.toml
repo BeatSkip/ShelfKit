@@ -1,0 +1,12 @@
+[package]
+name = "shelfkit_core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Native C-ABI accelerators for ShelfKit server core (Intel HEX, CRC-16)"
+
+[lib]
+name = "shelfkit_core"
+crate-type = ["cdylib"]
+
+[dependencies]

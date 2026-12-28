@@ -21,10 +21,12 @@ debugger   Runs  `axsdb.exe --eraseall --flashprog <file.hex>`  from AXSDB's own
 rp2350     Uses the normal-unlock Python client in ShelfKit-Firmware/tooling/axsdb_tool.
            It preflights every page, erases/programs/verifies each 1 KiB page, compares the
            full application readback, preserves calibration, then resets and runs the target.
-           There is no bulk/secure erase or lock bypass. A partial image needs allow_partial.
+           A locked chip is refused (bulk-flash.cmd erases those). A partial image needs allow_partial.
 
 gpio       The same client and steps as rp2350, with the debug wire on a Raspberry Pi's own
-           header pins (axsdb_gpio.py). Offered on a Pi only.
+           header pins (axsdb_gpio.py). Offered on a Pi only. It does everything in one go: a chip that
+           still has its original firmware, and so its lock, is erased completely and reset first,
+           and an application gets the newest bootloader with it.
 
 serial     The same protocol as ShelfKit-Firmware/tooling/axsem-flasher.py (kept as the
            command-line tool): hold BOOT (DTR) through a reset (RTS) to enter the mask-ROM
@@ -40,14 +42,12 @@ from __future__ import annotations
 
 import os
 import re
-import shutil
-import subprocess
 import threading
 import time
 from dataclasses import replace
 from pathlib import Path
 
-from . import axsdb_gpio, serial_link
+from . import serial_link
 
 BOOTLOADER_BAUD = 38400
 AXSDB_TIMEOUT_S = 180            # a stuck debugger must not hold the page forever
@@ -75,6 +75,15 @@ RE_RUN = re.compile(r"^\s*Run\s+program", re.I)
 
 AXSDB_NAMES = ("axsdb.exe", "axsdb")
 
+# Cache resolve_axsdb() for 30 s, keyed on (setting, AXSDB_NAMES, PATH), so /api/poll
+# does not scan PATH with shutil.which() on every request.
+_AXSDB_CACHE: dict[tuple, tuple[float, tuple[str | None, bool]]] = {}
+_AXSDB_TTL_S = 30.0
+# Cache hex_files() per folder using the folder's mtime_ns + 2 s TTL (so in-place file
+# overwrites are also noticed promptly while avoiding repeated directory globs per poll).
+_HEX_CACHE: dict[str, tuple[int, float, list[dict]]] = {}
+_HEX_TTL_S = 2.0
+
 
 def resolve_axsdb(setting: str) -> tuple[str | None, bool]:
     """Find axsdb from the Settings value. Returns (path or None, found by itself).
@@ -83,6 +92,19 @@ def resolve_axsdb(setting: str) -> tuple[str | None, bool]:
     it": on PATH, then the default ON Semiconductor install.
     """
     text = (setting or "").strip().strip('"')
+    key = (text, AXSDB_NAMES, os.environ.get("PATH", ""))
+    now = time.monotonic()
+    hit = _AXSDB_CACHE.get(key)
+    if hit is not None and now - hit[0] < _AXSDB_TTL_S:
+        return hit[1]
+    result = _resolve_axsdb_uncached(text)
+    if len(_AXSDB_CACHE) > 32:
+        _AXSDB_CACHE.clear()
+    _AXSDB_CACHE[key] = (now, result)
+    return result
+
+
+def _resolve_axsdb_uncached(text: str) -> tuple[str | None, bool]:
     if text:
         path = Path(text).expanduser()
         if path.is_dir():
@@ -93,6 +115,8 @@ def resolve_axsdb(setting: str) -> tuple[str | None, bool]:
         if path.is_file() and path.name.lower() in AXSDB_NAMES:
             return str(path), False
         return None, False
+    import shutil
+
     found = shutil.which("axsdb")
     if found:
         return found, True
@@ -148,25 +172,38 @@ def hex_kind(name: str) -> str:
 
 def hex_files(folder: Path) -> list[dict]:
     """Every .hex in Release/, newest first, with what kind of image it is."""
+    key = str(folder)
+    now = time.monotonic()
     try:
-        files = sorted(folder.glob("*.hex"), key=lambda p: p.stat().st_mtime, reverse=True)
+        dir_mtime = folder.stat().st_mtime_ns
+    except OSError:
+        _HEX_CACHE.pop(key, None)
+        return []
+    hit = _HEX_CACHE.get(key)
+    if hit is not None and hit[0] == dir_mtime and now - hit[1] < _HEX_TTL_S:
+        return [dict(item) for item in hit[2]]
+    try:
+        entries = []
+        with os.scandir(folder) as it:
+            for entry in it:
+                if entry.name.lower().endswith(".hex") and axsem_image(entry.name):
+                    try:
+                        st = entry.stat()
+                    except OSError:
+                        continue
+                    entries.append((st.st_mtime, st.st_size, entry.name, Path(entry.path)))
+        entries.sort(key=lambda item: item[0], reverse=True)
     except OSError:
         return []
+    from . import firmware
     out = []
-    for path in files:
-        if not axsem_image(path.name):
-            continue
-        try:
-            stat = path.stat()
-        except OSError:
-            continue
-        size = stat.st_size
-        from . import firmware
+    for mtime, size, name, path in entries:
         info = firmware.file_info(path)
-        out.append({"name": path.name, "path": str(path), "size": size,
-                    "kind": hex_kind(path.name), "build": info["text"] if info else None,
-                    "mtime": stat.st_mtime})
-    return out
+        out.append({"name": name, "path": str(path), "size": size,
+                    "kind": hex_kind(name), "build": info["text"] if info else None,
+                    "mtime": mtime})
+    _HEX_CACHE[key] = (dir_mtime, now, out)
+    return [dict(item) for item in out]
 
 
 def _split_vector(line: str) -> list[str]:
@@ -208,6 +245,7 @@ class Flasher:
         self.method = None
         self.file = None
         self.check = False            # only looking whether the chip answers
+        self.locked = False           # the chip answered, and has its original firmware's lock
         self.steps = {key: {"state": "waiting", "detail": ""} for key in STEPS}
         self.result = None            # "ok" | "failed" | "cancelled"
         self.error = None
@@ -226,6 +264,7 @@ class Flasher:
                 "method": self.method,
                 "file": self.file,
                 "check": self.check,
+                "locked": self.locked,
                 "pane": self.pane,
                 "port": self.port,
                 "steps": [{"key": key, "label": labels[key], **self.steps[key]}
@@ -241,23 +280,35 @@ class Flasher:
                 out["log"] = list(self.log)
         exe, detected = resolve_axsdb(self.app.prefs.get("axsdb_path", ""))
         out["axsdb"] = {"path": self.app.prefs.get("axsdb_path", ""), "exe": exe,
-                        "found": exe is not None, "detected": detected}
-        out["gpio"] = axsdb_gpio.info(self.app)        # None except on a Raspberry Pi
+                        "found": exe is not None, "detected": detected,
+                        "offered": os.name == "nt"}     # the vendor's debugger is a Windows program
+        if getattr(getattr(self.app, "gpio", None), "model", None):
+            from . import axsdb_gpio
+            out["gpio"] = axsdb_gpio.info(self.app)
+        else:
+            out["gpio"] = None
         return out
 
     # ── recording ─────────────────────────────────────────────────────────
+    def _wake(self) -> None:
+        wake = getattr(self.app, "wake_pollers", None)
+        if wake is not None:
+            wake()
+
     def _say(self, text: str) -> None:
         with self._lock:
             self.log.append(f"{time.strftime('%H:%M:%S')}  {text}")
             if len(self.log) > LOG_LINES:
                 del self.log[:len(self.log) - LOG_LINES]
             self.log_n += 1
+        self._wake()
 
     def _step(self, key: str, state: str, detail: str | None = None) -> None:
         with self._lock:
             self.steps[key]["state"] = state
             if detail is not None:
                 self.steps[key]["detail"] = detail
+        self._wake()
 
     def _running(self) -> str | None:
         with self._lock:
@@ -280,13 +331,15 @@ class Flasher:
         """Start a flash. A serial flash goes through `port` when given (any serial port:
         a hub's or debug port's own, or one no pane uses), else through pane `pane_key`.
         Over GPIO: `bootloader` adds the newest bootloader in Release/ to an application, and
-        `check` only looks whether the chip answers (no file needed, nothing is written)."""
+        `check` only looks whether the chip answers (no file needed, nothing is written).
+        An application always gets the bootloader there, unless `allow_partial`."""
         app = self.app
         if check and method != "gpio":
             return {"ok": False, "error": "Only the GPIO wiring can be checked."}
         if method not in ("debugger", "serial", "rp2350", "gpio"):
             return {"ok": False, "error": "Choose the USB debugger, RP2350 AXSDB, or serial bootloader."}
         if method == "gpio":
+            from . import axsdb_gpio
             problem = axsdb_gpio.problem(app)
             if problem:
                 return {"ok": False, "error": problem}
@@ -316,7 +369,8 @@ class Flasher:
                         "error": f"{file.name} has no bootloader in it, and the debugger erases "
                                  "the whole chip first. Flash a *-full-* image, or confirm "
                                  "that you want the bootloader gone."}
-        if method == "gpio" and bootloader and kind != "full":
+        if method == "gpio" and (bootloader or kind in ("app", "hub") and not allow_partial) and kind != "full":
+            from . import axsdb_gpio
             try:
                 file = axsdb_gpio.with_bootloader(file)
             except (OSError, ValueError) as exc:
@@ -331,6 +385,7 @@ class Flasher:
         pane = None
         spec = None
         if method == "gpio":
+            from . import axsdb_gpio
             pane = axsdb_gpio.wired_pane(app)
         if method in ("serial", "rp2350"):
             port = str(port or "").strip().strip('"')
@@ -434,9 +489,12 @@ class Flasher:
             self.port = None
             self.app.status = {"ok": "flash finished", "cancelled": "flash cancelled"}.get(
                 result, "flash failed")
+        self._wake()
 
     # ── the debugger ──────────────────────────────────────────────────────
     def _run_debugger(self, exe: str, file: Path) -> tuple[str, str | None]:
+        import subprocess
+
         cmd = [exe, "--eraseall", "--flashprog", str(file)]
         self._say("Running: " + " ".join(f'"{c}"' if " " in c else c for c in cmd))
         self._advance("connect")
@@ -513,6 +571,7 @@ class Flasher:
 
     # ── the Raspberry Pi's GPIO pins ──────────────────────────────────────
     def _run_gpio(self, file: Path | None, pane=None) -> tuple[str, str | None]:
+        from . import axsdb_gpio
         return axsdb_gpio.run(self, file, pane)
 
     # ── the serial bootloader ─────────────────────────────────────────────

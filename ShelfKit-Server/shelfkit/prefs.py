@@ -31,6 +31,7 @@ DEFAULTS = {
     "update_check": True,     # look for a new ShelfKit release once a day (updates.py)
     "own_only": True,         # hubs answer only our own tags (own_tags.py)
     "hub_radio": 0,           # the hub's radio profile (hubhost.RADIO_PROFILES, sent as F<hh>)
+    "work_channel": 0,        # locked tags move to this radio profile (channels.py); 0 = they stay
     "hub_band": "auto",       # eu (868 MHz) | us (915 MHz) | auto: what the hub was built with
     "public_url": "",         # where phones reach the tag pages (a reverse proxy); "" = here
     "shelf_names": {},        # {"<shelf number>": "name"}: the groups on the shelf wall
@@ -56,6 +57,7 @@ CHOICES = {
     "fleet_view": ("wall", "table"),
     "wall_size": tuple(WALL_SIZES),
     "hub_band": ("auto", "eu", "us"),
+    "work_channel": (0, 1, 5, 6),
 }
 SHELF_NAME_MAX = 40
 SHELF_NAMES_MAX = 200
@@ -99,7 +101,7 @@ def clean(options: dict, current: dict | None = None) -> tuple[dict, list[str]]:
             if value in CHOICES[name]:
                 prefs[name] = value
             else:
-                problems.append(f"{name} must be one of {', '.join(CHOICES[name])}")
+                problems.append(f"{name} must be one of {', '.join(map(str, CHOICES[name]))}")
             continue
         try:
             number = float(value) if name == "low_battery_v" else int(float(value))

@@ -23,6 +23,10 @@ class Pacer:
         self._drawn: dict[str, float] = {}
         self._tapped: dict[str, float] = {}
 
+    def has_pending(self) -> bool:
+        with self._lock:
+            return bool(self._wanted)
+
     def want(self, hex_id: str, urgent: bool = False) -> None:
         with self._lock:
             self._wanted[hex_id] = urgent or self._wanted.get(hex_id, False)

@@ -126,6 +126,7 @@ python -m shelfkit.inkservices render hello --tag 0101 --alias Kitchen --data '{
 python -m shelfkit.inklayout render inkapps/hello/layout.xml --data d.json --out screen.png
 python -m shelfkit.inklayout skill [--display ID] [--orientation landscape] [--out SKILL.md]
 python tests/inkservices_test.py ; python tests/inklayout_test.py
+python tests/drawing_identity.py --against <ShelfKit-Server folder of an older commit>   # after a change to the drawing code: is every pixel the same?
 ```
 
 ## The reference apps (good fixtures for UI ideas)

@@ -8,16 +8,10 @@ this computer does not give is None.
 from __future__ import annotations
 
 import os
-import platform
-import shutil
-import socket
 import threading
 import time
 from collections import deque
 from pathlib import Path
-
-if os.name == "nt":
-    import ctypes
 
 HERE = Path(__file__).resolve().parent
 AVERAGE_S = 15 * 60             # the processor figure is the average of this long
@@ -46,6 +40,7 @@ def _read(path: str) -> str:
 def _cpu_times() -> tuple[float, float] | None:
     """(busy, all) processor time so far, in any unit."""
     if os.name == "nt":
+        import ctypes
         idle, kernel, user = (ctypes.c_ulonglong() for _ in range(3))
         if not ctypes.windll.kernel32.GetSystemTimes(ctypes.byref(idle), ctypes.byref(kernel), ctypes.byref(user)):
             return None
@@ -61,6 +56,7 @@ def _cpu_times() -> tuple[float, float] | None:
 def _memory() -> tuple[float, float] | None:
     """(used, all) memory in bytes."""
     if os.name == "nt":
+        import ctypes
         class Status(ctypes.Structure):
             _fields_ = [("length", ctypes.c_ulong), ("load", ctypes.c_ulong)] + [
                 (name, ctypes.c_ulonglong) for name in
@@ -79,6 +75,7 @@ def _memory() -> tuple[float, float] | None:
 
 def _uptime() -> int | None:
     if os.name == "nt":
+        import ctypes
         ticks = ctypes.windll.kernel32.GetTickCount64
         ticks.restype = ctypes.c_ulonglong
         return int(ticks() // 1000)
@@ -90,6 +87,7 @@ def _system_name() -> str:
     board = _read("/proc/device-tree/model").strip("\0 \n")
     if board:
         return board
+    import platform
     if os.name != "nt":
         try:
             return platform.freedesktop_os_release().get("PRETTY_NAME") or platform.system()
@@ -124,6 +122,9 @@ class Machine:
         return round(min(100.0, max(0.0, 100 * (busy1 - busy0) / (all1 - all0)))) if all1 > all0 else None
 
     def info(self) -> dict:
+        import shutil
+        import socket
+
         if self._system is None:
             self._system = _system_name()
         out = {"name": socket.gethostname(), "system": self._system, "computer_uptime_s": _uptime(),

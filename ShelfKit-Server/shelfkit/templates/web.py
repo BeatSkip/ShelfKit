@@ -34,7 +34,6 @@ from http import HTTPStatus
 
 from .. import ai
 from ..inklayout import icons
-from . import draft
 from .service import TemplateError
 
 _HEX = set("0123456789ABCDEF")
@@ -95,6 +94,7 @@ def handle_get(handler, path: str, query: dict) -> bool:
             handler._json({**service.listing(), "icons": icons.names(), "ai": ai.describe(handler.app.store),
                            "links": home.links_view() if home else {}})
         elif path == "/api/templates/ai":
+            from . import draft
             handler._json(draft.view((query.get("job") or [""])[0]))
         elif path == "/api/templates/picture":
             handler._send(HTTPStatus.OK, service.picture((query.get("id") or [""])[0], (query.get("name") or [""])[0]), "image/png")
@@ -142,8 +142,10 @@ def handle_post(handler, path: str, body: dict) -> bool:
             service.release(_tag(body.get("tag")))
             out = {"ok": True}
         elif path == "/api/templates/ai":
+            from . import draft
             out = {"job": draft.start(service, handler.app.store, body)["id"]}
         elif path == "/api/templates/ai/stop":
+            from . import draft
             out = draft.stop(body.get("job"))
         else:
             handler._error(f"no such path {path}", HTTPStatus.NOT_FOUND)

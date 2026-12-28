@@ -181,6 +181,43 @@ def settings_tab() -> None:
     gpio_lines._ports.clear()
 
 
+def header() -> None:
+    """Which chip is the header's: from the chip itself, else from the device tree."""
+    import builtins
+    import io
+    import types
+    from unittest import mock
+
+    labels = {"/dev/gpiochip0": b"pinctrl-bcm2835", "/dev/gpiochip1": b"raspberrypi-exp-gpio"}
+    asked = []
+
+    def ioctl(fd, request, data):
+        asked.append((request, len(data)))
+        return b"gpiochip".ljust(32, b"\0") + labels[fd].ljust(32, b"\0") + bytes(4)
+
+    real = builtins.open
+
+    def tree(path, *args, **kw):
+        if str(path).startswith("/sys/"):
+            if path == "/sys/bus/gpio/devices/gpiochip0/of_node/compatible":
+                return io.BytesIO(b"brcm,bcm2711-gpio\0")
+            raise FileNotFoundError(path)
+        return real(path, *args, **kw)
+
+    fake_os = types.SimpleNamespace(open=lambda path, flags: path, close=lambda fd: None, O_RDONLY=0, O_CLOEXEC=0,
+                                    path=gpio_lines.os.path)
+    chips = mock.patch.object(gpio_lines.glob, "glob", lambda pattern: sorted(labels, reverse=True))
+    with chips, mock.patch.object(builtins, "open", tree), \
+            mock.patch.dict(sys.modules, {"fcntl": types.SimpleNamespace(ioctl=ioctl)}):
+        with mock.patch.object(gpio_lines, "os", fake_os):
+            check("a Pi 3's header chip, by the label the kernel gives", gpio_lines.header_chip() == "/dev/gpiochip0"
+                  and asked[0] == (0x8044B401, 68), asked)
+        fake_os.open = mock.Mock(side_effect=PermissionError())
+        with mock.patch.object(gpio_lines, "os", fake_os):
+            check("without the right to open it, by the device tree", gpio_lines.header_chip() == "/dev/gpiochip0")
+            check("another chip has no such label", gpio_lines._chip_label("/dev/gpiochip1") == "")
+
+
 def main() -> int:
     check("parse_pin reads N and N:high", gpio_lines.parse_pin("17") == (17, False)
           and gpio_lines.parse_pin("4:high") == (4, True) and gpio_lines.parse_pin("") is None)
@@ -216,6 +253,7 @@ def main() -> int:
     except gpio_lines.GpioError:
         check("a pane without a port is refused", True)
 
+    header()
     settings_tab()
 
     sys.modules.pop("gpiod", None)

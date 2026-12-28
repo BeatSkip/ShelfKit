@@ -334,6 +334,10 @@ static void handle_rx(struct axradio_status __xdata *st)
 #endif
 
     default:    /* POLL, DATA */
+#ifdef SL_HUB_OWN
+        if (rx_info.type == SL_T_DATA && !hub_owns(rx_info.src))
+            break;
+#endif
         sl_stats.rx_ok++;
         rx_info.dup = sl_dedupe(rx_info.src, rx_info.seq);
         if (rx_info.dup)

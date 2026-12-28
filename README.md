@@ -343,6 +343,10 @@ gh release create v1.2.0 <files> --title "ShelfKit 1.2.0" --notes-file notes.md
 - Add a `-full-` bundle for each tag (bootloader and app, for the first flash) and `SHA256SUMS.txt`. The `.map` files stay out.
 - Servers made by `install.sh` offer the release GitHub calls "latest" to their owner within a day, and check the
   firmware files against `SHA256SUMS.txt`.
+- Publishing starts `.github/workflows/native.yml`, which builds the server's compiled parts (`ShelfKit-Server/native/`)
+  and attaches them with `SHA256SUMS-native.txt`. A server that updates before it is done, or can't get them, runs
+  the same work in Python, slower. To have them there from the start, make the release a draft, run the workflow by
+  hand with its tag, and publish it then.
 
 ## Repository layout
 
@@ -386,6 +390,7 @@ web pages are the app.
 | [wireless-link.md](Documentation/wireless-link.md) | Radio protocol, frame format, retries, image transfer |
 | [partial-refresh.md](Documentation/partial-refresh.md) | Europa's 2 s refresh: when the server uses it, the waveform and how it was measured |
 | [plans/2026-12-27-europa-grayscale.md](Documentation/plans/2026-12-27-europa-grayscale.md) | Three greys on Europa: the plan, and what the first test showed |
+| [plans/2026-12-28-radio-channels.md](Documentation/plans/2026-12-28-radio-channels.md) | A channel to meet on and a channel to work on: why, and the rules |
 | [plans/2026-12-27-plant-app.md](Documentation/plans/2026-12-27-plant-app.md) | The plant app: how it looks and works |
 | [panel-contrast.md](Documentation/panel-contrast.md) | Why panels lose contrast, what helps, and what ShelfKit could do better |
 | [ota-update.md](Documentation/ota-update.md) | How an over-the-air update is stored, verified and applied |

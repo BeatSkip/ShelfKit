@@ -136,34 +136,57 @@ def _fit(img: Image.Image, mode: str, size: tuple[int, int] | None = None) -> Im
     return canvas
 
 
+def _opaque(img: Image.Image) -> Image.Image:
+    """RGB, which saves flattening it at every step. The per-pixel code for a panel whose width
+    is no multiple of 8 wants RGBA."""
+    return img if img.width % 8 else img.convert("RGB")
+
+
+_MID_LUT = [255 if 60 <= v <= 190 else 0 for v in range(256)]
+_BAYER_LT_128 = [0 if v < 128 else 255 for v in range(256)]
+_BWRY_ACHROM = bytes(255 if i in (png2epd.BWRY_BLACK, png2epd.BWRY_WHITE) else 0 for i in range(256))
+_BAYER_TILE_CACHE: dict[tuple[int, int], Image.Image] = {}
+
+
+def _bayer_tile(size: tuple[int, int]) -> Image.Image:
+    tile = _BAYER_TILE_CACHE.get(size)
+    if tile is None:
+        w, h = size
+        rows = [bytes(int((_BAYER4[y][x & 3] + 0.5) * 4) for x in range(w)) for y in range(4)]
+        tile = Image.frombytes("L", (w, h), b"".join(rows[y & 3] for y in range(h)))
+        if len(_BAYER_TILE_CACHE) > 8:
+            _BAYER_TILE_CACHE.clear()
+        _BAYER_TILE_CACHE[size] = tile
+    return tile
+
+
 def _midtone_ratio(img: Image.Image) -> float:
     """Fraction of pixels that are neither clearly ink nor clearly white."""
-    px = img.load()
-    mid = 0
-    total = img.width * img.height
-    for y in range(img.height):
-        for x in range(img.width):
-            r, g, b, _a = px[x, y]
-            if r > 110 and r > g + 40 and r > b + 40:
-                continue                      # red ink is not a midtone
-            lum = (3 * r + 6 * g + b) // 10
-            if 60 <= lum <= 190:
-                mid += 1
-    return round(mid / total, 3) if total else 0.0
-
-
-def _midtone_ratio_bwry(img: Image.Image) -> float:
-    """_midtone_ratio() for the four-colour panel, in C rather than per pixel (384,000 of
-    them): pixels nearest to yellow or red are colour, not midtone."""
     from PIL import ImageChops
     total = img.width * img.height
     if not total:
         return 0.0
-    codes = png2epd.bwry_codes(img, False)
-    achromatic = Image.frombytes("L", img.size, codes.translate(
-        bytes(255 if i in (png2epd.BWRY_BLACK, png2epd.BWRY_WHITE) else 0 for i in range(256))))
+    rgb = png2epd._flatten_rgb(img)
+    not_red = ImageChops.invert(png2epd._bwr_red_mask(rgb))
+    lum = rgb.convert("L", matrix=(0.3, 0.6, 0.1, 0))
+    mid = lum.point(_MID_LUT)
+    count = ImageChops.multiply(not_red, mid).histogram()[255]
+    return round(count / total, 3)
+
+
+def _midtone_ratio_bwry(img: Image.Image, codes: bytes | None = None) -> float:
+    """_midtone_ratio() for the four-colour panel, in C rather than per pixel (384,000 of
+    them): pixels nearest to yellow or red are colour, not midtone. codes: bwry_codes() of
+    `img` without dithering, when the caller has them."""
+    from PIL import ImageChops
+    total = img.width * img.height
+    if not total:
+        return 0.0
+    if codes is None:
+        codes = png2epd.bwry_codes(img, False)
     lum = png2epd._flatten_rgb(img).convert("L")
-    mid = lum.point([255 if 60 <= v <= 190 else 0 for v in range(256)])
+    achromatic = Image.frombytes("L", img.size, codes.translate(_BWRY_ACHROM))
+    mid = lum.point(_MID_LUT)
     count = ImageChops.multiply(achromatic, mid).histogram()[255]
     return round(count / total, 3)
 
@@ -171,6 +194,19 @@ def _midtone_ratio_bwry(img: Image.Image) -> float:
 def _planes_bayer(img: Image.Image) -> tuple[bytearray, bytearray]:
     """Ordered 4x4 dither: nudge each pixel by the matrix, then classify."""
     w, h = img.size
+    if w % 8 == 0:
+        from PIL import ImageChops
+        dith = getattr(Image, "Dither", Image)
+        rgb = png2epd._flatten_rgb(img)
+        red_mask = png2epd._bwr_red_mask(rgb)
+        lum = rgb.convert("L", matrix=(0.3, 0.6, 0.1, 0))
+        nudged = ImageChops.add(lum, _bayer_tile((w, h)), 1.0, -32)
+        bw_white = ImageChops.lighter(nudged.point(_BAYER_LT_128), red_mask)
+        red_white = ImageChops.invert(red_mask)
+        return (
+            bytearray(bw_white.convert("1", dither=dith.NONE).tobytes()),
+            bytearray(red_white.convert("1", dither=dith.NONE).tobytes()),
+        )
     bw = bytearray(b"\xff" * (w * h // 8))
     red = bytearray(b"\xff" * (w * h // 8))
     px = img.load()
@@ -199,6 +235,14 @@ def planes_to_image(bw, red, size: tuple[int, int] = (PANEL_W, PANEL_H)) -> Imag
     """The transport planes of a `size` panel (Europa's by default) back as black/white/red
     pixels - the on-glass frame."""
     w, h = size
+    if w % 8 == 0:
+        from PIL import ImageChops
+        img = Image.new("RGB", (w, h), (255, 255, 255))
+        red_ink = ImageChops.invert(Image.frombytes("1", (w, h), bytes(red)))
+        bw_ink = ImageChops.invert(Image.frombytes("1", (w, h), bytes(bw)))
+        img.paste((255, 0, 0), mask=red_ink)
+        img.paste((0, 0, 0), mask=bw_ink)
+        return img
     img = Image.new("RGB", (w, h), "white")
     px = img.load()
     for y in range(h):
@@ -214,7 +258,7 @@ def planes_to_image(bw, red, size: tuple[int, int] = (PANEL_W, PANEL_H)) -> Imag
 
 def _png(img: Image.Image) -> bytes:
     out = BytesIO()
-    img.save(out, format="PNG", optimize=True)
+    img.save(out, format="PNG")
     return out.getvalue()
 
 
@@ -224,6 +268,29 @@ def turn_for_panel(image: Image.Image, preset: displays.DisplayPreset) -> Image.
     if preset.width > preset.height and image.height > image.width:
         return image.rotate(-90, expand=True)
     return image
+
+
+def render_planes(image: Image.Image, fit: str = DEFAULT_FIT, dither: str = DEFAULT_DITHER,
+                  display: str | displays.DisplayPreset | None = None) -> tuple[bytes, bytes]:
+    """Compute only the transport planes (bw, red) for an in-memory PIL image using the
+    exact same pipeline as render(), without encoding preview PNGs or touching disk."""
+    fit = fit if fit in FIT_MODES else DEFAULT_FIT
+    dither = dither if dither in DITHERS else DEFAULT_DITHER
+    preset = display if isinstance(display, displays.DisplayPreset) else displays.preset(display)
+    if preset.encoding not in ("bwr", "bwry"):
+        raise ValueError(f"{preset.id}: no push encoding for {preset.encoding!r}")
+    flat = _composite_over_white(image)
+    upright, _ = _upright(flat, preset)
+    fitted = _fit(upright, fit, (preset.width, preset.height))
+    fitted_rgb = _opaque(fitted)
+    if preset.encoding == "bwry":
+        bw, red = png2epd.to_bwry_planes(fitted_rgb, dither)
+        return bytes(bw), bytes(red)
+    if dither == "bayer4":
+        bw, red = _planes_bayer(fitted_rgb)
+    else:
+        bw, red = png2epd.to_planes(fitted_rgb, dither == "floyd-steinberg")
+    return bytes(bw), bytes(red)
 
 
 def render(path: str | Path, fit: str = DEFAULT_FIT, dither: str = DEFAULT_DITHER,
@@ -254,23 +321,30 @@ def render(path: str | Path, fit: str = DEFAULT_FIT, dither: str = DEFAULT_DITHE
         upright, angle = _upright(flat, preset)
         fitted = _fit(upright, fit, (preset.width, preset.height))
 
+    fitted_rgb = _opaque(fitted)
     if preset.encoding == "bwry":
-        bw, red = png2epd.to_bwry_planes(fitted, dither)
-        midtone = _midtone_ratio_bwry(fitted)
+        native = png2epd.bwry_native(fitted_rgb)
+        codes = png2epd.bwry_codes(native, dither)
+        frame = png2epd.pack_2bpp(codes)
+        bw, red = png2epd.split_bwry(frame)
+        if dither == "threshold":
+            midtone = _midtone_ratio_bwry(native, codes)
+        else:
+            midtone = _midtone_ratio_bwry(fitted_rgb)
         device = png2epd.bwry_planes_to_image(bw, red)
     else:
         if dither == "bayer4":
-            bw, red = _planes_bayer(fitted)
+            bw, red = _planes_bayer(fitted_rgb)
         else:
-            bw, red = png2epd.to_planes(fitted, dither == "floyd-steinberg")
-        midtone = _midtone_ratio(fitted)
-        device = planes_to_image(bw, red, fitted.size)
+            bw, red = png2epd.to_planes(fitted_rgb, dither == "floyd-steinberg")
+        midtone = _midtone_ratio(fitted_rgb)
+        device = planes_to_image(bw, red, fitted_rgb.size)
 
     result = Render(
         key=key,
         angle=angle,
         source=source_size,
-        fitted=fitted.size,
+        fitted=fitted_rgb.size,
         midtone=midtone,
         bw=bytes(bw),
         red=bytes(red),

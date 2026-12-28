@@ -10,8 +10,6 @@ import json
 import math
 import threading
 import time
-import urllib.error
-import urllib.request
 from datetime import datetime
 from urllib.parse import urlparse
 
@@ -25,12 +23,29 @@ class SourceError(Exception):
     """Something to show the owner."""
 
 
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, *args, **kwargs):         # the token must not travel along
-        return None
+_OPENER_CACHE = None
+_NO_REDIRECT_CLS = None
 
 
-_OPENER = urllib.request.build_opener(_NoRedirect, urllib.request.ProxyHandler({}))
+def _no_redirect_cls():
+    global _NO_REDIRECT_CLS
+    if _NO_REDIRECT_CLS is None:
+        import urllib.request
+
+        class _NoRedirect(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self, *args, **kwargs):         # the token must not travel along
+                return None
+
+        _NO_REDIRECT_CLS = _NoRedirect
+    return _NO_REDIRECT_CLS
+
+
+def _get_opener():
+    global _OPENER_CACHE
+    if _OPENER_CACHE is None:
+        import urllib.request
+        _OPENER_CACHE = urllib.request.build_opener(_no_redirect_cls(), urllib.request.ProxyHandler({}))
+    return _OPENER_CACHE
 
 
 def clean_url(raw) -> str:
@@ -50,10 +65,13 @@ def clean_url(raw) -> str:
 
 
 def fetch_states(url: str, token: str, timeout: float = 15.0) -> list[dict]:
+    import urllib.error
+    import urllib.request
+
     request = urllib.request.Request(url + "/api/states", headers={
         "Authorization": f"Bearer {token}", "Accept": "application/json"})
     try:
-        with _OPENER.open(request, timeout=timeout) as response:
+        with _get_opener().open(request, timeout=timeout) as response:
             raw = response.read(MAX_BYTES + 1)
     except urllib.error.HTTPError as exc:
         if exc.code in (401, 403):

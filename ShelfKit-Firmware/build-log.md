@@ -100,3 +100,4 @@ Appended by `Tooling/build-all.py`. `dirty` = the build had uncommitted changes,
 | 2026-12-26 19:07 | 1.3.0 | 94 | 9b3aedb dirty | jupiter/callisto d48feb71fa4ff309 (108838 B); jupiter/ganymede 7e3420acd804384b (178227 B); probes/juno b90f16ccffb6ca24 (34751 B); probes/voyager d5142eb42427f80b (87040 B) |
 | 2026-12-27 18:38 | 1.3.0 | 95 | 88c11fe dirty | jupiter/ganymede 599c7503114f3c60 (179831 B); probes/juno 92ccdd0df398f0db (35465 B); probes/mariner 29b1139e3d053d29 (26735 B) |
 | 2026-12-27 19:25 | 1.3.0 | 96 | 039139b dirty | probes/juno 6c8e108be0732622 (35674 B); jupiter/ganymede dfcad2733bec05f9 (179847 B) |
+| 2026-12-28 01:57 | 1.3.0 | 97 | 9ef038e dirty | probes/galileo 2094cd6316a1317f (69888 B); probes/juno 918b8bc293525b7f (35819 B); probes/mariner 86644afe5f247b09 (26893 B); probes/voyager 6ddba29ef273a283 (87040 B) |

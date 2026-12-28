@@ -44,10 +44,8 @@ link, so a timeout shorter than the slowest poll interval makes such a tag flap.
 
 from __future__ import annotations
 
-import platform
 import threading
 import time
-from datetime import datetime
 
 from . import hubhost
 
@@ -176,6 +174,7 @@ def render(ids: list[int], aliases: dict[int, str] | None = None, title: str = "
                    f"+{len(ids) - len(shown)}", font=_font(13), fill=RED)
 
     # footer: one line of server stats on the left, the time of drawing on the right
+    from datetime import datetime
     foot, y = _font(10), LAND_H - 11
     d.line([6, LAND_H - 19, LAND_W - 7, LAND_H - 19], fill=BLACK, width=1)
     stamp = (when or datetime.now()).strftime("%d %b %H:%M")
@@ -201,6 +200,7 @@ def render(ids: list[int], aliases: dict[int, str] | None = None, title: str = "
 
 def server_stats() -> tuple[list, float | None, str]:
     """(rows, uptime in seconds, host name) for the statistics column."""
+    import platform
     from . import stats_image
     return stats_image.collect(), stats_image._uptime_s(), platform.node()
 
@@ -223,6 +223,7 @@ class HubDisplay:
         self._force = False
         self._failed = False
         self._stop = threading.Event()
+        self._wake = threading.Event()
         self._thread: threading.Thread | None = None
 
     # ── configuration ─────────────────────────────────────────────────────
@@ -235,8 +236,12 @@ class HubDisplay:
             if refresh:
                 self._force = True
             config = dict(self.config)
+        self._wake.set()
         if self.app.store is not None:
             self.app.store.set_setting(SETTING_KEY, config)
+        wake = getattr(self.app, "wake_pollers", None)
+        if wake is not None:
+            wake()
         return config
 
     def info(self) -> dict:
@@ -254,9 +259,14 @@ class HubDisplay:
 
     def stop(self) -> None:
         self._stop.set()
+        self._wake.set()
 
     def _run(self) -> None:
         while not self._stop.wait(TICK_S):
+            if not self.config["enabled"]:
+                self._wake.wait()           # nothing to look at until configure() or stop()
+                self._wake.clear()
+                continue
             try:
                 self.tick()
             except Exception as exc:  # noqa: BLE001 - a display problem must never kill the server
@@ -276,6 +286,9 @@ class HubDisplay:
         with self._lock:
             self.last_result = text
             self.last_at = time.time()
+        wake = getattr(self.app, "wake_pollers", None)
+        if wake is not None:
+            wake()
 
     def tick(self) -> bool:
         """One look at the fleet; draws when it changed. True if a frame was sent."""

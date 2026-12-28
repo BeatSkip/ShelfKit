@@ -408,11 +408,18 @@ static void on_done(struct link *l, const struct sl_done *done)
         done->attempts);
 }
 
+static bool hub_owns(struct link *l, uint16_t src)
+{
+    struct hub *h = l->user;
+
+    return !h->own_only || own_known(h, src);
+}
+
 static void on_rx(struct link *l, const struct sl_rx *rx)
 {
     struct hub *h = l->user;
 
-    if (h->own_only && !own_known(h, rx->src)) {
+    if (!hub_owns(l, rx->src)) {
         if (rx->type == SL_T_POLL)
             log_rx(h, rx, true);    /* somebody else's tag: tell the host, not the air */
         return;
@@ -450,6 +457,7 @@ bool hub_init(struct hub *h, uint8_t itf, struct radio *r)
     h->radio = r;
     h->led_on = 1;
     h->radio_ok = link_init(&h->link, r, SHELF_NODE_ID, SHELF_NET_ID, on_rx, on_done, h) == SL_OK;
+    h->link.owns = hub_owns;
     return h->radio_ok;
 }
 

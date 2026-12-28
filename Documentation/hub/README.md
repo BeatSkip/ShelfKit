@@ -37,9 +37,16 @@ used for that too.
 - **The serial port:** `sudo raspi-config` > Interface Options > Serial Port: login shell No, hardware Yes.
   Restart the Pi. It is `/dev/serial0`, and `/dev/ttyAMA0` on a Pi 5. The [installer](../../README.md#on-a-raspberry-pi-or-other-linux-computer)
   can do this for you.
+- **Unreadable text, or a hub that never answers, on a Pi 3 or older:** `vcgencmd get_throttled` should say
+  `0x0`. Otherwise the power supply is too weak: the Pi slows down, and its serial port with it. Use a better supply
+  (5.1 V, 2.5 A). Or add `dtoverlay=miniuart-bt` to `/boot/firmware/config.txt` and restart: the hub then gets the
+  Pi's steady serial port, and Bluetooth the other one, where it can stop working.
 - **The first firmware:** add the hub, then **Overview > Firmware over the Raspberry Pi's pins**.
   **Check the wiring** only looks whether the chip answers. **Write firmware** erases the board and writes
-  the bootloader and Galileo together. It needs `gcc` and `libc6-dev`, or it takes hours instead of (we think) minutes.
+  the bootloader and Galileo together, in one go. A board that still has its original firmware is locked: it is
+  erased completely and reset first, which removes the original firmware and the factory calibration for good.
+  If the RST wire does not restart it, the page asks you to take the power away for a few seconds, and goes on
+  by itself after that. It needs `gcc` and `libc6-dev`, or it takes hours instead of 5 to 8 minutes.
 - **Later updates:** the serial bootloader on the **Flash** screen is much faster.
 
 ### Juno (a CC2531 stick)

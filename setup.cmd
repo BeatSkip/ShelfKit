@@ -36,6 +36,8 @@ echo Installing server requirements ...
 copy /y "%REQ%" "%STAMP%" >nul
 
 :check
+rem The compiled parts; the server works without them, only slower
+"%VENV%\Scripts\python.exe" "%ROOT%ShelfKit-Server\shelfkit\native_install.py"
 rem Claude Code looks for skills in .claude\skills; the real ones are in .agents\skills
 if not exist "%ROOT%.claude\skills" (
     if not exist "%ROOT%.claude" mkdir "%ROOT%.claude"

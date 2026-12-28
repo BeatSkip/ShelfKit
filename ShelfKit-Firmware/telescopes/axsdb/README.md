@@ -191,8 +191,9 @@ use the documented `NVKEY=0x41`, then `NVKEY=0x78` sequence and poll `NVBUSY`/`N
 Programming uses 128-byte chunks and verifies every programmed page. Erase leaves CODECONFIG
 unchanged; programming temporarily selects the vendor's `0xD0` value and restores it afterward.
 
-The host tools have no bulk/secure erase or key-bypass operation; only [bulk mode](#bulk-flashing) erases
-locked chips. The RP2350 firmware intentionally clocks
+The command line has no bulk/secure erase or key-bypass operation. Locked chips are erased by
+[bulk mode](#bulk-flashing), and by the server's Raspberry Pi GPIO method when it writes firmware
+(`AxdbgClient.erase_locked`, the same steps). The RP2350 firmware intentionally clocks
 any bytes supplied through `S`; these safety restrictions are enforced by the Python host, not by a
 firmware firewall. The calibration page `0xFC00..0xFFFF` is refused for erase/program unless
 `--allow-calibration` is explicit. `--full` fills every application
@@ -204,8 +205,7 @@ CODECONFIG afterward.
 ## Without the adapter: Raspberry Pi GPIO
 
 A Raspberry Pi can drive the debug wire from its own 40-pin header, so a Pi that runs ShelfKit can
-debug and flash AX8052 boards with no RP2350. **It has never run on a real Raspberry Pi with a real
-target.** It is tested against a simulated target on simulated lines only.
+debug and flash AX8052 boards with no RP2350. On 2026-12-28 a Raspberry Pi 3B erased a locked board, wrote Galileo and read all of it back without an error; other models are not tried yet.
 
 | AX8052 / function | BCM | Header pin | Power-on pull of the Pi | Direction and notes |
 |---|---|---|---|---|
@@ -231,7 +231,7 @@ python ShelfKit-Firmware/tooling/axsdb.py --gpio --pin-reset none verify --full 
 ```
 
 `build-gpio` compiles `axsdb_tool/gpio_wire.c` with `cc` (no other packages) to
-`axsdb_tool/build/axsdb_wire.so`. Without it the same wire runs in Python through libgpiod
+`axsdb_tool/build/axsdb_wire-<id>.so`. Without it the same wire runs in Python through libgpiod
 (`python3-libgpiod`), many times slower. The user needs the `gpio` group, not root.
 
 **How it works.** `client.py`, the unlock, the page-by-page flash and the calibration protection are
@@ -240,16 +240,14 @@ wire is different: both paths use the kernel's GPIO character device (Linux 5.10
 on a Pi 0-4 and a Pi 5 and needs no chip registers. `--gpio-chip` names another chip; on a machine
 that isn't a Raspberry Pi it must be given.
 
-**Speed (estimates, not measured on a Pi).** A full flash is about 80 million wire clocks: every byte
-is read three times (preflight, page verify, final readback) and takes about 340 clocks each time. At
-200-600 kHz, which is what one kernel call per edge should give, that is **roughly 2 to 7 minutes**
-on a Pi 3, 4 or 5, and longer on a Pi Zero or 1. Without the helper it is **half an hour to hours**.
-The RP2350 does it in 2.5 s.
+**Speed.** On a Pi 3B a page (1 KiB) reads in about 2.5 s and is written and checked in 4.5 s: writing Galileo with
+its bootloader takes **about 5 minutes** on a locked board, and 8 on one whose contents must be read first. Without
+the helper it is **hours**. The RP2350 does it in 2.5 s.
 
 **Timing is the open question.** The wire is synchronous to our clock, and every command is sent with
 its reply in one call, but Linux can pause a program between any two edges, and the clock is far
-slower and less even than the adapter's (which goes down to 234 kHz). Whether the AX8052 accepts
-that is **not known**. There is no extra retry: an error stops the run, and flashing again recovers.
+slower and less even than the adapter's (which goes down to 234 kHz). The AX8052 accepts
+that (60 of 60 connects at 50 kHz, 200 kHz and full speed, and a whole flash). There is no extra retry: an error stops the run, and flashing again recovers.
 `--gpio-khz` caps the clock if long wires need it.
 
 **Pins on exit.** After an error, Ctrl+C, SIGTERM or a dropped terminal: `DBG_CLK`, `DBG_DATA`, `PB3`

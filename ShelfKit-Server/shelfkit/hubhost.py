@@ -40,9 +40,6 @@ chk = two's complement of the byte sum, so addr+payload+chk adds up to 0 mod 256
 Image payloads are defined in ShelfKit-Firmware/common/shelflink/inc/shelfmsg.h.
 """
 
-import argparse
-import hashlib
-import json
 import re
 import sys
 import time
@@ -50,7 +47,6 @@ from pathlib import Path
 
 try:
     import serial
-    from serial.tools import list_ports
 except ImportError:
     sys.exit("pyserial is required:  pip install pyserial")
 
@@ -510,6 +506,8 @@ def cmd_send(hub, args):
 
 
 def file_key(path, args):
+    import hashlib
+
     h = hashlib.sha256(Path(path).read_bytes())
     h.update(f"{args.rotate}{args.dither}".encode())
     if getattr(args, "display", None):
@@ -518,6 +516,8 @@ def file_key(path, args):
 
 
 def cmd_serve(hub, args):
+    import json
+
     folder = Path(args.folder)
     state_path = folder / ".sent.json"
     sent = json.loads(state_path.read_text()) if state_path.exists() else {}
@@ -547,6 +547,9 @@ def cmd_serve(hub, args):
 
 
 def main():
+    import argparse
+    from serial.tools import list_ports
+
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("port", nargs="?")

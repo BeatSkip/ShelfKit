@@ -7,6 +7,10 @@ only, so the owner can add a new tag of their own with one press.
 
 The tags the server knows are its own. A hub that restarts answers everybody until it has the
 list again; an older hub always does, and then every tag it hears is ours, as before.
+
+A tag can also be handed over to another ShelfKit (release()): we keep what we know about it, but our
+hubs stop answering it. Two hubs that answer one tag differently send it to sleep in the middle of
+the other's transfer.
 """
 
 from __future__ import annotations
@@ -19,6 +23,7 @@ from .firmware import board_name
 from .tagkeys import BOARDS, MIN_FW
 
 IGNORED = "own.ignored"
+RELEASED = "own.released"
 OWN_SLOTS = 128         # OWN_SLOTS in the hubs' main.c
 KEEP_S = 3 * 3600.0     # a tag checks in every 2 h at most
 KEEP_MAX = 200          # anybody can make up ids
@@ -36,6 +41,7 @@ class OwnTags:
         self.others: dict[int, dict] = {}       # heard, and not ours
         self.told: dict[str, set[int] | None] = {}  # pane -> the list its hub has; None = everybody
         self.ignored: set[int] | None = None    # "not mine", says the owner: no popup about these
+        self.released: set[int] | None = None   # ours, but another ShelfKit runs them now
 
     # ── what the hub says ──────────────────────────────────────────────────
     def heard(self, key: str, line: str) -> None:
@@ -44,6 +50,8 @@ class OwnTags:
         if m is None:
             return
         addr, fields = int(m.group(1), 16), dict(RE_FIELD.findall(line))
+        if addr in self._released():
+            return
         if addr in self.app.tags:
             self.told.pop(key, None)            # ours after all: the hub's list is old
             self.sync_soon(key)
@@ -66,7 +74,7 @@ class OwnTags:
     def wanted(self) -> set[int] | None:
         """The list the hubs should have; None = answer everybody."""
         with self.app.lock:
-            own = {addr for addr in self.app.tags if 1 < addr < 0xFF00}
+            own = {addr for addr in self.app.tags if 1 < addr < 0xFF00} - self._released()
         if not self.app.prefs.get("own_only", True) or len(own) > OWN_SLOTS:
             return None
         return own
@@ -167,6 +175,54 @@ class OwnTags:
                 keep.pop()
             saved = sorted(f"{a:04X}" for a in keep)
         self.app._save_setting(IGNORED, saved)
+
+    def _released(self) -> set[int]:
+        if self.released is None:
+            saved = self.app.store.setting(RELEASED) if self.app.store is not None else None
+            self.released = {int(h, 16) for h in saved or []}
+        return self.released
+
+    def release(self, addr: int, released: bool = True) -> dict:
+        """Hand a tag over to another ShelfKit, or take it back."""
+        with self.app.lock:
+            if addr not in self.app.tags:
+                return {"ok": False, "error": f"{addr:04X} is not one of our tags"}
+            if released and addr in self.app.tagkeys.keys:
+                return {"ok": False, "error": f"{addr:04X} is locked to this ShelfKit: unlock it first"}
+            if released and not self.app.prefs.get("own_only", True):
+                return {"ok": False, "error": "the hubs answer every tag now: turn on "
+                        "\"Answer only my own tags\" first"}
+            keep = self._released()
+            (keep.add if released else keep.discard)(addr)
+            saved = sorted(f"{a:04X}" for a in keep)
+        self.app._save_setting(RELEASED, saved)
+        self.app._event("released" if released else "added", f"{addr:04X}",
+                        "handed over to another ShelfKit" if released else "taken back")
+        self.sync_soon()
+        return {"ok": True, "id": f"{addr:04X}", "released": released}
+
+    def forgotten(self, addrs) -> None:
+        """Tags that were deleted here: if one is added again, it is answered again."""
+        with self.app.lock:
+            keep = self._released()
+            if keep.isdisjoint(addrs):
+                return
+            keep.difference_update(addrs)
+            saved = sorted(f"{a:04X}" for a in keep)
+        self.app._save_setting(RELEASED, saved)
+
+    def silence(self, key: str) -> None:
+        """Before a hub's port is closed for good: an empty list. It keeps its power, and would
+        go on telling our tags that there is nothing for them, against the hub that has something."""
+        pane = self.app.panes[key]
+        if not pane.worker.is_open or not self.app.hub_capabilities(key=key).get("own"):
+            return
+        if pane.hb_lock.acquire(timeout=5):
+            try:
+                self._send(key, pane, set())
+            finally:
+                self.told.pop(key, None)
+                pane.hb_lock.release()
 
     def view(self) -> list[dict]:
         """The tags nearby that are not ours, the nearest first. Called under the app's lock."""

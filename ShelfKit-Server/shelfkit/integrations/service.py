@@ -134,6 +134,7 @@ class Integrations:
             self.cfg["mqtt"] = new
             self._save()
             self._reconnect()
+        self._wake.set()
 
     def test_mqtt(self, changes: dict) -> str | None:
         cfg = self.mqtt_config(changes)
@@ -211,7 +212,7 @@ class Integrations:
             old.stop()
         self._topics.clear()                     # another broker, or it moved on meanwhile
         cfg = self.cfg["mqtt"]
-        if not cfg["enabled"] or mqtt.paho is None and self._connect is mqtt.Connection:
+        if not cfg["enabled"] or (not mqtt.available() and self._connect is mqtt.Connection):
             return
         p = cfg["prefix"]
         link = self._connect(
@@ -286,21 +287,33 @@ class Integrations:
         self._guard(self._catch_up)
         next_sync = next_step = 0.0
         while not self._stop.is_set():
-            self._wake.wait(1.0)
+            now = time.monotonic()
+            if self._inbox:
+                timeout = 0.0
+            elif self.pacer.has_pending():
+                timeout = 1.0
+            elif self.cfg["mqtt"]["enabled"] or self.cfg["hooks_out"]:
+                timeout = max(0.05, min(next_sync, next_step) - now)
+            else:
+                timeout = max(0.05, next_step - now)
+            if timeout > 0.0:
+                self._wake.wait(timeout)
             self._wake.clear()
             dirty = False
             while self._inbox and not self._stop.is_set():
                 dirty = True
                 item = self._inbox.popleft()
                 self._guard(self._handle, *item)
-            if dirty or time.monotonic() >= next_sync:
+            now = time.monotonic()
+            if dirty or now >= next_sync:
                 self._guard(self.watch_tags)
                 self._guard(self.sync)
-                next_sync = time.monotonic() + SYNC_S
-            if time.monotonic() >= next_step:
+                next_sync = now + SYNC_S
+            if now >= next_step:
                 self._guard(self.step_charts)
-                next_step = time.monotonic() + 60.0
-            self._guard(self.draw_due)
+                next_step = now + 60.0
+            if self.pacer.has_pending():
+                self._guard(self.draw_due)
 
     def _guard(self, fn, *args) -> None:
         try:
@@ -1067,7 +1080,7 @@ class Integrations:
         with self._lock:
             cfg, link = self.cfg, self.link
             m = {k: v for k, v in cfg["mqtt"].items() if k != "password"}
-            if mqtt.paho is None:
+            if not mqtt.available():
                 status, text = "missing", mqtt.MISSING
             elif not m["enabled"]:
                 status, text = "off", None

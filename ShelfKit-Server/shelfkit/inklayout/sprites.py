@@ -25,6 +25,8 @@ from __future__ import annotations
 
 import io
 import re
+import sys
+from array import array
 from pathlib import Path
 
 from PIL import Image
@@ -105,8 +107,21 @@ def parse_sprite(text: str, palette: dict[str, tuple]) -> Image.Image:
     return img
 
 
-def parse_png(data: bytes, palette: dict[str, tuple]) -> Image.Image:
-    """A PNG as an RGBA image in the display's colours (alpha is either 0 or 255)."""
+_ALPHA_128 = [0] * 128 + [255] * 128
+_PAL_CACHE: dict[tuple[tuple[int, int, int], ...], Image.Image] = {}
+
+
+def _palette_img(palette: dict[str, tuple]) -> Image.Image:
+    cols = tuple(tuple(rgb) for rgb in palette.values())
+    pal = _PAL_CACHE.get(cols)
+    if pal is None:
+        pal = Image.new("P", (1, 1))
+        pal.putpalette([c for rgb in cols for c in rgb] + list(cols[0]) * (256 - len(cols)))
+        _PAL_CACHE[cols] = pal
+    return pal
+
+
+def _open_png(data: bytes) -> Image.Image:
     try:
         with Image.open(io.BytesIO(data)) as opened:
             src = opened.convert("RGBA")
@@ -115,47 +130,45 @@ def parse_png(data: bytes, palette: dict[str, tuple]) -> Image.Image:
     if src.width > MAX_SIDE or src.height > MAX_SIDE:
         raise SpriteError(f"the picture is {src.width}x{src.height}; at most {MAX_SIDE} on a "
                           "side (scale it up with scale=\"2\" instead)")
-    out = Image.new("RGBA", src.size, (0, 0, 0, 0))
-    sp, op = src.load(), out.load()
-    cache: dict[tuple, tuple] = {}
-    for y in range(src.height):
-        for x in range(src.width):
-            r, g, b, a = sp[x, y]
-            if a < 128:
-                continue
-            rgb = cache.get((r, g, b))
-            if rgb is None:
-                rgb = cache[(r, g, b)] = tuple(_nearest((r, g, b), palette))
-            op[x, y] = (*rgb, 255)
-    return out
+    return src
+
+
+def parse_png(data: bytes, palette: dict[str, tuple]) -> Image.Image:
+    """A PNG as an RGBA image in the display's colours (alpha is either 0 or 255)."""
+    src = _open_png(data)
+    # per colour instead of per pixel. Not quantize(): that rounds a colour before it looks for the nearest
+    colours = array("I", src.tobytes())
+    inks = {}
+    for value in set(colours):
+        r, g, b, a = value.to_bytes(4, sys.byteorder)
+        ink = (*_nearest((r, g, b), palette), 255) if a >= 128 else (0, 0, 0, 0)
+        inks[value] = int.from_bytes(bytes(ink), sys.byteorder)
+    return Image.frombytes("RGBA", src.size, array("I", map(inks.__getitem__, colours)).tobytes())
 
 
 def fitted(assets: Assets | None, name: str, palette: dict[str, tuple], size: tuple[int, int], fit: str,
            dither: bool = False) -> Image.Image:
     """The picture scaled smoothly to a box and only then reduced to the display's colours.
     contain: all of it, the rest see-through. cover: the box filled, what sticks out is cut."""
-    pixels = load(assets, name, palette)                 # also says what is wrong with the file
-    if name.endswith(".png"):
-        with Image.open(io.BytesIO(assets.read(name))) as opened:
-            pixels = opened.convert("RGBA")
+    data = _read(assets, name)
+    pixels = _open_png(data) if name.endswith(".png") else _parse(name, data, palette)
     ratios = size[0] / pixels.width, size[1] / pixels.height
     k = max(ratios) if fit == "cover" else min(ratios)
     new = max(1, round(pixels.width * k)), max(1, round(pixels.height * k))
     pixels = pixels.convert("RGBa").resize(new, Image.LANCZOS).convert("RGBA")
     box = Image.new("RGBA", size, (0, 0, 0, 0))
     box.paste(pixels, ((size[0] - new[0]) // 2, (size[1] - new[1]) // 2))
-    solid = box.getchannel("A").point(lambda a: 255 if a >= 128 else 0)
+    solid = box.getchannel("A").point(_ALPHA_128)
     flat = Image.new("RGB", size, (255, 255, 255))
     flat.paste(box, (0, 0), box)
-    inks = Image.new("P", (1, 1))
-    inks.putpalette([c for rgb in palette.values() for c in rgb] + list(next(iter(palette.values()))) * (256 - len(palette)))
-    out = flat.quantize(palette=inks, dither=Image.Dither.FLOYDSTEINBERG if dither else Image.Dither.NONE).convert("RGBA")
+    out = flat.quantize(palette=_palette_img(palette),
+                        dither=Image.Dither.FLOYDSTEINBERG if dither else Image.Dither.NONE).convert("RGBA")
     out.putalpha(solid)
     return out
 
 
-def load(assets: Assets | None, name: str, palette: dict[str, tuple]) -> Image.Image:
-    """The sprite `name` from `assets`, in the display's colours. Raises SpriteError."""
+def _read(assets: Assets | None, name: str) -> bytes:
+    """The file `name`. Raises SpriteError."""
     if not NAME.match(name or ""):
         raise SpriteError(f"src=\"{name}\": the name of a .png or .sprite picture "
                           "(letters, digits, - _ . and no folders)")
@@ -167,6 +180,15 @@ def load(assets: Assets | None, name: str, palette: dict[str, tuple]) -> Image.I
         raise SpriteError(f"there is no picture {name!r}"
                           + (f"; there is {', '.join(have)}" if have else
                              ": add it to the template, or next to the app's layout.xml"))
+    return data
+
+
+def _parse(name: str, data: bytes, palette: dict[str, tuple]) -> Image.Image:
     if name.endswith(".sprite"):
         return parse_sprite(data.decode("utf-8", errors="replace"), palette)
     return parse_png(data, palette)
+
+
+def load(assets: Assets | None, name: str, palette: dict[str, tuple]) -> Image.Image:
+    """The sprite `name` from `assets`, in the display's colours. Raises SpriteError."""
+    return _parse(name, _read(assets, name), palette)

@@ -25,14 +25,25 @@ from dataclasses import dataclass
 from datetime import datetime
 from functools import lru_cache
 from pathlib import Path
-from typing import Iterable
+from typing import TYPE_CHECKING, Iterable
 
-from PIL import Image, ImageDraw, ImageFont
+if TYPE_CHECKING:
+    from PIL import Image, ImageDraw, ImageFont
 
 try:
     from . import displays
 except ImportError:                 # run as a standalone script
     import displays
+
+_PIL_LOADED = False
+
+
+def _ensure_pil() -> None:
+    global _PIL_LOADED, Image, ImageDraw, ImageFont
+    if not _PIL_LOADED:
+        from PIL import Image as _Image, ImageDraw as _ImageDraw, ImageFont as _ImageFont
+        Image, ImageDraw, ImageFont = _Image, _ImageDraw, _ImageFont
+        _PIL_LOADED = True
 
 WIDTH, HEIGHT = 152, 296
 MARGIN = 6
@@ -137,8 +148,10 @@ def board_meta(board_id: int | None, display: displays.DisplayPreset | None = No
 
 # ── Fonts and text helpers ────────────────────────────────────────────────────
 
+@lru_cache(maxsize=64)
 def font(size: int, mono: bool = False, bold: bool = True) -> ImageFont.ImageFont:
     """One of the bundled fonts, hinted. BASIC layout: whole-pixel advances, no kerning blur."""
+    _ensure_pil()
     return ImageFont.truetype(str(FONT_DIR / FONT_FILES[bool(mono), bool(bold)]), size,
                               layout_engine=ImageFont.Layout.BASIC)
 
@@ -156,6 +169,7 @@ BOLD_SIZES = {14: 13, 15: 17, 16: 17}   # Tahoma Bold has hairline strokes at 14
 @lru_cache(maxsize=64)
 def _font(size: int, mono: bool = False, bold: bool = True) -> ImageFont.ImageFont:
     """A font for the service label, the hub's panel and the stats frame."""
+    _ensure_pil()
     hero = mono and size >= HERO_SIZE
     size = max(size, MIN_SIZE)
     fnt = None
@@ -167,7 +181,10 @@ def _font(size: int, mono: bool = False, bold: bool = True) -> ImageFont.ImageFo
                                      size, layout_engine=ImageFont.Layout.BASIC)
         except OSError:
             pass
-    fnt = fnt or font(size, mono, bold)
+    if fnt is None:
+        # Separate instance from font() so setting shelfkit_label does not affect InkLayout/Canvas
+        fnt = ImageFont.truetype(str(FONT_DIR / FONT_FILES[bool(mono), bool(bold)]), size,
+                                 layout_engine=ImageFont.Layout.BASIC)
     fnt.shelfkit_label = True       # _width() and _text() keep its letters apart
     return fnt
 
@@ -309,26 +326,37 @@ def _draw_orbit(draw: ImageDraw.ImageDraw, cx: float, cy: float, rx: float, ry: 
                 arc_range: tuple[float, float] = (0.0, 360.0)) -> None:
     """Draw a crisp 1-bit rotated ellipse or arc (solid, or in even dashes)."""
     start_d, end_d = arc_range
+    a = math.radians(tilt_deg)
+    ca, sa = math.cos(a), math.sin(a)
+    cos, sin = math.cos, math.sin
+    deg2rad = math.pi / 180.0
     if dashed:                      # counted in pixels along the line, so every dash is as long
         path: list[tuple[int, int]] = []
         steps = int((rx + ry) * 12)
+        span = (end_d - start_d) / steps
         for i in range(steps + 1):
-            pt = _rot_ellipse_pt(cx, cy, rx, ry, tilt_deg, start_d + (end_d - start_d) * i / steps)
+            t = (start_d + span * i) * deg2rad
+            ex = rx * cos(t)
+            ey = ry * sin(t)
+            pt = (int(round(cx + ex * ca - ey * sa)), int(round(cy + ex * sa + ey * ca)))
             if path and pt == path[-1]:
                 continue
             # drop the corner of a staircase step: a line one pixel thin
             if len(path) > 1 and max(abs(pt[0] - path[-2][0]), abs(pt[1] - path[-2][1])) == 1:
                 path.pop()
             path.append(pt)
-        for i, pt in enumerate(path):
-            if i % 5 < 3:
-                draw.point(pt, fill=color)
+        pts = [pt for i, pt in enumerate(path) if i % 5 < 3]
+        if pts:
+            draw.point(pts, fill=color)
         return
     steps = max(48, int((rx + ry) * 1.4))
+    span = (end_d - start_d) / steps
     prev = None
     for i in range(steps + 1):
-        deg = start_d + (end_d - start_d) * i / steps
-        pt = _rot_ellipse_pt(cx, cy, rx, ry, tilt_deg, deg)
+        t = (start_d + span * i) * deg2rad
+        ex = rx * cos(t)
+        ey = ry * sin(t)
+        pt = (int(round(cx + ex * ca - ey * sa)), int(round(cy + ex * sa + ey * ca)))
         if prev is not None and prev != pt:
             draw.line([prev, pt], fill=color, width=width)
         prev = pt
@@ -337,17 +365,20 @@ def _draw_orbit(draw: ImageDraw.ImageDraw, cx: float, cy: float, rx: float, ry: 
 def _draw_circle_clipped_band(img: Image.Image, cx: int, cy: int, r: int,
                               y0: int, y1: int, color) -> None:
     """Fill a horizontal band [y0..y1] strictly inside circle (cx, cy, r)."""
-    px = img.load()
     w, h = img.size
+    d = ImageDraw.Draw(img)
     r2 = r * r
+    isqrt = math.isqrt
     for y in range(max(0, y0), min(h, y1 + 1)):
         dy = y - cy
         rem = r2 - dy * dy
         if rem <= 0:
             continue
-        dx = int(math.isqrt(rem))
-        for x in range(max(0, cx - dx), min(w, cx + dx + 1)):
-            px[x, y] = color
+        dx = isqrt(rem)
+        xa = max(0, cx - dx)
+        xb = min(w - 1, cx + dx)
+        if xa <= xb:
+            d.line([(xa, y), (xb, y)], fill=color)
 
 
 def _draw_planet_disk(img: Image.Image, draw: ImageDraw.ImageDraw,
@@ -1042,6 +1073,7 @@ def draw(
     rssi: int | None = None,
 ) -> Image.Image:
     """Render the service label at the exact pixel dimensions and palette of `display`."""
+    _ensure_pil()
     if isinstance(display, str):
         preset = displays.preset(display)
     elif display is not None:

@@ -8,9 +8,13 @@ server's progress, cancellation, and always-disconnect lifecycle around it.
 from __future__ import annotations
 
 import sys
+import time
 from pathlib import Path
 
 TOOLING = Path(__file__).resolve().parents[2] / "ShelfKit-Firmware" / "tooling"
+
+
+POWER_WAIT = 180         # seconds to wait for a restart of an erased chip that needs one
 
 
 def _load_tooling():
@@ -23,13 +27,38 @@ def _load_tooling():
     return client_mod, image_mod, protocol_mod, SerialTransport
 
 
+def _connect_erased(flasher, client, client_mod) -> bytes | None:
+    """Connect to a chip that was just erased. It keeps its old lock until a real reset or a power-up:
+    without a working RESET wire, wait for the owner to do that. None: stopped."""
+    deadline = time.monotonic() + POWER_WAIT
+    asked = False
+    while True:
+        try:
+            return client.connect()
+        except client_mod.DebugError as exc:            # still locked, or no power at the moment
+            if time.monotonic() >= deadline:
+                raise RuntimeError("The chip is erased, but it did not restart. Take its power away for a few "
+                                   f"seconds, then write the firmware again. ({exc})") from exc
+        if not asked:
+            asked = True
+            text = "Erased. Now take the board's power away for a few seconds and give it back"
+            flasher._step("connect", "running", text)
+            flasher._say(f"{text}: RESET did not restart it. This goes on by itself")
+        if flasher._cancel.is_set():
+            return None
+        client.hold_reset(0.5)
+
+
 def run_flash(flasher, port: str, file: Path | None, *, loader=_load_tooling, open_transport=None,
-              adapter: str = "RP2350") -> tuple[str, str | None]:
+              adapter: str = "RP2350", erase_locked: bool = False) -> tuple[str, str | None]:
     """Run one normal-unlock, page-based flash and return ``(result, error)``.
 
     ``open_transport()`` makes the transport; without it that is the RP2350's serial port.
     ``port`` and ``adapter`` only name the way in, for the messages. Without a ``file`` it only
-    connects, says what it found and lets the target run again: nothing is written."""
+    connects, says what it found and lets the target run again: nothing is written.
+
+    A chip with its original firmware is locked. That sets ``flasher.locked``, and only with
+    ``erase_locked`` is it erased completely first; the check never erases."""
     transport = None
     client = None
     try:
@@ -46,7 +75,26 @@ def run_flash(flasher, port: str, file: Path | None, *, loader=_load_tooling, op
             flasher._say(transport.note)
         client = client_mod.AxdbgClient(transport, timeout=5.0)
         flasher._advance("connect")
-        version = client.connect()
+        blank = False                   # erased a moment ago: nothing to read or erase first
+        try:
+            version = client.connect()
+        except client_mod.LockedError as exc:
+            flasher.locked = True
+            if file is None:
+                flasher._step("connect", "running", "The chip answers, and it is locked")
+                flasher._say(f"Locked: {exc}")
+                return "ok", None
+            if not erase_locked:
+                raise RuntimeError(f"Nothing was written: {exc}. It has to be erased completely first.") from exc
+            flasher._step("connect", "running", "Locked: erasing the whole chip")
+            flasher._say("The chip is locked: erasing it completely, the original firmware included")
+            client.erase_locked()
+            flasher.locked = False
+            blank = True
+            flasher._say("Erased, and the lock is gone")
+            version = _connect_erased(flasher, client, client_mod)
+            if version is None:
+                return "cancelled", None
         status = client.status()
         flasher._step("connect", "running",
                       f"AX8052 {version.hex()} · status {status[0]:02x}/{status[1]:02x}")
@@ -64,7 +112,8 @@ def run_flash(flasher, port: str, file: Path | None, *, loader=_load_tooling, op
         for index, page in enumerate(pages, 1):
             if flasher._cancel.is_set():
                 return "cancelled", None
-            preflight[page] = client.read_memory("code", page, p.FLASH_PAGE_SIZE)
+            preflight[page] = b"\xFF" * p.FLASH_PAGE_SIZE if blank else \
+                client.read_memory("code", page, p.FLASH_PAGE_SIZE)
             flasher._step("connect", "running", f"Preflight {index}/{len(pages)} pages")
 
         changed_pages = [
@@ -82,7 +131,8 @@ def run_flash(flasher, port: str, file: Path | None, *, loader=_load_tooling, op
             if flasher._cancel.is_set():
                 return "cancelled", None
             flasher._step("erase", "running", f"Page {index}/{len(changed_pages)} · 0x{page:04X}")
-            client.erase_page(page)
+            if not blank:
+                client.erase_page(page)
             if flasher._cancel.is_set():
                 return "cancelled", None
             page_image = expected[page:page + p.FLASH_PAGE_SIZE]

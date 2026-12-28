@@ -45,9 +45,7 @@ import base64
 import io
 from http import HTTPStatus
 
-from .. import displays, inklayout
-from ..inklayout import sprites
-from . import install
+from .. import displays
 from .screen import AppError
 
 _HEX = set("0123456789ABCDEF")
@@ -100,7 +98,8 @@ def handle_get(handler, path: str, query: dict) -> bool:
     q = {k: (v or [""])[0] for k, v in query.items()}
     if path == "/api/inkapps":
         base, local = handler.app.tag_page_base()
-        handler._json({"apps": host.apps(), "bindings": host.store.app_bindings(),
+        bindings = host.store.app_bindings()
+        handler._json({"apps": host.apps(bindings=bindings), "bindings": bindings,
                        "tags": _tags(handler.app), "grid": host.layout(),
                        "displays": displays.app_sizes(), "display_default": displays.DEFAULT_PRESET,
                        "phone_base": base, "phone_base_local": local})
@@ -153,17 +152,34 @@ def handle_get(handler, path: str, query: dict) -> bool:
     return True
 
 
-_INSTALL = {
-    "/api/inkapps/install/look": lambda host, b: install.look(host, *install.parse_link(b.get("url"))),
-    "/api/inkapps/install": lambda host, b: install.install(host, b.get("job"), str(b.get("app") or "")),
-    "/api/inkapps/update/check": lambda host, b: install.check_update(host, str(b.get("app") or "")),
-    "/api/inkapps/update": lambda host, b: install.update(host, b.get("job")),
-    "/api/inkapps/remove": lambda host, b: install.remove(host, str(b.get("app") or "")),
-}
+def _run_install(path: str, host, body: dict):
+    from . import install
+    dispatch = {
+        "/api/inkapps/install/look": lambda h, b: install.look(h, *install.parse_link(b.get("url"))),
+        "/api/inkapps/install": lambda h, b: install.install(h, b.get("job"), str(b.get("app") or "")),
+        "/api/inkapps/update/check": lambda h, b: install.check_update(h, str(b.get("app") or "")),
+        "/api/inkapps/update": lambda h, b: install.update(h, b.get("job")),
+        "/api/inkapps/remove": lambda h, b: install.remove(h, str(b.get("app") or "")),
+    }
+    try:
+        return dispatch[path](host, body)
+    except (install.InstallError, AppError) as exc:
+        return {"ok": False, "error": str(exc)}
+
+
+_INSTALL_PATHS = frozenset((
+    "/api/inkapps/install/look",
+    "/api/inkapps/install",
+    "/api/inkapps/update/check",
+    "/api/inkapps/update",
+    "/api/inkapps/remove",
+))
 
 
 def handle_post(handler, path: str, body: dict) -> bool:
     if path == "/api/layout/render":
+        from .. import inklayout
+        from ..inklayout import sprites
         # <image src> needs an app's folder; files: its unsaved .sprite texts, from the editor
         assets = None
         host = _host(handler) if body.get("app") else None
@@ -212,11 +228,8 @@ def handle_post(handler, path: str, body: dict) -> bool:
     if path == "/api/inkapps/create":
         handler._json(host.create(body, dry_run=bool(body.get("dry_run"))))
         return True
-    if path in _INSTALL:
-        try:
-            handler._json(_INSTALL[path](host, body))
-        except (install.InstallError, AppError) as exc:
-            handler._json({"ok": False, "error": str(exc)})
+    if path in _INSTALL_PATHS:
+        handler._json(_run_install(path, host, body))
         return True
 
     tag = _hex(body.get("tag"))

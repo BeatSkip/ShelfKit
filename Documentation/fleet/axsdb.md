@@ -45,8 +45,8 @@ A Raspberry Pi can be the adapter itself, on header pins 29-39 by default (BCM 1
 the calibration page. Wiring table, commands, speed estimates and limits:
 [Without the adapter](../../ShelfKit-Firmware/telescopes/axsdb/README.md#without-the-adapter-raspberry-pi-gpio).
 
-**Status: never run on a real Raspberry Pi with a real target.** Tested on a simulated target only.
-Whether the AX8052 accepts Linux's slow, uneven clock is not known.
+**Status: works.** On 2026-12-28 a Raspberry Pi 3B erased a locked board, wrote Galileo and read all of it back without an error,
+at about 2.5 s to read a page and 4.5 s to write and check one. Other Pi models are not tried yet.
 
 ## Flashing
 
@@ -64,8 +64,8 @@ python ShelfKit-Firmware/tooling/axsdb.py --port COM16 info
 python ShelfKit-Firmware/tooling/axsdb.py --port COM16 dump --space code --addr 0 --len 0x10000 --out dump.bin
 ```
 
-The normal 64-bit debug key defaults to eight `FF` bytes. There is no lock bypass, bulk erase, or
-secure erase command in the Python host; the low-level firmware will clock arbitrary supplied bytes,
+The normal 64-bit debug key defaults to eight `FF` bytes. There is no lock bypass, and the command line has
+no secure erase; the server's GPIO method erases a locked chip before it writes (`client.erase_locked`); the low-level firmware will clock arbitrary supplied bytes,
 so these restrictions are a host enforcement boundary, not a firmware firewall. Page erase and word
 programming use the vendor's normal `NVKEY 41 → 78`
 flash-unlock sequence. The factory calibration page at `0xFC00..0xFFFF` is protected unless

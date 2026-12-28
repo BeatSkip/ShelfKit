@@ -7,11 +7,9 @@ A path is a list of keys and positions, ["sensors", 0, "temp"]; [] is the whole 
 from __future__ import annotations
 
 import json
-import urllib.error
-import urllib.request
 from urllib.parse import urlparse
 
-from .homeassistant import _NoRedirect, SourceError
+from .homeassistant import SourceError, _no_redirect_cls
 
 MAX_BYTES = 2_000_000
 MAX_CHOICES = 300
@@ -121,10 +119,13 @@ def choices(value, lists: bool = False) -> list[dict]:
 
 def fetch_url(url: str, token: str | None = None, timeout: float = 15.0):
     """GET, as JSON or text. A redirect is followed only when there is no token to give away."""
+    import urllib.error
+    import urllib.request
+
     headers = {"Accept": "application/json, text/plain;q=0.9, */*;q=0.1", "User-Agent": "ShelfKit"}
     if token:
         headers["Authorization"] = f"Bearer {token}"
-    handlers = [urllib.request.ProxyHandler({})] + ([_NoRedirect] if token else [])
+    handlers = [urllib.request.ProxyHandler({})] + ([_no_redirect_cls()] if token else [])
     try:
         with urllib.request.build_opener(*handlers).open(
                 urllib.request.Request(url, headers=headers), timeout=timeout) as response:

@@ -71,6 +71,7 @@ long-lived poll connection per browser tab. The API is small and boring:
     POST /api/tags/<hex>/wipe      wipe the tag's flash and reset it into a new id
     POST /api/tags/<hex>/interval  {"seconds": 300}  idle check-in interval, stored on the tag
     POST /api/tags/<hex>/rail      {"mode": "hold"|"off"}  power mode: NFC tap or battery saver
+    POST /api/pane/<key>/visit     {"on": true|false}  10 minutes on the channel of new tags, then back
     POST /api/tags/<hex>/radio     {"profile": 0..6, "band": "eu"|"us"}  the radio profile the tag keeps (no band: its own)
     POST /api/radio/move           {"profile": 0..6, "band": ...}  queue that profile for every tag that takes it
     POST /api/tags/<hex>/nfc       {}  queue writing <phone address>/tag/<ID> to the tag's NFC chip
@@ -82,6 +83,8 @@ long-lived poll connection per browser tab. The API is small and boring:
     POST /api/tags/add             {"id": "3F2A"}: a tag nearby that isn't ours yet is ours.
                                    "lock": true also locks it to us, if its firmware can
     POST /api/tags/ignore          {"id": "3F2A"}: a tag nearby is somebody else's: don't ask
+    POST /api/tags/release         {"id", "released": true}: another ShelfKit runs this tag now; our hubs
+                                   stop answering it, we keep its name and history. false = take it back
     POST /api/tags/<id>/lock       {"code": true}: a key exchange; the tag shows a code
     POST /api/tags/<id>/lock/code  {"match": true}: the code is the same on both screens
     POST /api/tags/<id>/unlock     open to every ShelfKit again
@@ -106,6 +109,8 @@ shelfkit-server.py passes 0.0.0.0 by default so the LAN can reach the page.
 from __future__ import annotations
 
 import base64
+import gzip
+import hashlib
 import json
 import mimetypes
 import re
@@ -118,14 +123,52 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 from . import hub_types
 from .app import App
-from .inkservices import phone as inkphone
-from .inkservices import web as inkweb
-from .inkservices import develop as inkdev
-from .ai import web as aiweb
-from .templates import web as tplweb
-from .integrations import web as intweb
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
+# Static asset cache: name -> ((mtime_ns, size), raw, gz_or_none, etag, content_type).
+# Invalidated automatically whenever the file's (st_mtime_ns, st_size) changes on disk.
+_ASSET_CACHE: dict[str, tuple[tuple[int, int], bytes, bytes | None, str, str]] = {}
+_ASSET_LOCK = threading.Lock()
+_COMPRESSIBLE_TYPES = ("application/json", "text/", "application/javascript")
+_GZIP_MIN_BYTES = 512
+
+
+def _etag_matches(header: str | None, etag: str) -> bool:
+    if not header:
+        return False
+    for part in header.split(","):
+        token = part.strip()
+        if token == "*":
+            return True
+        if token.startswith("W/"):
+            token = token[2:].strip()
+        if token == etag:
+            return True
+    return False
+
+
+def _load_asset(name: str) -> tuple[bytes, bytes | None, str, str]:
+    """Read, ETag, and pre-compress a static asset once per (mtime_ns, size)."""
+    path = STATIC_DIR / name
+    stat = path.stat()
+    stamp = (stat.st_mtime_ns, stat.st_size)
+    with _ASSET_LOCK:
+        hit = _ASSET_CACHE.get(name)
+        if hit is not None and hit[0] == stamp:
+            return hit[1], hit[2], hit[3], hit[4]
+    raw = path.read_bytes()
+    content_type = mimetypes.guess_type(name)[0] or "application/octet-stream"
+    if content_type.startswith("text/") or content_type == "application/javascript":
+        content_type += "; charset=utf-8"
+    etag = f'"{hashlib.sha256(raw).hexdigest()[:16]}"'
+    gz = None
+    if len(raw) >= _GZIP_MIN_BYTES and content_type.startswith(_COMPRESSIBLE_TYPES):
+        compressed = gzip.compress(raw, compresslevel=6)
+        if len(compressed) < len(raw):
+            gz = compressed
+    with _ASSET_LOCK:
+        _ASSET_CACHE[name] = (stamp, raw, gz, etag, content_type)
+    return raw, gz, etag, content_type
 # Only these are served, so a request path can never escape STATIC_DIR.
 ASSETS = {
     "/": "index.html",
@@ -157,19 +200,51 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt: str, *args) -> None:  # noqa: A003 - base class name
         """Silence the access log: the UI polls several times a second."""
 
-    def _send(self, status: int, body: bytes, content_type: str, cache: str = "no-store") -> None:
+    def _accepts_gzip(self) -> bool:
+        return "gzip" in (self.headers.get("Accept-Encoding") or "").lower()
+
+    def _send(self, status: int, body: bytes, content_type: str, cache: str = "no-store",
+              etag: str | None = None, pre_gz: bytes | None = None) -> None:
+        compressible = content_type.startswith(_COMPRESSIBLE_TYPES)
+        use_gz = False
+        out = body
+        if compressible and self._accepts_gzip():
+            if pre_gz is not None:
+                out = pre_gz
+                use_gz = True
+            elif len(body) >= _GZIP_MIN_BYTES:
+                compressed = gzip.compress(body, compresslevel=4)
+                if len(compressed) < len(body):
+                    out = compressed
+                    use_gz = True
         self.send_response(status)
         self.send_header("Content-Type", content_type)
-        self.send_header("Content-Length", str(len(body)))
-        # The UI is local and always freshly loaded; no-store keeps a stale page
-        # from talking to a newer API after a restart. Preview PNGs opt out: they
-        # are addressed by a hash of their inputs.
+        self.send_header("Content-Length", str(len(out)))
+        if use_gz:
+            self.send_header("Content-Encoding", "gzip")
+        if compressible:
+            self.send_header("Vary", "Accept-Encoding")
+        if etag is not None:
+            self.send_header("ETag", etag)
+        # Dynamic API responses use no-store; static assets use no-cache + ETag so a
+        # reload revalidates cheaply (304) and still picks up changes after a restart.
+        # Preview PNGs opt in to max-age + immutable: their token is a content hash.
         self.send_header("Cache-Control", cache)
         self.end_headers()
-        self.wfile.write(body)
+        self.wfile.write(out)
+
+    def _send_304(self, etag: str, cache: str = "no-cache", vary: bool = False) -> None:
+        self.send_response(HTTPStatus.NOT_MODIFIED)
+        self.send_header("ETag", etag)
+        self.send_header("Cache-Control", cache)
+        if vary:
+            self.send_header("Vary", "Accept-Encoding")
+        self.send_header("Content-Length", "0")
+        self.end_headers()
 
     def _json(self, payload: dict, status: int = HTTPStatus.OK) -> None:
-        self._send(status, json.dumps(payload).encode("utf-8"), "application/json")
+        raw = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+        self._send(status, raw, "application/json")
 
     def _error(self, message: str, status: int = HTTPStatus.BAD_REQUEST) -> None:
         self._json({"error": message}, status)
@@ -228,24 +303,45 @@ class Handler(BaseHTTPRequestHandler):
         path = unquote(url.path)
         query = parse_qs(url.query)
 
-        if inkphone.handle_get(self, path, url.query):   # /tag/<ID>: what an NFC tap opens
-            return None
+        if path.startswith(("/tag/", "/t/")):            # /tag/<ID>: what an NFC tap opens
+            self.app.wait_services()
+            from .inkservices import phone as inkphone
+            if inkphone.handle_get(self, path, url.query):
+                return None
         if path in ASSETS:
             return self._serve_asset(ASSETS[path])
-        if inkweb.handle_get(self, path, query):      # /api/inkapps*, /api/layout/*
-            return None
-        if inkdev.handle_get(self, path, query) or aiweb.handle_get(self, path, query):
-            return None   # /api/dev/* (Develop screen), /api/ai (Settings › AI services)
-        if intweb.handle_get(self, path, query):      # /api/integrations*
-            return None
-        if tplweb.handle_get(self, path, query):      # /api/templates*
-            return None
+        if path == "/api/inkapps" or path.startswith(("/api/inkapps/", "/api/layout/")):
+            if path.startswith("/api/inkapps"):
+                self.app.wait_services()
+            from .inkservices import web as inkweb
+            if inkweb.handle_get(self, path, query):
+                return None
+        if path.startswith("/api/dev/"):
+            self.app.wait_services()
+            from .inkservices import develop as inkdev
+            if inkdev.handle_get(self, path, query):
+                return None
+        if path == "/api/ai" or path.startswith("/api/ai/"):
+            from .ai import web as aiweb
+            if aiweb.handle_get(self, path, query):
+                return None
+        if path == "/api/integrations" or path.startswith("/api/integrations/"):
+            self.app.wait_services()
+            from .integrations import web as intweb
+            if intweb.handle_get(self, path, query):
+                return None
+        if path == "/api/templates" or path.startswith("/api/templates/"):
+            self.app.wait_services()
+            from .templates import web as tplweb
+            if tplweb.handle_get(self, path, query):
+                return None
         if path == "/api/keys/recovery":
             if not self._is_local_admin():
                 return self._error("only on the computer ShelfKit runs on", HTTPStatus.FORBIDDEN)
             return self._json({"code": self.app.tagkeys.show_recovery()})
         if path == "/api/state":
-            return self._json(self.app.state())
+            raw, gz, _ver = self.app.state_encoded()
+            return self._send(HTTPStatus.OK, raw, "application/json", pre_gz=gz)
         if path == "/api/hub-display":
             return self._json(self.app.hubdisp.info())
         if path == "/api/hubs/types":
@@ -327,7 +423,22 @@ class Handler(BaseHTTPRequestHandler):
                 event_cursor = int((query.get("e") or ["0"])[0])
             except ValueError:
                 event_cursor = 0
-            return self._json(self.app.poll(cursors, event_cursor))
+            state_version = None
+            v_raw = (query.get("v") or [""])[0].strip()
+            if v_raw:
+                try:
+                    state_version = int(v_raw)
+                except ValueError:
+                    state_version = None
+            wait_s = 0.0
+            w_raw = (query.get("wait") or [""])[0].strip()
+            if w_raw:
+                try:
+                    wait_s = max(0.0, min(5.0, float(w_raw)))
+                except ValueError:
+                    wait_s = 0.0
+            raw, gz = self.app.poll_encoded(cursors, event_cursor, state_version=state_version, wait=wait_s)
+            return self._send(HTTPStatus.OK, raw, "application/json", pre_gz=gz)
         if path == "/api/preview.png":
             return self._serve_preview(
                 (query.get("t") or [""])[0], (query.get("kind") or ["device"])[0]
@@ -394,25 +505,48 @@ class Handler(BaseHTTPRequestHandler):
         if not self._under_base():
             return None
         path = unquote(urlparse(self.path).path)
-        if inkphone.handle_post(self, path):   # tag page forms: urlencoded, own origin check
-            return None
+        if path.startswith(("/tag/", "/t/")):   # tag page forms: urlencoded, own origin check
+            self.app.wait_services()
+            from .inkservices import phone as inkphone
+            if inkphone.handle_post(self, path):
+                return None
         # A page on another site can POST here too (a plain form needs no permission), and
         # this server drives serial ports and runs the flasher. Browsers always say which
         # site a POST came from, so refuse one that is not this page.
         origin = self.headers.get("Origin")
         if origin and urlparse(origin).netloc != self.headers.get("Host"):
             return self._error("cross-site request refused", HTTPStatus.FORBIDDEN)
-        if intweb.handle_hook(self, path):            # /hook/<token>
-            return None
+        if path.startswith("/hook/"):            # /hook/<token>
+            self.app.wait_services()
+            from .integrations import web as intweb
+            if intweb.handle_hook(self, path):
+                return None
         body = self._body()
-        if inkweb.handle_post(self, path, body):      # /api/inkapps*, /api/layout/*
-            return None
-        if inkdev.handle_post(self, path, body) or aiweb.handle_post(self, path, body):
-            return None
-        if intweb.handle_post(self, path, body):      # /api/integrations*
-            return None
-        if tplweb.handle_post(self, path, body):      # /api/templates*
-            return None
+        if path.startswith(("/api/inkapps/", "/api/layout/")):
+            if path.startswith("/api/inkapps/"):
+                self.app.wait_services()
+            from .inkservices import web as inkweb
+            if inkweb.handle_post(self, path, body):
+                return None
+        if path.startswith("/api/dev/"):
+            self.app.wait_services()
+            from .inkservices import develop as inkdev
+            if inkdev.handle_post(self, path, body):
+                return None
+        if path.startswith("/api/ai/"):
+            from .ai import web as aiweb
+            if aiweb.handle_post(self, path, body):
+                return None
+        if path.startswith("/api/integrations/"):
+            self.app.wait_services()
+            from .integrations import web as intweb
+            if intweb.handle_post(self, path, body):
+                return None
+        if path.startswith("/api/templates/"):
+            self.app.wait_services()
+            from .templates import web as tplweb
+            if tplweb.handle_post(self, path, body):
+                return None
         parts = [part for part in path.split("/") if part]
         # every endpoint is /api/<something>
         if not parts or parts[0] != "api":
@@ -498,6 +632,14 @@ class Handler(BaseHTTPRequestHandler):
                 if result["ok"] and body.get("lock") and self.app.tagkeys.supported(addr):
                     result = {**self.app.tagkeys.queue(addr), "id": result["id"]}
                 return self._json({**result, "state": self.app.state()},
+                                  HTTPStatus.OK if result["ok"] else HTTPStatus.BAD_REQUEST)
+            if parts == ["api", "tags", "release"]:
+                try:
+                    addr = int(str(body.get("id")), 16)
+                except ValueError:
+                    return self._error("id is a tag's 4-digit hex id")
+                result = self.app.own.release(addr, body.get("released") is not False)
+                return self._json({"result": result, "state": self.app.state()},
                                   HTTPStatus.OK if result["ok"] else HTTPStatus.BAD_REQUEST)
             if parts == ["api", "tags", "ignore"]:
                 try:
@@ -590,9 +732,13 @@ class Handler(BaseHTTPRequestHandler):
                 except ValueError:
                     return self._error(f"bad tag id {parts[2]}")
                 result = self.app.queue_tag_radio(addr, body.get("profile"), body.get("band"))
+                if result.get("ok"):
+                    self.app.channels.by_hand(addr, int(body["profile"]))
                 return self._json({"result": result, "state": self.app.state()})
             if parts == ["api", "radio", "move"]:
                 result = self.app.queue_radio_all(body.get("profile"), body.get("band"))
+                for hex_id in result["queued"]:
+                    self.app.channels.by_hand(int(hex_id, 16), int(body["profile"]))
                 return self._json({"result": result, "state": self.app.state()})
             if len(parts) == 4 and parts[1] == "tags" and parts[3] == "rail":
                 try:
@@ -684,6 +830,9 @@ class Handler(BaseHTTPRequestHandler):
             return self._pane_result(self.app.rename_hub(key, str(body.get("label") or "")))
         elif action == "radio":
             return self._pane_result(self.app.set_hub_radio(key, body))
+        elif action == "visit":
+            channels = self.app.channels
+            return self._pane_result(channels.end_visit(key) if body.get("on") is False else channels.visit(key))
         elif action == "clear":
             self.app.clear_pane(key)
         elif action == "heartbeat":
@@ -717,22 +866,25 @@ class Handler(BaseHTTPRequestHandler):
         keeps working across a restart, which is what makes Fleet thumbnails
         permanent.
         """
-        body = self.app.bitmap_png(token, "original" if kind == "original" else "device")
+        norm = "original" if kind == "original" else "device"
+        etag = f'"{token}-{norm}"' if token else None
+        cache = "max-age=3600, immutable"
+        if etag and _etag_matches(self.headers.get("If-None-Match"), etag):
+            return self._send_304(etag, cache=cache)
+        body = self.app.bitmap_png(token, norm)
         if body is None:
             return self._error("that preview has expired - render it again", HTTPStatus.NOT_FOUND)
         # The token is a hash of the render inputs, so this document never changes.
-        self._send(HTTPStatus.OK, body, "image/png", cache="max-age=3600, immutable")
+        self._send(HTTPStatus.OK, body, "image/png", cache=cache, etag=etag)
 
     def _serve_asset(self, name: str) -> None:
-        path = STATIC_DIR / name
         try:
-            body = path.read_bytes()
+            raw, gz, etag, content_type = _load_asset(name)
         except OSError as exc:
             return self._error(f"cannot read {name}: {exc}", HTTPStatus.INTERNAL_SERVER_ERROR)
-        content_type = mimetypes.guess_type(name)[0] or "application/octet-stream"
-        if content_type.startswith("text/") or content_type == "application/javascript":
-            content_type += "; charset=utf-8"
-        self._send(HTTPStatus.OK, body, content_type)
+        if _etag_matches(self.headers.get("If-None-Match"), etag):
+            return self._send_304(etag, cache="no-cache", vary=True)
+        self._send(HTTPStatus.OK, raw, content_type, cache="no-cache", etag=etag, pre_gz=gz)
 
 
 def parse_cursors(value: str) -> dict[str, str]:
@@ -799,6 +951,7 @@ def make_server(app: App, host: str = "127.0.0.1", port: int = 8765, base_path: 
     handler = type("ShelfKitHandler", (Handler,), {"app": app, "base_path": base_path})
     server = QuietServer((host, port), handler)
     server.daemon_threads = True
+    app.long_poll = True
     # where the tag pages are, unless Settings names the address phones use (a proxy)
     bound, real_port = server.server_address[:2]
     shown = lan_address() if bound in ("0.0.0.0", "::", "") else bound

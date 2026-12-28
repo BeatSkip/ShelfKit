@@ -14,8 +14,8 @@
 | **Release file** | `shelfkit-galileo-latest.hex` (application only; `shelfkit-galileo-us-latest.hex` from a `--band us` build) |
 | **Flash with** | `python ShelfKit-Firmware/tooling/axsem-flasher.py Release/shelfkit-galileo-latest.hex -p COM3`, or the server's Flash button / MCP `shelfkit_flash_serial` |
 | **Talks to** | Europa, Callisto: the tags on its band and profile |
-| **Status** | **In service** on COM3 and COM4 (fw 1.2.0-91), 460800 baud negotiated by the server (DMA0 UART RX) |
-| **Units** | Galileo (one) |
+| **Status** | **In service** (fw 1.3.0-97 on two of the three), 460800 baud negotiated by the server (DMA0 UART RX) |
+| **Units** | Three: one on the PC (COM4, 1.3.0-97), one on the Raspberry Pi's serial pins (1.3.0-97), and Galileo-1 (1.2.0-91), moving from the PC to the Pi's USB |
 | **Skill / deep docs** | `axsem-expert` skill; [`probes/galileo/README.md`](../../ShelfKit-Firmware/probes/galileo/README.md) (host protocol, banner flags, memory) |
 
 Connecting one over USB, on a Raspberry Pi's pins or over Wi-Fi: [Connecting a hub](../hub/README.md).

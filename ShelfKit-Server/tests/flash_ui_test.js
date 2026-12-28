@@ -38,4 +38,6 @@ const html = fs.readFileSync(path.join(staticDir, "index.html"), "utf8");
 assert.match(html, /name="flash-method" value="rp2350"/);
 assert.match(html, /RP2350 AXSDB/);
 assert.match(html, /id="flash-method-gpio" hidden/);
+assert.match(html, /id="flash-method-debugger"/);
+assert.match(source, /flash-method-debugger"\)\.hidden = !flash\.axsdb\.offered/);
 console.log("Flash UI method tests passed.");

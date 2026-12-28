@@ -19,7 +19,6 @@ import re
 from datetime import date, datetime
 
 from .. import series
-from ..inklayout import icons
 from ..inklayout.expr import MISSING, NOW_FILTERS, ExprError, evaluate
 
 TYPES = ("text", "number", "date", "bool", "choice", "list", "calc", "rule")
@@ -173,8 +172,10 @@ def _look(label: str, raw: dict) -> dict:
     color, icon = str(raw.get("color") or "black"), str(raw.get("icon") or "")
     if color not in COLOURS:
         raise TemplateError(f"{label}: a colour is one of {', '.join(COLOURS)}")
-    if icon and icon not in icons.ICONS:
-        raise TemplateError(f"{label}: there is no icon {icon!r}")
+    if icon:
+        from ..inklayout import icons
+        if icon not in icons.ICONS:
+            raise TemplateError(f"{label}: there is no icon {icon!r}")
     return {"text": str(raw.get("text") or "").strip()[:80], "color": color, "icon": icon}
 
 

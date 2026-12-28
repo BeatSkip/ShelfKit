@@ -83,6 +83,13 @@ static uint8_t own_known(void)
     return 0;
 }
 
+/* asked by shelflink.c before it answers a tag's DATA */
+uint8_t hub_owns(uint16_t src)
+{
+    own_who = src;
+    return !own_only || own_known();
+}
+
 static uint8_t __xdata rx_other;       /* set by on_rx() for log_rx() */
 
 static void log_rx(const struct sl_rx __xdata *rx)
@@ -866,16 +873,13 @@ static void on_done(const struct sl_done __xdata *done)
 
 static void on_rx(const struct sl_rx __xdata *rx)
 {
-    if (own_only) {
-        own_who = rx->src;
-        if (!own_known()) {
-            if (rx->type == SL_T_POLL) {
-                rx_other = 1;           /* somebody else's tag: tell the host, not the air */
-                log_rx(rx);
-                rx_other = 0;
-            }
-            return;
+    if (!hub_owns(rx->src)) {
+        if (rx->type == SL_T_POLL) {
+            rx_other = 1;               /* somebody else's tag: tell the host, not the air */
+            log_rx(rx);
+            rx_other = 0;
         }
+        return;
     }
     if (rx->type == SL_T_POLL) {
         uint8_t i;

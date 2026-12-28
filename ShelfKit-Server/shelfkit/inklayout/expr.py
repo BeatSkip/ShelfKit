@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import re
 from datetime import date, datetime
+from functools import lru_cache
 
 
 class _Missing:
@@ -49,7 +50,8 @@ _TOKEN = re.compile(r"""
     )""", re.X)
 
 
-def _tokens(src: str) -> list[tuple[str, str]]:
+@lru_cache(maxsize=512)
+def _tokens(src: str) -> tuple[tuple[str, str], ...]:
     out, pos = [], 0
     src = src.strip()
     while pos < len(src):
@@ -61,7 +63,7 @@ def _tokens(src: str) -> list[tuple[str, str]]:
         pos = m.end()
         while pos < len(src) and src[pos].isspace():
             pos += 1
-    return out
+    return tuple(out)
 
 
 def _as_time(value):
@@ -363,6 +365,8 @@ _BRACES = re.compile(r"\{\{((?:(?!\}\}).)*)\}\}", re.S)
 def interpolate(text: str, ctx: dict, missing: list[str] | None = None):
     """Fill every {{ expr }} in text. A value that is exactly one {{ expr }} keeps its
     type (a list for each=, a number for value=); otherwise the result is text."""
+    if "{{" not in text:
+        return text
     missing = missing if missing is not None else []
     whole = _BRACES.fullmatch(text.strip())
     if whole:

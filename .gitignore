@@ -42,3 +42,8 @@ Resources/new-style.png
 
 # Virtual environment made by start.sh / start.cmd
 .venv/
+
+# Compiled native libraries and Cargo build artifacts (built by CI / native/build.py)
+ShelfKit-Server/native/bin/
+ShelfKit-Server/native/target/
+ShelfKit-Server/native/.cache/

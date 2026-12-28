@@ -452,7 +452,7 @@ window.renderFleetDiag = renderFleetDiag;
 window.fleetShown = fleetShown;
 
 setInterval(() => {
-  if (screen === "diagnostics" && diagMode === "fleet") refreshFleetDiag(true);
+  if (!document.hidden && screen === "diagnostics" && diagMode === "fleet") refreshFleetDiag(true);
 }, 60000);
 
 if (screen === "diagnostics" && diagMode === "fleet") fleetShown();

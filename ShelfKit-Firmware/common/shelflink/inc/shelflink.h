@@ -131,6 +131,12 @@ struct sl_done {
 
 typedef void (*sl_done_handler)(const struct sl_done __xdata *done);
 
+#ifdef SL_HUB_OWN
+/* A hub's own: 0 = this tag is somebody else's, so its DATA gets no ACK. Two hubs that ACK at the
+ * same moment drown each other, and the tag keeps sending the same frame. */
+uint8_t hub_owns(uint16_t src);
+#endif
+
 /* Brings the radio up in always-listening mode and sets the local address.
  * Returns an AXRADIO_ERR_* value (0 = ok, AXRADIO_ERR_NOCHIP = radio not found). */
 uint8_t sl_init(uint16_t node_id, uint8_t net_id, sl_rx_handler on_rx, sl_done_handler on_done);

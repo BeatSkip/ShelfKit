@@ -39,17 +39,17 @@ import uuid
 from collections import deque
 from datetime import datetime
 from pathlib import Path
-from typing import Callable
-
-from PIL import Image
+from typing import TYPE_CHECKING, Callable
 
 from .. import displays, series, server_status
+
+if TYPE_CHECKING:
+    from PIL import Image
 from .appstore import AppStore, app_db_path
-from . import scaffold
 from .loader import INKAPPS_DIR, LoadedApp, load_app, load_apps
 from .screen import AppError, LayoutError, draw_screen, screen_orientation
 from . import appsettings
-from .sdk import HISTORY, ORIENTATIONS, InkApp, TagContext, http_json, page_blocks, pick_layout
+from .sdk import HISTORY, ORIENTATIONS, InkApp, TagContext, clear_layout_cache, http_json, page_blocks, pick_layout
 
 LOG_LINES = 200
 _DAY_WORDS = re.compile(r"\|\s*(?:days|ago|relative)\b")
@@ -99,6 +99,7 @@ class AppHost:
     def reload(self) -> dict[str, LoadedApp]:
         """Import every app afresh (picks up edits). Stores stay open. Disabled apps
         are listed but not imported."""
+        clear_layout_cache()
         loaded = load_apps(self.root, disabled=self._disabled())
         with self._lock:
             self.loaded = loaded
@@ -110,13 +111,17 @@ class AppHost:
                 self._log(item.id, f"load failed: {item.error}")
         return loaded
 
-    def apps(self) -> list[dict]:
+    def apps(self, bindings: list[dict] | None = None) -> list[dict]:
         bound: dict[str, list[str]] = {}
-        for b in self.store.app_bindings():
+        for b in (self.store.app_bindings() if bindings is None else bindings):
             bound.setdefault(b["app_id"], []).append(b["hex_id"])
-        off = self._disabled()
-        installed = self.store.setting(INSTALLED_KEY, {}) or {}
-        sources = self.store.setting(SOURCES_KEY, {}) or {}
+        all_settings = self.store.settings()
+        off = all_settings.get(DISABLED_KEY) or {}
+        installed = all_settings.get(INSTALLED_KEY) or {}
+        sources = all_settings.get(SOURCES_KEY) or {}
+        orientations = all_settings.get(ORIENT_KEY) or {}
+        sets_all = all_settings.get(SETS_KEY) or {}
+        presets = [displays.preset(d["id"]) for d in displays.app_sizes()]
         out = []
         for item in self.loaded.values():
             entry = (item.app.describe() if item.app else
@@ -126,29 +131,35 @@ class AppHost:
             if item.disabled:                    # not imported: what it was when disabled
                 entry.update({k: v for k, v in (off.get(item.id) or {}).items()
                               if k in ("title", "description", "icon")})
-            entry.update(error=item.error, tags=bound.get(item.id, []),
-                         sets=[live for s in self._sets(item.id)
-                               if len(live := [t for t in s["tags"] if t in bound.get(item.id, [])]) > 1],
+            item_tags = bound.get(item.id, [])
+            item_orient = orientations.get(item.id)
+            raw_sets = sets_all.get(item.id) or []
+            entry.update(error=item.error, tags=item_tags,
+                         sets=[live for s in raw_sets
+                               if len(live := [t for t in s["tags"] if t in item_tags]) > 1],
                          disabled=item.disabled, installed_at=installed.get(item.id),
                          source={k: v for k, v in sources[item.id].items() if k != "files"}
                          if item.id in sources else None,
-                         orientation_set=self._orientations().get(item.id),
+                         orientation_set=item_orient,
                          orientation_app=(screen_orientation(item.app) if item.app else "portrait"),
-                         screen_orientation=(screen_orientation(item.app, self._orientations()
-                                                                .get(item.id))
+                         screen_orientation=(screen_orientation(item.app, item_orient)
                                              if item.app else "portrait"),
-                         screens=self._screens(item.app) if item.app else [])
+                         screens=self._screens(item.app, item_orient or "", presets) if item.app else [])
             out.append(entry)
         return out
 
-    def _screens(self, app: InkApp) -> list[dict]:
-        """Per panel: how the app sits on it and which layout file it is drawn from."""
+    def _screens(self, app: InkApp, chosen_orient: str | None = None, presets=None) -> list[dict]:
+        """Per panel: how the app sits on it and which layout file it is drawn from.
+        chosen_orient: the owner's choice, "" for none; None = look it up."""
         out = []
-        for p in map(displays.preset, (d["id"] for d in displays.app_sizes())):
+        orient = (self._orientations().get(app.id) if chosen_orient is None else chosen_orient) or app.orientation
+        if presets is None:
+            presets = [displays.preset(d["id"]) for d in displays.app_sizes()]
+        for p in presets:
             path = app.layout_path(p) if app.render_fn is None else None
             out.append({"display": p.id, "layout": path.name if path else None,
                         "own": bool(path and path.name != app.layout),
-                        "orientation": screen_orientation(app, self._orientation(app), p)})
+                        "orientation": screen_orientation(app, orient, p, layout_path=path)})
         return out
 
     # ── the screen's orientation, per app ─────────────────────────────────────
@@ -281,6 +292,7 @@ class AppHost:
     def create(self, spec: dict, dry_run: bool = False) -> dict:
         """The New app wizard: write inkapps/<id>/ and load it. With dry_run, only
         return the files it would write (the wizard's review step)."""
+        from . import scaffold
         try:
             files = scaffold.files(spec)
         except scaffold.SpecError as exc:
@@ -925,14 +937,14 @@ class AppHost:
             if (self._orientation(app) or "").endswith("-flipped"):
                 image = image.rotate(180)        # the tag hangs the other way up
             image = preview.turn_for_panel(image, tag.display)
-            self.image_dir.mkdir(parents=True, exist_ok=True)
-            path = self.image_dir / f"{hex_id}.png"
-            image.save(path, format="PNG")
-            rendered = preview.render(path, "stretch", "threshold", tag.display.id)
-            digest = hashlib.sha1(rendered.bw + rendered.red).hexdigest()
+            bw, red = preview.render_planes(image, "stretch", "threshold", tag.display)
+            digest = hashlib.sha1(bw + red).hexdigest()
             if not force and digest == binding.get("last_hash"):
                 return {"ok": True, "pushed": False, "skipped": "identical"}
 
+            self.image_dir.mkdir(parents=True, exist_ok=True)
+            path = self.image_dir / f"{hex_id}.png"
+            image.save(path, format="PNG")
             queued = self.enqueue("image", int(hex_id, 16), f"app {app_id}",
                                   path=str(path), fit="stretch", dither="threshold",
                                   source="app")

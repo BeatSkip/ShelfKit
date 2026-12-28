@@ -8,8 +8,82 @@ constants mirror `common/shelflink/inc/shelfmsg.h` and
 
 from __future__ import annotations
 
+import threading
 import zlib
 from pathlib import Path
+
+CORE_ABI = 1             # ABI_VERSION in native/core/src/lib.rs
+_CORE_UNSET = object()
+_core_lib = _CORE_UNSET
+
+
+def _core():
+    """Return configured ctypes handle for shelfkit_core, or None if unavailable."""
+    global _core_lib
+    if _core_lib is not _CORE_UNSET:
+        return _core_lib
+    try:
+        from . import native
+    except ImportError:
+        _core_lib = None
+        return None
+    lib = native.load("shelfkit_core", CORE_ABI)
+    if lib is None:
+        _core_lib = None
+        return None
+    import ctypes
+
+    class _SkMarkers(ctypes.Structure):
+        _fields_ = [
+            ("has_board", ctypes.c_uint8),
+            ("board_id", ctypes.c_uint8),
+            ("has_fw", ctypes.c_uint8),
+            ("major", ctypes.c_uint8),
+            ("minor", ctypes.c_uint8),
+            ("patch", ctypes.c_uint8),
+            ("build", ctypes.c_uint16),
+        ]
+
+    lib._SkMarkers = _SkMarkers
+    lib.sk_crc16.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.c_uint16]
+    lib.sk_crc16.restype = ctypes.c_uint16
+    lib.sk_scan_markers.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.POINTER(_SkMarkers)]
+    lib.sk_scan_markers.restype = ctypes.c_int32
+    lib.sk_hex_to_binary.argtypes = [
+        ctypes.c_char_p, ctypes.c_size_t, ctypes.c_uint32, ctypes.c_uint32,
+        ctypes.c_char_p, ctypes.c_size_t, ctypes.POINTER(ctypes.c_size_t),
+    ]
+    lib.sk_hex_to_binary.restype = ctypes.c_int32
+    lib.sk_load_hex_image.argtypes = [
+        ctypes.c_char_p, ctypes.c_size_t, ctypes.c_char_p, ctypes.c_size_t,
+        ctypes.POINTER(ctypes.c_uint32), ctypes.POINTER(ctypes.c_size_t),
+    ]
+    lib.sk_load_hex_image.restype = ctypes.c_int32
+    lib.sk_inspect_hex.argtypes = [
+        ctypes.c_char_p, ctypes.c_size_t, ctypes.POINTER(_SkMarkers), ctypes.POINTER(ctypes.c_uint8),
+    ]
+    lib.sk_inspect_hex.restype = ctypes.c_int32
+    _core_lib = lib
+    return lib
+
+
+def _reset_native() -> None:
+    """Reset cached native handle (for comparison tests)."""
+    global _core_lib
+    _core_lib = _CORE_UNSET
+
+
+def _make_crc16_table() -> tuple[int, ...]:
+    out = []
+    for i in range(256):
+        c = i << 8
+        for _ in range(8):
+            c = ((c << 1) ^ 0x1021) & 0xFFFF if c & 0x8000 else (c << 1) & 0xFFFF
+        out.append(c)
+    return tuple(out)
+
+
+_CRC16_TABLE = _make_crc16_table()
 
 # shelfmsg.h: firmware transfer opcodes and the payload layout
 SM_OP_FW_BEGIN = 4
@@ -45,13 +119,22 @@ class ImageError(ValueError):
     """The file is not something the tag can accept."""
 
 
+def crc16_py(data: bytes, crc: int = 0xFFFF) -> int:
+    """Pure-Python table-driven CRC-16/CCITT, poly 0x1021, MSB first."""
+    table = _CRC16_TABLE
+    crc &= 0xFFFF
+    for byte in data:
+        crc = ((crc << 8) & 0xFFFF) ^ table[(crc >> 8) ^ byte]
+    return crc
+
+
 def crc16(data: bytes, crc: int = 0xFFFF) -> int:
     """CRC-16/CCITT, poly 0x1021, MSB first - shelfota.c ota_crc16()."""
-    for byte in data:
-        crc ^= byte << 8
-        for _ in range(8):
-            crc = ((crc << 1) ^ 0x1021) & 0xFFFF if crc & 0x8000 else (crc << 1) & 0xFFFF
-    return crc
+    lib = _core()
+    if lib is not None:
+        raw = bytes(data) if not isinstance(data, bytes) else data
+        return int(lib.sk_crc16(raw, len(raw), crc & 0xFFFF))
+    return crc16_py(data, crc)
 
 
 def crc32(data: bytes) -> int:
@@ -98,6 +181,18 @@ def _span(cells: dict[int, int], start: int, end: int) -> bytes:
     return bytes(cells.get(addr, 0xFF) for addr in range(start, end + 1))
 
 
+def hex_to_binary_py(text: str, max_addr: int = AX8052_FLASH_END, base_addr: int = 0) -> bytes:
+    """Pure-Python Intel HEX -> flat binary image from `base_addr`."""
+    cells = parse_hex(text)
+    highest, lowest = max(cells), min(cells)
+    if highest >= max_addr:
+        size = "64 KB" if max_addr == AX8052_FLASH_END else f"{max_addr // 1024} KB"
+        raise ImageError(f"address 0x{highest:04X} is outside the {size} flash")
+    if lowest < base_addr:
+        raise ImageError(f"address 0x{lowest:04X} is below the image base 0x{base_addr:04X}")
+    return _span(cells, base_addr, highest)
+
+
 def hex_to_binary(text: str, max_addr: int = AX8052_FLASH_END, base_addr: int = 0) -> bytes:
     """Intel HEX -> one binary image from `base_addr` (address 0: an AX8052 image).
 
@@ -107,14 +202,17 @@ def hex_to_binary(text: str, max_addr: int = AX8052_FLASH_END, base_addr: int = 
     reads as, and the value programming leaves untouched. Data below `base_addr`
     or at/above `max_addr` is refused.
     """
-    cells = parse_hex(text)
-    highest, lowest = max(cells), min(cells)
-    if highest >= max_addr:
-        size = "64 KB" if max_addr == AX8052_FLASH_END else f"{max_addr // 1024} KB"
-        raise ImageError(f"address 0x{highest:04X} is outside the {size} flash")
-    if lowest < base_addr:
-        raise ImageError(f"address 0x{lowest:04X} is below the image base 0x{base_addr:04X}")
-    return _span(cells, base_addr, highest)
+    lib = _core()
+    if lib is not None and 0 <= base_addr < max_addr <= 0xFFFFFFFF:
+        import ctypes
+
+        raw = text.encode("ascii", "replace")
+        cap = min(max_addr - base_addr, ARM_FLASH_END)
+        buf, size = ctypes.create_string_buffer(cap), ctypes.c_size_t(0)
+        if lib.sk_hex_to_binary(raw, len(raw), base_addr, max_addr, buf, cap, ctypes.byref(size)) == 0:
+            return buf.raw[:size.value]
+    # also for a file the library refused: the reason to show is worded here
+    return hex_to_binary_py(text, max_addr, base_addr)
 
 
 def _le32(data: bytes, offset: int) -> int:
@@ -148,16 +246,22 @@ def load_image_at(path: Path) -> tuple[bytes, int]:
     if not path.is_file():
         raise ImageError(f"{path} is not a file")
     try:
-        if path.suffix.lower() in (".hex", ".ihx"):
-            text = path.read_text(encoding="ascii", errors="replace")
-        else:
-            raw = path.read_bytes()
-            if _is_arm(raw):
-                full = len(raw) >= 8 and _le32(raw, 4) < GANYMEDE_APP_BASE
-                return raw, 0 if full else GANYMEDE_APP_BASE
-            return raw, 0
+        raw = path.read_bytes()
     except OSError as exc:
         raise ImageError(f"cannot read {path}: {exc}")
+    if path.suffix.lower() not in (".hex", ".ihx"):
+        if _is_arm(raw):
+            full = len(raw) >= 8 and _le32(raw, 4) < GANYMEDE_APP_BASE
+            return raw, 0 if full else GANYMEDE_APP_BASE
+        return raw, 0
+    lib = _core()
+    if lib is not None:
+        import ctypes
+
+        buf, base, size = ctypes.create_string_buffer(ARM_FLASH_END), ctypes.c_uint32(0), ctypes.c_size_t(0)
+        if lib.sk_load_hex_image(raw, len(raw), buf, ARM_FLASH_END, ctypes.byref(base), ctypes.byref(size)) == 0:
+            return buf.raw[:size.value], base.value
+    text = raw.decode("ascii", "replace")       # also for a file the library refused: see above
     cells = parse_hex(text)
     lowest, highest = min(cells), max(cells)
     if lowest < ARM_FLASH_END and _is_arm(_span(cells, lowest, min(highest, ARM_FLASH_END - 1))):
@@ -199,24 +303,72 @@ def build_info(image: bytes) -> dict | None:
     return None
 
 
-_info_cache: dict[str, tuple[float, dict | None]] = {}
+_info_cache: dict[str, tuple[tuple[int, int], dict | None]] = {}
+
+
+def _markers_to_info(markers) -> dict | None:
+    if not markers.has_fw:
+        return None
+    version = f"{markers.major}.{markers.minor}.{markers.patch}"
+    build = int(markers.build)
+    return {"version": version, "build": build, "text": f"{version}-{build}"}
+
+
+def _inspect_file(path: Path) -> tuple[int | None, dict | None]:
+    """Read both (board_id, build_info) from a .hex/.bin in one pass."""
+    lib = _core()
+    if lib is not None:
+        import ctypes
+
+        try:
+            raw = path.read_bytes()
+        except OSError:
+            return None, None
+        markers = lib._SkMarkers()
+        if path.suffix.lower() in (".hex", ".ihx"):
+            valid = ctypes.c_uint8(0)
+            rc = lib.sk_inspect_hex(raw, len(raw), ctypes.byref(markers), ctypes.byref(valid))
+            if rc == 0:
+                board = int(markers.board_id) if markers.has_board else None
+                info = _markers_to_info(markers) if valid.value else None
+                return board, info
+        else:
+            rc = lib.sk_scan_markers(raw, len(raw), ctypes.byref(markers))
+            if rc == 0:
+                board = int(markers.board_id) if markers.has_board else None
+                info = _markers_to_info(markers)
+                return board, info
+    try:
+        img = load_image(path)
+        return board_info(img), build_info(img)
+    except ImageError:
+        pass
+    # not a 64 KB AX8052 / 256 KB ARM image (e.g. RP2350 at 0x10000000): scan data records
+    try:
+        data = bytearray()
+        for line in path.read_text(encoding="ascii", errors="replace").splitlines():
+            if line.startswith(":") and len(line) >= 11 and line[7:9] == "00":
+                data += bytes.fromhex(line[9:9 + 2 * int(line[1:3], 16)])
+        return board_info(bytes(data)), None
+    except (OSError, ValueError):
+        return None, None
 
 
 def file_info(path: Path) -> dict | None:
     """build_info() of a .hex/.bin on disk, cached until the file changes."""
     path = Path(path)
     try:
-        mtime = path.stat().st_mtime
+        stat = path.stat()
     except OSError:
         return None
-    hit = _info_cache.get(str(path))
-    if hit and hit[0] == mtime:
+    stamp = (stat.st_mtime_ns, stat.st_size)
+    key = str(path)
+    hit = _info_cache.get(key)
+    if hit is not None and hit[0] == stamp:
         return hit[1]
-    try:
-        info = build_info(load_image(path))
-    except ImageError:
-        info = None
-    _info_cache[str(path)] = (mtime, info)
+    board, info = _inspect_file(path)
+    _info_cache[key] = (stamp, info)
+    _board_cache[key] = (stamp, board)
     return info
 
 
@@ -297,22 +449,33 @@ def board_info(image: bytes) -> int | None:
     return None
 
 
+_board_cache: dict[str, tuple[tuple[int, int], int | None]] = {}
+
+
 def file_board(path: Path) -> int | None:
-    """board_info() of a .hex/.bin on disk (None if it has no marker or does not load)."""
+    """board_info() of a .hex/.bin on disk (None if it has no marker or does not load), cached until
+    the file changes: the page asks for every file several times a second, and reading one takes
+    a third of a second on a Raspberry Pi."""
     path = Path(path)
     try:
-        return board_info(load_image(path))
-    except ImageError:
-        pass
-    # not a 64 KB AX8052 image (an RP2350 one sits at 0x10000000): scan the data records
-    try:
-        data = bytearray()
-        for line in path.read_text(encoding="ascii", errors="replace").splitlines():
-            if line.startswith(":") and len(line) >= 11 and line[7:9] == "00":
-                data += bytes.fromhex(line[9:9 + 2 * int(line[1:3], 16)])
-        return board_info(bytes(data))
-    except (OSError, ValueError):
+        stat = path.stat()
+    except OSError:
         return None
+    stamp = (stat.st_mtime_ns, stat.st_size)
+    hit = _board_cache.get(str(path))
+    if hit is None or hit[0] != stamp:
+        hit = _board_cache[str(path)] = (stamp, _read_board(path))
+    return hit[1]
+
+
+def _read_board(path: Path) -> int | None:
+    board, info = _inspect_file(path)
+    try:
+        stat = path.stat()
+        _info_cache[str(path)] = ((stat.st_mtime_ns, stat.st_size), info)
+    except OSError:
+        pass
+    return board
 
 
 def check_board(image: bytes, tag_board: int | None) -> str | None:
@@ -384,3 +547,28 @@ def frames(image: bytes, chunk: int = SM_FW_CHUNK):
         yield (bytes([SM_OP_FW_CHUNK, offset & 0xFF, offset >> 8])
                + image[offset:offset + chunk])
     yield bytes([SM_OP_FW_END])
+
+
+_ready_lock = threading.Lock()
+_ready: dict[tuple[str, int], tuple[tuple[int, int], tuple[bytes, int, list[bytes]]]] = {}
+
+
+def prepare(path: Path, chunk: int) -> tuple[bytes, int, list[bytes]]:
+    """check_image() and the frames of the transfer: (image, entry, payloads). The last two are kept
+    until their file changes, so an update that waits for its tag is ready when the tag checks in:
+    reading a file then took a Raspberry Pi 0.6 s of the 2 s a tag listens."""
+    path = Path(path)
+    with _ready_lock:
+        try:
+            stat = path.stat()
+        except OSError:
+            stat = None                 # check_image() says what is wrong
+        key, stamp = (str(path), chunk), (stat.st_mtime_ns, stat.st_size) if stat else (0, 0)
+        hit = _ready.pop(key, None)
+        if hit is None or hit[0] != stamp:
+            image, entry = check_image(path)
+            hit = (stamp, (image, entry, list(frames(image, chunk))))
+        _ready[key] = hit
+        while len(_ready) > 2:
+            del _ready[next(iter(_ready))]
+        return hit[1]

@@ -1,0 +1,9 @@
+[package]
+name = "shelfkit_draw"
+version = "0.1.0"
+edition = "2021"
+description = "The ECO encoder of shelfkit/eco.py, in Rust"
+
+[lib]
+name = "shelfkit_draw"
+crate-type = ["cdylib"]

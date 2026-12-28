@@ -18,7 +18,7 @@
     "../../common/shelflink",
     "../../common/shelflink/inc"
   ],
-  "defines": ["SHELF_BOARD_ID=SHELF_BOARD_MARINER"],
+  "defines": ["SL_HUB_OWN", "SHELF_BOARD_ID=SHELF_BOARD_MARINER"],
   "libraries": [],
   "build": {
     "output_dir": "build",

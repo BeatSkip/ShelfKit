@@ -13,6 +13,7 @@ import json
 import sys
 import tempfile
 import threading
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -106,6 +107,25 @@ def test_filter(tmp: Path) -> None:
     hub.own.discard(MINE)
     hub.poll(MINE, 0x11)
     check("a hub that lost one of ours is put right", wait_for(lambda: hub.only and hub.own == {MINE}, 8), hub.own)
+
+    app.tagkeys.keys[MINE] = bytes(16)
+    check("a locked tag can't be handed over", not app.own.release(MINE)["ok"] and MINE in hub.own)
+    app.tagkeys.keys.clear()
+    check("a tag handed over is no longer answered", app.own.release(MINE)["ok"]
+          and wait_for(lambda: hub.only and hub.own == set(), 8) and not hub.poll(MINE, 0x11), hub.own)
+    time.sleep(0.5)
+    check("and is left alone, but not forgotten", hub.own == set() and MINE in app.tags
+          and app.state()["released"] == ["0100"] and MINE not in app.own.others)
+    check("also after a restart", own_tags.OwnTags(app).wanted() == set())
+    app.own.release(MINE, False)
+    check("taken back, it is answered again", wait_for(lambda: hub.only and hub.own == {MINE}, 8), hub.own)
+    check("a tag that isn't ours can't be handed over", not app.own.release(THEIRS)["ok"])
+
+    app.set_hub_enabled("a", False)
+    check("a disabled hub is told to answer nobody", hub.only and hub.own == set(), hub.written[-3:])
+    app.set_hub_enabled("a", True)
+    hub.say(hub.banner)
+    check("an enabled one gets the list again", wait_for(lambda: hub.only and hub.own == {MINE}, 12), hub.own)
 
     app.set_prefs({"own_only": False})
     check("switched off: everybody is answered", wait_for(lambda: not hub.only, 8))

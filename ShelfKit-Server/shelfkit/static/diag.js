@@ -1045,10 +1045,10 @@ $("inspector-diag").addEventListener("click", () => {
 });
 
 setInterval(() => {
-  if (screen === "diagnostics" && diagMode === "tag" && !diag.drag) refreshDiag();
+  if (!document.hidden && screen === "diagnostics" && diagMode === "tag" && !diag.drag) refreshDiag();
 }, 30000);
 setInterval(() => {
-  if (screen === "diagnostics" && diagMode === "tag") refreshDiagExtras();
+  if (!document.hidden && screen === "diagnostics" && diagMode === "tag") refreshDiagExtras();
 }, 60000);
 
 if (screen === "diagnostics") {

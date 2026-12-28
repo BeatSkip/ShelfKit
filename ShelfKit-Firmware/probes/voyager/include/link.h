@@ -28,6 +28,7 @@ struct link {
     link_rx_fn on_rx;
     link_done_fn on_done;
     void *user;
+    bool (*owns)(struct link *l, uint16_t src);     /* NULL, or false: no ACK for this tag's DATA */
 
     uint8_t state, attempts, seq;
     uint16_t req_dst;

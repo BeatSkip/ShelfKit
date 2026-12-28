@@ -8,9 +8,11 @@ console window without opening extra browser tabs.
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import signal
+import struct
 import subprocess
 import sys
 import time
@@ -21,7 +23,31 @@ from . import updates            # now, not when it is needed: a new version may
 RESTART_EXIT_CODE = 42
 SUPERVISED_ENV = "SHELFKIT_SUPERVISED"
 FAST_CRASH_S = 3.0
-RESPAWN_DELAY_S = 0.3
+RESPAWN_DELAY_S = 0.05
+
+# In-memory cache of syntax-verified (mtime_ns, size) per file path.
+_SYNTAX_CACHE: dict[str, tuple[int, int]] = {}
+_PYC_MAGIC = importlib.util.MAGIC_NUMBER
+
+
+def _pyc_matches(path: Path, st: os.stat_result, now: float) -> bool:
+    """True if a fresh timestamp-based .pyc for this exact file proves valid syntax."""
+    if now - st.st_mtime < 2.0:
+        return False
+    try:
+        pyc = Path(importlib.util.cache_from_source(str(path)))
+        with pyc.open("rb") as fh:
+            hdr = fh.read(16)
+    except OSError:
+        return False
+    if len(hdr) != 16 or hdr[:4] != _PYC_MAGIC:
+        return False
+    bitfield, pyc_mtime, pyc_size = struct.unpack("<III", hdr[4:16])
+    return (
+        bitfield == 0
+        and pyc_mtime == (int(st.st_mtime) & 0xFFFFFFFF)
+        and pyc_size == (st.st_size & 0xFFFFFFFF)
+    )
 
 
 def status_path(server_dir: Path) -> Path:
@@ -36,7 +62,12 @@ def consume_supervised_env() -> bool:
 
 
 def check_syntax(server_dir: Path) -> list[str]:
-    """In-memory syntax check of shelfkit-server.py and shelfkit/**/*.py (writes no .pyc)."""
+    """In-memory syntax check of shelfkit-server.py and shelfkit/**/*.py (writes no .pyc).
+
+    Skips recompiling untouched files already verified in this process or backed by a
+    matching timestamp-based .pyc older than 2 s, while always compiling modified or
+    uncached files.
+    """
     errors: list[str] = []
     targets: list[Path] = []
     entry = server_dir / "shelfkit-server.py"
@@ -48,11 +79,22 @@ def check_syntax(server_dir: Path) -> list[str]:
             if "__pycache__" in py.parts:
                 continue
             targets.append(py)
+    now = time.time()
     for path in targets:
+        key = str(path)
         try:
+            st = path.stat()
+            stamp = (st.st_mtime_ns, st.st_size)
+            if _SYNTAX_CACHE.get(key) == stamp:
+                continue
+            if _pyc_matches(path, st, now):
+                _SYNTAX_CACHE[key] = stamp
+                continue
             source = path.read_bytes()
-            compile(source, str(path), "exec")
+            compile(source, key, "exec")
+            _SYNTAX_CACHE[key] = stamp
         except (SyntaxError, ValueError, OSError) as exc:
+            _SYNTAX_CACHE.pop(key, None)
             errors.append(f"{path.name}: {exc}")
     return errors
 

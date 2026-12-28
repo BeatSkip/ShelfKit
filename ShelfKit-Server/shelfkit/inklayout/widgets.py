@@ -19,6 +19,7 @@ from . import icons
 
 BAR_H = {"round": 12, "segments": 12, "steps": 24, "battery": 16, "knob": 14, "ticks": 12}    # natural heights
 SS = 4                              # how much larger a shape is drawn first
+_THRESH_128 = [0] * 128 + [255] * 128
 GAUGE_TYPES = {"half": (180, 180), "arc": (135, 270), "ring": (270, 360)}    # start, sweep in degrees
 GAUGE_STYLES = ("solid", "round", "segments", "ticks", "dots", "needle")
 BAR_STYLES = ("solid", "round", "segments", "steps", "battery", "knob", "ticks")
@@ -32,24 +33,53 @@ class Pen:
         self.x0, self.y0 = rect[0], rect[1]
         self.w, self.h = max(1, rect[2] - rect[0]), max(1, rect[3] - rect[1])
 
+    def _clamp_box(self, bounds) -> tuple[int, int, int, int] | None:
+        """Clamp floating panel-coordinate bounds (bx0, by0, bx1, by1) to integer panel pixels."""
+        ix0 = max(self.x0, math.floor(bounds[0]) - 1)
+        iy0 = max(self.y0, math.floor(bounds[1]) - 1)
+        ix1 = min(self.x0 + self.w, math.ceil(bounds[2]) + 1)
+        iy1 = min(self.y0 + self.h, math.ceil(bounds[3]) + 1)
+        if ix1 <= ix0 or iy1 <= iy0:
+            return None
+        return ix0, iy0, ix1, iy1
+
     def mask(self, draw_it) -> Image.Image:
         """draw_it(draw, at): `at` turns panel coordinates into those of the large drawing."""
         big = Image.new("L", (self.w * SS, self.h * SS))
         d = ImageDraw.Draw(big)
-        draw_it(d, lambda x, y: ((x - self.x0) * SS, (y - self.y0) * SS))
-        return big.resize((self.w, self.h), Image.BOX).point(lambda v: 255 if v >= 128 else 0)
+        x0, y0 = self.x0, self.y0
+        draw_it(d, lambda x, y: ((x - x0) * SS, (y - y0) * SS))
+        return big.resize((self.w, self.h), Image.BOX).point(_THRESH_128)
 
-    def paint(self, mask, spec) -> None:
+    def paint_box(self, draw_it, spec, bounds) -> None:
+        """Draw and paint a shape strictly inside `bounds` (panel coords) without allocating a
+        full-widget 4x canvas. Exact integer-aligned 4x4 BOX blocks produce identical pixels."""
+        if spec is None:
+            return
+        box = self._clamp_box(bounds)
+        if box is None:
+            return
+        ix0, iy0, ix1, iy1 = box
+        bw, bh = ix1 - ix0, iy1 - iy0
+        big = Image.new("L", (bw * SS, bh * SS))
+        d = ImageDraw.Draw(big)
+        draw_it(d, lambda x, y: ((x - ix0) * SS, (y - iy0) * SS))
+        m = big.resize((bw, bh), Image.BOX).point(_THRESH_128)
+        self.paint(m, spec, (ix0 - self.x0, iy0 - self.y0))
+
+    def paint(self, mask, spec, offset: tuple[int, int] = (0, 0)) -> None:
         """spec: ("solid", colour) or ("pattern", name, colour), as _Ctx.fill_spec() gives it."""
         if spec is None or mask is None:
             return
-        where = (self.x0 - self.ox, self.y0 - self.oy)
+        dx, dy = offset
+        wx = self.x0 + dx - self.ox
+        wy = self.y0 + dy - self.oy
+        mw, mh = mask.size
         if spec[0] == "solid":
-            self.img.paste(Image.new("RGB", (self.w, self.h), spec[1]), where, mask)
+            self.img.paste(spec[1], (wx, wy, wx + mw, wy + mh), mask)
             return
-        layer = self.img.crop((*where, where[0] + self.w, where[1] + self.h))
-        E._fill(layer, self.x0, self.y0, (self.x0, self.y0, self.x0 + self.w, self.y0 + self.h), spec)
-        self.img.paste(layer, where, mask)
+        pat = E._pattern_mask(spec[1], self.x0 + dx, self.y0 + dy, mw, mh).convert("L")
+        self.img.paste(spec[2], (wx, wy, wx + mw, wy + mh), ImageChops.darker(mask, pat))
 
 
 def _choice(node, ctx, attr: str, allowed, default: str) -> str:
@@ -186,19 +216,37 @@ def gauge(node, ctx, img, ox: int, oy: int, inner) -> None:
     at = lambda f, rad: (cx + math.cos(angle(f)) * rad, cy + math.sin(angle(f)) * rad)     # noqa: E731
     line = 1 if r < 45 else 1.5 if r < 80 else 2.5 if r < 160 else 3.5
 
+    def band_pts(outer: float, inside: float, a: float, b: float):
+        steps = max(2, int(abs(b - a) * sweep / 2))
+        path = [a + (b - a) * i / steps for i in range(steps + 1)]
+        return [at(f, outer) for f in path] + [at(f, inside) for f in reversed(path)]
+
     def band(outer: float, inside: float, a: float, b: float):
         """A stretch of a ring, as a mask."""
-        def go(d, p):
-            steps = max(2, int(abs(b - a) * sweep / 2))
-            path = [a + (b - a) * i / steps for i in range(steps + 1)]
-            d.polygon([p(*at(f, outer)) for f in path] + [p(*at(f, inside)) for f in reversed(path)], fill=255)
-        return pen.mask(go) if b > a else None
+        if b <= a:
+            return None
+        pts = band_pts(outer, inside, a, b)
+        return pen.mask(lambda d, p: d.polygon([p(*q) for q in pts], fill=255))
+
+    def paint_band(outer: float, inside: float, a: float, b: float, spec) -> None:
+        if b <= a or spec is None:
+            return
+        pts = band_pts(outer, inside, a, b)
+        xs = [q[0] for q in pts]
+        ys = [q[1] for q in pts]
+        pen.paint_box(lambda d, p: d.polygon([p(*q) for q in pts], fill=255), spec,
+                      (min(xs), min(ys), max(xs), max(ys)))
 
     def dot(f: float, rad: float, size: float):
         def go(d, p):
             x, y = at(f, rad)
             d.ellipse((*p(x - size, y - size), *p(x + size, y + size)), fill=255)
         return go
+
+    def paint_dot(f: float, rad: float, size: float, spec) -> None:
+        x, y = at(f, rad)
+        pen.paint_box(lambda d, p: d.ellipse((*p(x - size, y - size), *p(x + size, y + size)), fill=255),
+                      spec, (x - size, y - size, x + size, y + size))
 
     def both(*parts):
         out = None
@@ -211,7 +259,7 @@ def gauge(node, ctx, img, ox: int, oy: int, inner) -> None:
     zone_w = max(2, round(r * 0.045)) if zones and style != "solid" else 0
     outer = r - 0.25 - (zone_w + max(1.5, r * 0.02) if zone_w else 0)
     for a, b in zones if zone_w else ():
-        pen.paint(band(r - 0.25, r - zone_w - 0.25, a, b), ("solid", red))
+        paint_band(r - 0.25, r - zone_w - 0.25, a, b, ("solid", red))
     inside = outer - thick
     middle = outer - thick / 2
 
@@ -237,7 +285,7 @@ def gauge(node, ctx, img, ox: int, oy: int, inner) -> None:
             pen.paint(both(band(outer, inside, 0, frac), pen.mask(dot(0, middle, half)),
                            pen.mask(dot(frac, middle, half))), fill)
         elif not empty:
-            pen.paint(pen.mask(dot(0, middle, half)), fill)
+            paint_dot(0, middle, half, fill)
     elif style in ("segments", "ticks", "dots"):
         n = ctx.integer(node, "segments", {"segments": 10, "ticks": 31, "dots": 15}[style] if kind != "ring"
                         else {"segments": 12, "ticks": 48, "dots": 20}[style], 2, 120)
@@ -248,12 +296,12 @@ def gauge(node, ctx, img, ox: int, oy: int, inner) -> None:
             if style == "segments":
                 gap = max(2.0, r * 0.05) / length / 2
                 a, b = i / n + (gap if i or kind == "ring" else 0), (i + 1) / n - (gap if i < n - 1 or kind == "ring" else 0)
-                cell = band(outer, inside, a, b)
                 if on:
-                    pen.paint(cell, fill)
+                    paint_band(outer, inside, a, b, fill)
                 elif track:
-                    pen.paint(cell, track)
+                    paint_band(outer, inside, a, b, track)
                 else:
+                    cell = band(outer, inside, a, b)
                     edge = max(1.0, line * 0.8)
                     slim = edge / length * outer / middle
                     pen.paint(ImageChops.subtract(cell, band(outer - edge, inside + edge, a + slim, b - slim)), ("solid", ink))
@@ -261,34 +309,34 @@ def gauge(node, ctx, img, ox: int, oy: int, inner) -> None:
             f = i / n if kind == "ring" else i / (n - 1)
             if style == "dots":
                 size = thick / 2 if on else max(0.9, thick * 0.2)
-                pen.paint(pen.mask(dot(f, middle, size)), fill if on else (track or ("solid", ink)))
+                paint_dot(f, middle, size, fill if on else (track or ("solid", ink)))
             else:
                 wide = max(1.2, length / n * 0.42) if on else max(0.9, length / n * 0.16)
                 here = f if kind == "ring" else min(1 - wide / 2 / length, max(wide / 2 / length, f))
                 a, b = here - wide / 2 / length, here + wide / 2 / length
-                pen.paint(band(outer, inside if on else outer - thick * 0.45, a, b),
-                          fill if on else (track or ("solid", ink)))
+                paint_band(outer, inside if on else outer - thick * 0.45, a, b,
+                           fill if on else (track or ("solid", ink)))
     else:                                      # needle
         n = ctx.integer(node, "segments", 10, 2, 60)
         length = r * math.radians(sweep)
         t = max(1.0, line)
-        pen.paint(band(outer, outer - t, 0, 1), ("solid", ink))
+        paint_band(outer, outer - t, 0, 1, ("solid", ink))
         for i in range(n + (0 if kind == "ring" else 1)):
             big = i % (n // 2 or 1) == 0
             wide = (t * 1.5 if big else t * 0.9) / length
             f = min(1 - wide / 2, max(wide / 2, i / n)) if kind != "ring" else i / n
-            pen.paint(band(outer, outer - thick * (1.15 if big else 0.7), f - wide / 2, f + wide / 2), ("solid", ink))
+            paint_band(outer, outer - thick * (1.15 if big else 0.7), f - wide / 2, f + wide / 2, ("solid", ink))
         if not empty:
             tip, a = at(frac, outer - thick * 1.35), angle(frac)
             base = max(1.6, r * 0.055)
             side, tail = (-math.sin(a) * base, math.cos(a) * base), (math.cos(a) * r * 0.12, math.sin(a) * r * 0.12)
-
-            def hand(d, p):
-                d.polygon([p(*tip), p(cx + side[0], cy + side[1]), p(cx - tail[0], cy - tail[1]),
-                           p(cx - side[0], cy - side[1])], fill=255)
-            pen.paint(pen.mask(hand), fill)
+            hpts = [tip, (cx + side[0], cy + side[1]), (cx - tail[0], cy - tail[1]), (cx - side[0], cy - side[1])]
+            pen.paint_box(lambda d, p: d.polygon([p(*q) for q in hpts], fill=255), fill,
+                          (min(q[0] for q in hpts), min(q[1] for q in hpts),
+                           max(q[0] for q in hpts), max(q[1] for q in hpts)))
         hub = max(2.5, r * 0.09)
-        pen.paint(pen.mask(lambda d, p: d.ellipse((*p(cx - hub, cy - hub), *p(cx + hub, cy + hub)), fill=255)), ("solid", ink))
+        pen.paint_box(lambda d, p: d.ellipse((*p(cx - hub, cy - hub), *p(cx + hub, cy + hub)), fill=255),
+                      ("solid", ink), (cx - hub, cy - hub, cx + hub, cy + hub))
 
     _gauge_words(node, ctx, pen, kind, style, ink, cx, cy, r, inside)
     if scale:
@@ -396,10 +444,29 @@ def bar(node, ctx, img, ox: int, oy: int, inner) -> None:
                     d.rounded_rectangle(inn, radius=max(0, rad - line * SS), fill=0)
         return pen.mask(go)
 
+    def paint_block(spec, a: float, b: float, c: float = 0.0, e: float | None = None,
+                    radius: float = 0.0, line: float = 0) -> None:
+        if spec is None:
+            return
+        e = short if e is None else e
+        box = (x0 + c, y1 - b, x0 + e, y1 - a) if up else (x0 + a, y0 + c, x0 + b, y0 + e)
+
+        def go(d, p):
+            corner = [*p(box[0], box[1]), *(v - 1 for v in p(box[2], box[3]))]
+            if corner[2] <= corner[0] or corner[3] <= corner[1]:
+                return
+            rad = min(radius, (box[2] - box[0]) / 2, (box[3] - box[1]) / 2) * SS
+            d.rounded_rectangle(corner, radius=rad, fill=255)
+            if line:
+                inn = [corner[0] + line * SS, corner[1] + line * SS, corner[2] - line * SS, corner[3] - line * SS]
+                if inn[2] > inn[0] and inn[3] > inn[1]:
+                    d.rounded_rectangle(inn, radius=max(0, rad - line * SS), fill=0)
+        pen.paint_box(go, spec, box)
+
     line = 1 if short < 26 else 2
     if style == "solid":
         if track:
-            pen.paint(block(0, long), track)
+            paint_block(track, 0, long)
         if frac > 0:
             filled = block(0, round(long * frac))
             pen.paint(filled, fill)
@@ -407,8 +474,8 @@ def bar(node, ctx, img, ox: int, oy: int, inner) -> None:
         gap = line + (1 if short < 16 else 2)
         rad = short / 2
         if track:
-            pen.paint(block(0, long, radius=rad), track)
-        pen.paint(block(0, long, radius=rad, line=line), ("solid", ink))
+            paint_block(track, 0, long, radius=rad)
+        paint_block(("solid", ink), 0, long, radius=rad, line=line)
         if frac > 0:
             least = short - 2 * gap
             filled = block(gap, gap + max(least, (long - 2 * gap) * frac), gap, short - gap, radius=rad)
@@ -418,8 +485,8 @@ def bar(node, ctx, img, ox: int, oy: int, inner) -> None:
         n = ctx.integer(node, "segments", 10 if style == "segments" else 4, 1, 100)
         if style == "battery":
             nub = max(2, round(short * 0.16))
-            pen.paint(block(long - nub - line, long, short * 0.28, short * 0.72, radius=nub * 0.6), ("solid", ink))
-            pen.paint(block(0, long - nub, radius=max(2, short * 0.18), line=line), ("solid", ink))
+            paint_block(("solid", ink), long - nub - line, long, short * 0.28, short * 0.72, radius=nub * 0.6)
+            paint_block(("solid", ink), 0, long - nub, radius=max(2, short * 0.18), line=line)
             gap = line + (1 if short < 16 else 2)
             a, b, c, e = gap, long - nub - gap, gap, short - gap
         gap = 1 if (b - a) / n < 7 else 2 if short < 40 else 3
@@ -433,9 +500,9 @@ def bar(node, ctx, img, ox: int, oy: int, inner) -> None:
             s = round(a + i * (cell + gap))
             t = round(a + i * (cell + gap) + cell)
             if i < lit:
-                pen.paint(block(s, t, c, e, radius=rad), fill)
+                paint_block(fill, s, t, c, e, radius=rad)
             elif style == "segments":
-                pen.paint(block(s, t, c, e, radius=rad, line=0 if track else 1), track or ("solid", ink))
+                paint_block(track or ("solid", ink), s, t, c, e, radius=rad, line=0 if track else 1)
     elif style == "steps":
         n = ctx.integer(node, "segments", 5, 2, 40)
         gap = max(1, round(long / n * 0.22))
@@ -446,19 +513,19 @@ def bar(node, ctx, img, ox: int, oy: int, inner) -> None:
             s, t = round(i * (cell + gap)), round(i * (cell + gap) + cell)
             c, e = (0, high) if up else (short - high, short)
             on = i < lit
-            pen.paint(block(s, t, c, e, radius=min(3.0, cell * 0.2), line=0 if on or track else 1),
-                      fill if on else (track or ("solid", ink)))
+            paint_block(fill if on else (track or ("solid", ink)), s, t, c, e,
+                        radius=min(3.0, cell * 0.2), line=0 if on or track else 1)
     elif style == "knob":
         rad, thin = short / 2, max(1.0, short * 0.09)
         mid = short / 2
         pos = rad + (long - short) * frac
-        pen.paint(block(rad / 2, long - rad / 2, mid - thin, mid + thin, radius=thin), track or ("solid", ink))
-        pen.paint(block(rad / 2, pos, mid - thin * 2, mid + thin * 2, radius=thin * 2), fill)
+        paint_block(track or ("solid", ink), rad / 2, long - rad / 2, mid - thin, mid + thin, radius=thin)
+        paint_block(fill, rad / 2, pos, mid - thin * 2, mid + thin * 2, radius=thin * 2)
         for a, b in _limits(node, ctx, lo, hi):
-            pen.paint(block(rad / 2 + (long - rad) * a, rad / 2 + (long - rad) * b, mid + rad * 0.62, short), ("solid", red))
-        pen.paint(block(pos - rad, pos + rad, radius=rad), fill)
+            paint_block(("solid", red), rad / 2 + (long - rad) * a, rad / 2 + (long - rad) * b, mid + rad * 0.62, short)
+        paint_block(fill, pos - rad, pos + rad, radius=rad)
         hole = rad * 0.45
-        pen.paint(block(pos - hole, pos + hole, mid - hole, mid + hole, radius=hole), ("solid", paper))
+        paint_block(("solid", paper), pos - hole, pos + hole, mid - hole, mid + hole, radius=hole)
     else:                                      # ticks: a ruler, filled up to the value
         n = ctx.integer(node, "segments", 20, 2, 200)
         step = (long - 1) / n
@@ -468,7 +535,8 @@ def bar(node, ctx, img, ox: int, oy: int, inner) -> None:
             big = i % 5 == 0
             high = short * (1 if big else 0.72) if on else short * (0.55 if big else 0.3)
             thick = max(2, round(step * 0.4)) if on and step >= 4 else 1
-            pen.paint(block(min(s, long - thick), min(s, long - thick) + thick, short - high, short), fill if on else (track or ("solid", ink)))
+            paint_block(fill if on else (track or ("solid", ink)),
+                        min(s, long - thick), min(s, long - thick) + thick, short - high, short)
 
     words = " ".join((node.attrs.get("label") or "").split())
     if not words:
@@ -554,33 +622,38 @@ def chart_bars(pen: Pen, look: ChartLook, x0: float, slot: float, ys: list, base
     """Bars with round tops, or a stick with a ball on it."""
     wide = max(1.0, slot * (0.62 if slot >= 6 else 0.8)) if look.style == "round" else ball_width(slot)
 
-    def column(i: int, a: float, b: float, w: float):
+    def paint_column(spec, i: int, a: float, b: float, w: float) -> None:
+        if spec is None:
+            return
         x, up = round(x0 + i * slot + (slot - w) / 2), a < b
         r = w / 2
+        lo, hi = min(a, b), max(a, b)
+        if hi - lo < 1:
+            lo = hi - 1
 
         def go(d, p):
-            lo, hi = min(a, b), max(a, b)
-            if hi - lo < 1:
-                lo = hi - 1
             d.rounded_rectangle((*p(x, lo), *(v - 1 for v in p(x + w, hi))), radius=min(r, hi - lo) * SS,
                                 fill=255, corners=(up, up, not up, not up))
-        return pen.mask(go)
+        pen.paint_box(go, spec, (x, lo, x + w, hi))
 
     for i, y in enumerate(ys):
         colour = look.red if look.alarm[i] else look.colour
         if look.style == "round":
             w = max(1, round(wide))
             if look.track:
-                pen.paint(column(i, top, base, w), look.track)
+                paint_column(look.track, i, top, base, w)
             if y is not None:
-                pen.paint(column(i, y, base, w), ("solid", colour))
+                paint_column(("solid", colour), i, y, base, w)
         elif y is not None:
             cx, ball = x0 + i * slot + slot / 2, wide / 2
             stick = max(0.5, wide * 0.12)
             mid = min(max(y, pen.y0 + ball), pen.y0 + pen.h - ball)
-            pen.paint(pen.mask(lambda d, p: (d.rectangle((*p(cx - stick, min(mid, base)), *p(cx + stick, max(mid, base))), fill=255),
-                                             d.ellipse((*p(cx - ball, mid - ball), *p(cx + ball, mid + ball)), fill=255))),
-                      ("solid", colour))
+            pen.paint_box(
+                lambda d, p: (d.rectangle((*p(cx - stick, min(mid, base)), *p(cx + stick, max(mid, base))), fill=255),
+                              d.ellipse((*p(cx - ball, mid - ball), *p(cx + ball, mid + ball)), fill=255)),
+                ("solid", colour),
+                (cx - ball, min(mid - ball, base), cx + ball, max(mid + ball, base)),
+            )
 
 
 def chart_line(pen: Pen, look: ChartLook, kind: str, xs: list, ys: list, base: int) -> None:
@@ -594,31 +667,37 @@ def chart_line(pen: Pen, look: ChartLook, kind: str, xs: list, ys: list, base: i
     fill = look.fill or (("solid", look.colour) if kind == "area" else None)
     half = max(0.7, look.width / 2)
 
-    def ball(x: float, y: float, r: float):
-        return pen.mask(lambda d, p: d.ellipse((*p(x - r, y - r), *p(x + r, y + r)), fill=255))
+    def paint_ball(x: float, y: float, r: float, spec) -> None:
+        pen.paint_box(lambda d, p: d.ellipse((*p(x - r, y - r), *p(x + r, y + r)), fill=255),
+                      spec, (x - r, y - r, x + r, y + r))
 
     for run in runs:
         path = smooth(run) if look.style == "smooth" else stairs(run) if look.style == "steps" else run
         if fill and len(path) > 1:
-            pen.paint(pen.mask(lambda d, p: d.polygon([p(*q) for q in path] + [p(path[-1][0], base + 0.5), p(path[0][0], base + 0.5)],
-                                                      fill=255)), fill)
+            poly = path + [(path[-1][0], base + 0.5), (path[0][0], base + 0.5)]
+            pen.paint_box(lambda d, p: d.polygon([p(*q) for q in poly], fill=255), fill,
+                          (min(q[0] for q in poly), min(q[1] for q in poly),
+                           max(q[0] for q in poly), max(q[1] for q in poly)))
         if kind != "dots" and len(path) > 1:
             def stroke(d, p):
                 d.line([p(*q) for q in path], fill=255, width=max(1, round(half * 2 * SS)), joint="curve")
                 for q in path:
                     x, y = p(*q)
                     d.ellipse((x - half * SS, y - half * SS, x + half * SS, y + half * SS), fill=255)
-            pen.paint(pen.mask(stroke), ("solid", look.colour))
+            pad = half + 1.0
+            pen.paint_box(stroke, ("solid", look.colour),
+                          (min(q[0] for q in path) - pad, min(q[1] for q in path) - pad,
+                           max(q[0] for q in path) + pad, max(q[1] for q in path) + pad))
         elif kind == "dots" or len(run) == 1:
             for q in run:
-                pen.paint(ball(*q, max(1.5, look.width + 0.5)), ("solid", look.colour))
+                paint_ball(*q, max(1.5, look.width + 0.5), ("solid", look.colour))
     white = look.paper
     for i, y in enumerate(ys):
         if y is None or not (look.alarm[i] or look.points == "all" or look.points in ("last", "value") and i == look.last):
             continue
         r = half + (2.4 if i == look.last or look.alarm[i] else 1.6)
         colour = look.red if look.alarm[i] else look.colour
-        pen.paint(ball(xs[i] + 0.5, y + 0.5, r + 1), ("solid", white))
-        pen.paint(ball(xs[i] + 0.5, y + 0.5, r), ("solid", colour))
+        paint_ball(xs[i] + 0.5, y + 0.5, r + 1, ("solid", white))
+        paint_ball(xs[i] + 0.5, y + 0.5, r, ("solid", colour))
         if r >= 2.8 and not look.alarm[i]:
-            pen.paint(ball(xs[i] + 0.5, y + 0.5, r - 1.6), ("solid", white))
+            paint_ball(xs[i] + 0.5, y + 0.5, r - 1.6, ("solid", white))

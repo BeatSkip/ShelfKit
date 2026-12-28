@@ -28,6 +28,8 @@ echo Installing server requirements ...
 "%VENV%\Scripts\python.exe" -m pip install --upgrade pip >nul
 "%VENV%\Scripts\python.exe" -m pip install -r "%REQ%" || (pause & exit /b 1)
 copy /y "%REQ%" "%STAMP%" >nul
+rem The compiled parts; the server works without them, only slower
+"%VENV%\Scripts\python.exe" "%ROOT%ShelfKit-Server\shelfkit\native_install.py"
 
 :run
 "%VENV%\Scripts\python.exe" "%ROOT%ShelfKit-Server\shelfkit-server.py" %*

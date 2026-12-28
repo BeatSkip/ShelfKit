@@ -1,0 +1,130 @@
+# Build precompiled native Rust libraries (shelfkit_core, shelfkit_draw, shelfkit_web)
+# for Windows x64 and Linux arm64 / armv7 / x64 and attach them to GitHub Releases.
+#
+# Installers (install.sh, shelfkit/native_install.py) download the archive for their
+# platform and verify it against SHA256SUMS-native.txt.
+name: Native Libraries
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Optional release tag to upload assets to (leave empty for artifact-only build)"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: native-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build (${{ matrix.platform }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: windows-x64
+            runner: windows-latest
+            target: x86_64-pc-windows-msvc
+            apt: ""
+            linker_env: ""
+            linker_val: ""
+          - platform: linux-x64
+            runner: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            apt: ""
+            linker_env: ""
+            linker_val: ""
+          - platform: linux-arm64
+            runner: ubuntu-22.04
+            target: aarch64-unknown-linux-gnu
+            apt: gcc-aarch64-linux-gnu libc6-dev-arm64-cross
+            linker_env: CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER
+            linker_val: aarch64-linux-gnu-gcc
+          - platform: linux-armv7
+            runner: ubuntu-22.04
+            target: armv7-unknown-linux-gnueabihf
+            apt: gcc-arm-linux-gnueabihf libc6-dev-armhf-cross
+            linker_env: CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABIHF_LINKER
+            linker_val: arm-linux-gnueabihf-gcc
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install cross-compilation toolchain
+        if: matrix.apt != ''
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ${{ matrix.apt }}
+
+      - name: Set up Rust toolchain
+        run: rustup toolchain install stable --profile minimal && rustup default stable && rustup target add ${{ matrix.target }}
+
+      - name: Build and package workspace crates
+        shell: bash
+        run: |
+          if [ -n "${{ matrix.linker_env }}" ]; then
+            export "${{ matrix.linker_env }}=${{ matrix.linker_val }}"
+          fi
+          python3 ShelfKit-Server/native/build.py \
+            --target "${{ matrix.target }}" \
+            --dist "dist/${{ matrix.platform }}"
+
+      - name: Run native comparison test (host platforms)
+        if: matrix.platform == 'windows-x64' || matrix.platform == 'linux-x64'
+        shell: bash
+        run: |
+          python3 -m pip install pyserial pillow
+          python3 ShelfKit-Server/tests/native_core_test.py
+          python3 ShelfKit-Server/tests/eco_native_test.py
+
+      - name: Upload built archive artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-${{ matrix.platform }}
+          path: dist/${{ matrix.platform }}/*
+          if-no-files-found: error
+
+  publish:
+    name: Package checksums and attach to release
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          pattern: native-*
+          merge-multiple: true
+
+      - name: Combine SHA256SUMS-native.txt
+        shell: bash
+        run: |
+          cd dist
+          rm -f SHA256SUMS-native.txt
+          sha256sum shelfkit-native-* | sort -k2 > SHA256SUMS-native.txt
+          cat SHA256SUMS-native.txt
+
+      - name: Upload combined bundle artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-release-bundle
+          path: dist/*
+
+      - name: Attach archives and SHA256SUMS-native.txt to GitHub Release
+        if: github.event_name == 'release' || inputs.tag != ''
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.event.release.tag_name || inputs.tag }}
+        run: |
+          gh release upload "$TAG" dist/shelfkit-native-* dist/SHA256SUMS-native.txt --clobber

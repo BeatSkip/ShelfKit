@@ -101,12 +101,27 @@ def _ready(p: Provider, acc: dict) -> bool:
     return bool(acc.get("api_key")) if p.sdk else cli.program(p.id) is not None
 
 
+# Cache find_spec() for 60 s per (name, id(find_spec), len(sys.path)) so /api/ai and
+# /api/templates don't scan site-packages on every request.
+_SDK_CACHE: dict[tuple[str, int, int], tuple[float, bool]] = {}
+_SDK_TTL_S = 60.0
+
+
 def sdk_available(name: str) -> bool:
     """Whether the package is installed. Only looked up, not imported: that can take many
     seconds, and is for the first real request to do."""
     if name in sys.modules:
         return sys.modules[name] is not None
-    return find_spec(name) is not None
+    key = (name, id(find_spec), len(sys.path))
+    now = time.monotonic()
+    hit = _SDK_CACHE.get(key)
+    if hit is not None and now - hit[0] < _SDK_TTL_S:
+        return hit[1]
+    ok = find_spec(name) is not None
+    if len(_SDK_CACHE) > 32:
+        _SDK_CACHE.clear()
+    _SDK_CACHE[key] = (now, ok)
+    return ok
 
 
 # ── accounts ──────────────────────────────────────────────────────────────────
@@ -186,15 +201,31 @@ def save(store, provider: str, changes: dict) -> dict:
     return public(store)
 
 
+def _default_provider(store, accounts: dict) -> str | None:
+    """Resolve the active default provider without constructing the full public() view."""
+    default = store.setting(DEFAULT_KEY, None)
+    if default in PROVIDERS:
+        p = PROVIDERS[default]
+        acc = accounts.get(default, {})
+        if _ready(p, acc) and acc.get("enabled", bool(acc.get("api_key"))):
+            return default
+    for p in PROVIDERS.values():
+        acc = accounts.get(p.id, {})
+        if _ready(p, acc) and acc.get("enabled", bool(acc.get("api_key"))):
+            return p.id
+    return None
+
+
 def _account(store, provider: str | None) -> tuple[Provider, dict]:
+    accounts = _accounts(store)
     if not provider:
-        provider = public(store)["default"]
+        provider = _default_provider(store, accounts)
         if not provider:
             raise AIError("no AI service is set up: switch one on under Settings › AI services")
     if provider not in PROVIDERS:
         raise AIError(f"unknown AI service {provider!r}")
     p = PROVIDERS[provider]
-    acc = _accounts(store).get(provider, {})
+    acc = accounts.get(provider, {})
     if not p.sdk:
         if not _ready(p, acc):
             raise AIError(f"{p.label} is not installed on this computer")

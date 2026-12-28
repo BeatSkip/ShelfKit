@@ -42,10 +42,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable
 
-from PIL import Image
-
-from .. import displays, inklayout, series
-from ..inklayout import sprites
+from .. import displays, series
 from . import schedule
 # used by the web API, the AI, the smart home side and the tests under this module's name
 from .variables import (HISTORY, MAX_VARIABLES, TYPES, WORKED_OUT, TemplateError, check_value,  # noqa: F401
@@ -124,6 +121,9 @@ class TemplateService:
 
     def _draw(self, t: dict, values: dict, hex_id: str | None = None, sample: bool = False,
               display: str | None = None):
+        from .. import inklayout
+        from ..inklayout import sprites
+
         display = display or t["display"]
         info = self._info(hex_id)
         tag = {"hex_id": hex_id or "0000", "id": hex_id or "0000",
@@ -181,6 +181,9 @@ class TemplateService:
                 continue
             if not _PICTURE.fullmatch(str(name)):
                 raise TemplateError(f"{str(name)[:60]!r}: a picture's name has small letters, digits, - and _, and ends in .png")
+            from PIL import Image
+            from ..inklayout import sprites
+
             try:
                 blob = base64.b64decode(str(data).split(",")[-1], validate=True)
                 with Image.open(io.BytesIO(blob)) as img:

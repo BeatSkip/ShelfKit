@@ -1727,6 +1727,7 @@
 
   window.templatesShown = async function templatesShown() {
     if (T.draft) return;                     // an open editor stays as it was left
+    if (!T.list) root.replaceChildren(el("p", "screen-loading", "Loading templates…"));
     try {
       await load();
       if (!T.draft) renderList();

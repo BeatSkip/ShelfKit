@@ -9,7 +9,9 @@
  * thumbnail. Nothing here renders a bitmap: the server renders, the page shows PNGs.
  */
 
-const POLL_MS = 200;          // the console wants to feel live
+const POLL_MS = 150;          // burst coalesce after activity; idle waits on server long-poll
+const DEMO_IDLE_MS = 1000;    // fallback pace when a host (e.g. Demo worker) answers immediately
+const DEMO_CONSOLE_MS = 400;
 const MAX_DOM_LINES = 2000;
 // Tags check in every 120 s, back off to 300 s when idle and to 600 s on a weak link
 // (SHELF_POLL_* in shelf_config.h). The thresholds below come from the Settings screen;
@@ -246,6 +248,8 @@ const ui = {
   setHubRadio: $("set-hub-radio"),
   setRadioMove: $("set-radio-move"),
   setRadioNote: $("set-radio-note"),
+  setWorkChannel: $("set-work-channel"),
+  setWorkNote: $("set-work-note"),
   inspectorService: $("inspector-service"),
   inspectorNfc: $("inspector-nfc"),
   inspectorForm: $("inspector-form"),
@@ -312,10 +316,18 @@ const ui = {
 };
 
 // ── global state ───────────────────────────────────────────────────────────
-let state = null;                 // last /api/state
+let state = null;                 // last api/state
+let stateVersion = null;          // server state_version of `state`
+let stateAt = 0;                  // Date.now() / 1000 when `state` arrived
 let screen = "fleet";
 let busy = false;
 let timer = null;
+let pollController = null;        // AbortController for the in-flight poll
+let mutationSeq = 0;              // bumped on every user action so slow polls can't overwrite it
+let disconnectedAt = 0;           // ms timestamp when connection was lost, 0 while connected
+let reconnectDelay = 500;         // calm exponential backoff when server is restarting/away
+let cachedRowsKey = "";           // memoised tagRows() key: stateVersion + elapsed whole second
+let cachedRows = [];
 
 const panes = new Map();          // console panes: key -> view
 const logs = new Map();           // key -> [{stamp, text}] retained lines
@@ -407,13 +419,22 @@ function syncKeyed(parent, items, keyOf, create, update) {
   }
 }
 
-async function getJSON(url) {
-  const response = await fetch(url, { cache: "no-store" });
+function abortPoll() {
+  mutationSeq += 1;
+  if (pollController) {
+    try { pollController.abort(); } catch (err) { /* ignore */ }
+    pollController = null;
+  }
+}
+
+async function getJSON(url, signal) {
+  const response = await fetch(url, signal ? { cache: "no-store", signal } : { cache: "no-store" });
   if (!response.ok) throw new Error(`${response.status} ${response.statusText}`);
   return response.json();
 }
 
 async function postJSON(url, body) {
+  abortPoll();
   const response = await fetch(url, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -421,6 +442,19 @@ async function postJSON(url, body) {
   });
   if (!response.ok) throw new Error(`${response.status} ${response.statusText}`);
   return response.json();
+}
+
+async function withBusyButton(button, fn) {
+  if (!button) return fn();
+  button.disabled = true;
+  button.classList.add("is-busy");
+  try {
+    return await fn();
+  } finally {
+    button.disabled = false;
+    button.classList.remove("is-busy");
+    draw();                             // what is drawn decides which buttons can be pressed
+  }
 }
 
 function hex4(value) {
@@ -532,16 +566,30 @@ function show(name) {
 
 window.addEventListener("hashchange", () => show(location.hash.slice(1) || "fleet"));
 
+function stateElapsed() {
+  return stateAt ? Math.max(0, Date.now() / 1000 - stateAt) : 0;
+}
+
 // ── deriving the fleet ─────────────────────────────────────────────────────
 function tagRows() {
   if (!state) return [];
+  const elapsed = Math.floor(stateElapsed());
+  const cacheKey = `${stateVersion ?? ""}|${stateAt}|${elapsed}|${prefsSignature}`;
+  if (cachedRowsKey === cacheKey) return cachedRows;
   const info = state.tag_info || {};
   const jobs = state.queue || [];
-  return (state.tags || []).map(([addr, count]) => {
+  // Group queue jobs once in O(Q) instead of scanning per tag.
+  const jobsByAddr = new Map();
+  for (const job of jobs) {
+    let list = jobsByAddr.get(job.addr);
+    if (!list) { list = []; jobsByAddr.set(job.addr, list); }
+    list.push(job);
+  }
+  const rows = (state.tags || []).map(([addr, count]) => {
     const hex = hex4(addr);
     const detail = info[String(addr)] || { count, seen: null, push: null };
-    const mine = jobs.filter((job) => job.addr === hex);
-    const seen = detail.seen;
+    const mine = jobsByAddr.get(hex) || [];
+    const seen = detail.seen === null || detail.seen === undefined ? null : detail.seen + elapsed;
     // A tag told to check in every 30 minutes or 2 hours is not late after 5: the
     // limits stretch with the interval it acknowledged (one missed check-in = late,
     // two = silent), and never drop below the ones in Settings. App.presence() has the
@@ -568,6 +616,10 @@ function tagRows() {
     if (failed) reason = failed.kind ? `${JOB_LABEL[failed.kind] || failed.kind} failed` : "Picture not shown";
     else if (low) reason = "Battery low";
 
+    const fw = detail.fw ? { ...detail.fw, age: detail.fw.age + elapsed } : null;
+    const push = detail.push ? { ...detail.push, age: detail.push.age + elapsed } : null;
+    const load = detail.vdd?.load ? { ...detail.vdd.load, age: detail.vdd.load.age + elapsed } : null;
+
     return {
       addr: Number(addr),
       hex,
@@ -585,12 +637,12 @@ function tagRows() {
       batteryPct: detail.vdd ? detail.vdd.percent : null,
       batterySettling: !!(detail.vdd && detail.vdd.settling),
       batteryLast: detail.vdd ? detail.vdd.last ?? null : null,
-      batteryLoad: detail.vdd ? detail.vdd.load || null : null,
-      fw: detail.fw || null,
+      batteryLoad: load,
+      fw,
       powerEst: detail.power_est || null,
       seen,
       count: detail.count ?? count,
-      push: detail.push || null,
+      push,
       pollS,                                        // seconds between idle check-ins
       pollSet: detail.poll_s != null,               // false = firmware default, never set
       pollPending: detail.poll_pending_s ?? null,   // a change still waiting for the tag
@@ -615,6 +667,9 @@ function tagRows() {
       silentAfter,
     };
   });
+  cachedRowsKey = cacheKey;
+  cachedRows = rows;
+  return rows;
 }
 
 function matchesFilter(row, filter) {
@@ -716,6 +771,8 @@ function paintGlass(glass, row, idScale) {
     if (thumb) {
       const img = el("img");
       img.draggable = false;           // the tag is dragged, not its picture (see startTagDrag)
+      img.loading = "lazy";
+      img.decoding = "async";
       img.src = thumb;
       img.alt = row.push.name || "The frame last pushed to this tag";
       glass.append(img);
@@ -1427,6 +1484,8 @@ function updateFleetRow(tr, row) {
     parts.thumb.replaceChildren();
     if (thumbUrl) {
       const img = el("img", "thumb-img");
+      img.loading = "lazy";
+      img.decoding = "async";
       img.src = thumbUrl;
       img.alt = "";
       parts.thumb.append(img);
@@ -1972,7 +2031,9 @@ function renderInspector() {
     : !row.radioSupported ? "Needs tag firmware 1.1.0-63 or later."
     : row.radioFallback ? "Lost the hub on its own profile: on profile 0 for now."
     : row.band !== hubBand ? `The hub is on the ${hubBand.toUpperCase()} band: move it too.`
-    : (row.radio ?? 0) !== hubRadio ? `The hub is on profile ${hubRadio}: move it too.` : "";
+    : (row.radio ?? 0) !== hubRadio ? `The hub is on profile ${hubRadio}: move it too.`
+    : prefs.work_channel && state.channels?.stay?.[row.hex]
+      ? `Not moved to the work channel: ${state.channels.stay[row.hex]}.` : "";
   ui.inspectorRadioNote.hidden = !radioNote || !row.radioBands;
   setText(ui.inspectorRadioNote, radioNote);
   const mc = state?.multicast;
@@ -2044,19 +2105,21 @@ async function saveInspector(event) {
   event.preventDefault();
   if (!inspected) return;
   const hex = inspected;
-  try {
-    const result = await postJSON(`api/tags/${hex}`, {
-      alias: ui.inspectorAliasInput.value,
-      notes: ui.inspectorNotes.value,
-      grid_row: ui.inspectorRow.value,
-      grid_col: ui.inspectorCol.value,
-    });
-    setFormDirty(false);
-    render(result.state);
-    toast(`Saved ${hex}`);
-  } catch (err) {
-    toast(`Couldn't save ${hex}: ${err.message}`, "bad");
-  }
+  await withBusyButton(ui.inspectorSave, async () => {
+    try {
+      const result = await postJSON(`api/tags/${hex}`, {
+        alias: ui.inspectorAliasInput.value,
+        notes: ui.inspectorNotes.value,
+        grid_row: ui.inspectorRow.value,
+        grid_col: ui.inspectorCol.value,
+      });
+      setFormDirty(false);
+      render(result.state);
+      toast(`Saved ${hex}`);
+    } catch (err) {
+      toast(`Couldn't save ${hex}: ${err.message}`, "bad");
+    }
+  });
 }
 
 /** Queue a command for one tag and report it in the page's words. */
@@ -2100,22 +2163,21 @@ function fillFirmwareSelect(select, key) {
 }
 
 async function queueCommand(hex, path, body, doneText, button) {
-  if (button) button.disabled = true;
-  try {
-    const payload = await postJSON(`api/tags/${hex}/${path}`, body || {});
-    render(payload.state);
-    const result = payload.result || {};
-    if (result.ok) {
-      toast(doneText);
-      return true;
+  return withBusyButton(button, async () => {
+    try {
+      const payload = await postJSON(`api/tags/${hex}/${path}`, body || {});
+      render(payload.state);
+      const result = payload.result || {};
+      if (result.ok) {
+        toast(doneText);
+        return true;
+      }
+      toast(result.error || `${hex} didn't accept that command`, "bad");
+    } catch (err) {
+      toast(`Couldn't queue that for ${hex}: ${err.message}`, "bad");
     }
-    toast(result.error || `${hex} didn't accept that command`, "bad");
-  } catch (err) {
-    toast(`Couldn't queue that for ${hex}: ${err.message}`, "bad");
-  } finally {
-    if (button) button.disabled = false;
-  }
-  return false;
+    return false;
+  });
 }
 
 // A delete can't be undone, so the button arms itself first: press once and it
@@ -2245,7 +2307,7 @@ function updateJobRow(tr, job) {
   const kind = JOB_LABEL[job.kind] || job.kind;
   const named = job.kind === "image" || job.kind === "firmware";
   setText(parts.command, named ? `${kind}: ${job.label}` : kind);
-  setText(parts.age, `${ageText(job.age)} ago`);
+  setText(parts.age, `${ageText(job.age + stateElapsed())} ago`);
 
   const fraction = job.state === "running" ? progressFraction(state?.progress) : null;
   const signature = fraction === null ? `t${job.error || ""}` : `p${state.progress}`;
@@ -2460,13 +2522,13 @@ function buildPane(pane) {
       return;
     }
     const verb = view.openBtn.textContent === "Close" ? "close" : "open";
-    command(pane.key, verb, { port: view.port.value.trim(), baud: view.baud.value });
+    command(pane.key, verb, { port: view.port.value.trim(), baud: view.baud.value }, view.openBtn);
   });
-  view.dtrBtn.addEventListener("click", () => command(pane.key, "toggle", { line: "dtr" }));
-  view.resetBtn.addEventListener("click", () => command(pane.key, "reset"));
+  view.dtrBtn.addEventListener("click", () => command(pane.key, "toggle", { line: "dtr" }, view.dtrBtn));
+  view.resetBtn.addEventListener("click", () => command(pane.key, "reset", null, view.resetBtn));
   view.clearBtn.addEventListener("click", () => {
     clearLog(pane.key);
-    command(pane.key, "clear");
+    command(pane.key, "clear", null, view.clearBtn);
   });
   for (const field of [view.port, view.baud]) {
     field.addEventListener("keydown", (event) => {
@@ -2480,12 +2542,14 @@ function buildPane(pane) {
   return view;
 }
 
-async function command(key, action, body) {
-  try {
-    render(await postJSON(`api/pane/${key}/${action}`, body));
-  } catch (err) {
-    toast(`That didn't reach the port: ${err.message}`, "bad");
-  }
+async function command(key, action, body, button) {
+  await withBusyButton(button, async () => {
+    try {
+      render(await postJSON(`api/pane/${key}/${action}`, body));
+    } catch (err) {
+      toast(`That didn't reach the port: ${err.message}`, "bad");
+    }
+  });
 }
 
 function appendRow(view, stamp, text) {
@@ -2615,6 +2679,7 @@ function listedPanes() {
 
 /** POST that shows the server's own reason when it refuses; null then. */
 async function hubRequest(url, body, failed) {
+  abortPoll();
   try {
     const response = await fetch(url, {
       method: "POST",
@@ -3095,15 +3160,19 @@ function renderHubWire(pane) {
   let text = "";
   if (mine && flash.active) {
     const step = flash.steps.find((item) => item.state === "running");
-    text = `${step?.label || "Starting"}${step?.detail ? `: ${step.detail}` : ""}. Leave the wires and the power alone.`;
+    text = `${step?.label || "Starting"}${step?.detail ? `: ${step.detail}` : ""}.`
+      + (/power/.test(step?.detail || "") ? " It goes on by itself." : " Leave the wires and the power alone.");
   } else if (mine && flash.result === "ok") {
-    text = flash.check ? "The chip answers. The wiring is good." : `${flash.file} is on the hub.`;
+    text = flash.locked ? `The wiring is good. ${LOCKED_TEXT}`
+      : flash.check ? "The chip answers. The wiring is good." : `${flash.file} is on the hub.`;
   } else if (mine && flash.result) {
     text = flash.error || "Stopped.";
   }
   setClass(wireUi.status, mine && flash.result === "failed" && !flash.active ? "warning" : "hint");
   setText(wireUi.status, text);
 }
+const LOCKED_TEXT = "The chip still has its original firmware and its lock. Writing the firmware erases both first, "
+  + "by itself. That can't be undone.";
 async function startWire(body) {
   try {
     const response = await fetch("api/flash", {
@@ -3381,6 +3450,39 @@ function hubRadioRow(pane) {
   return row;
 }
 
+/** New tags are on channel 0. A hub that lives on another one can go and look there. */
+function hubVisitRow(pane) {
+  const left = state.channels?.visits?.[pane.key];
+  const visiting = left != null;
+  const call = (on) => async () => {
+    try {
+      abortPoll();
+      const response = await fetch(`api/pane/${pane.key}/visit`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ on }),
+      });
+      const answer = await response.json();
+      if (answer.state) render(answer.state);
+      if (!answer.ok) throw new Error(answer.error || response.statusText);
+    } catch (err) {
+      toast(`That didn't work: ${err.message}`, "bad");
+    }
+  };
+  return hubRow("New tags", visiting
+    ? "Listening on channel 0 for new tags, for 10 minutes at most. Its own tags wait for it."
+    : "New tags are on channel 0, where this hub doesn't listen. It can look there for 10 minutes.",
+  visiting ? "Stop looking" : "Look for new tags", call(!visiting));
+}
+
+/** How often frames had to be sent again, per channel, since the server started. */
+function repeatsText() {
+  return Object.entries(state?.channels?.sent || {}).filter(([, [frames]]) => frames)
+    .map(([profile, [frames, repeats]]) =>
+      `channel ${profile}: ${Math.round((100 * repeats) / (frames + repeats))}% of ${frames + repeats} sent again`)
+    .join(" · ");
+}
+
 function renderHubDetail(pane, allRows) {
   const health = paneHealth(pane);
   const hub = isHubPane(pane);
@@ -3418,7 +3520,8 @@ function renderHubDetail(pane, allRows) {
     pane.lines, rows.length, silent, heartbeatText(pane),
     Math.round(pane.airtime?.percent || 0), pane.airtime?.armed || 0,
     pane.band, pane.profile, pane.airtime?.radio_label, pane.airtime?.band, pane.caps?.banner,
-    pane.caps?.band_set, prefs.hub_band, prefs.hub_radio, !!state.radio_profiles]);
+    pane.caps?.band_set, prefs.hub_band, prefs.hub_radio, !!state.radio_profiles,
+    state.channels?.visits?.[pane.key] != null]);
   // drawing the rows again would close the list while you pick from it
   const active = document.activeElement;
   const picking = !!active?.classList.contains("hub-radio") && !active.disabled;
@@ -3444,6 +3547,7 @@ function renderHubDetail(pane, allRows) {
       const air = pane.airtime;             // none for a 2.4 GHz hub
       if (air) {
         list.push(hubRadioRow(pane));
+        if (pane.open && (state.channels?.visits?.[pane.key] != null || air.radio)) list.push(hubVisitRow(pane));
         list.push(hubRow("Radio air time",
           `${air.last_hour_s.toFixed(1)} s sent in the last hour, ${air.percent}% of the ${air.budget_s} s `
           + `per hour radio profile ${air.radio} allows (${air.radio_label}) · ${plural(air.armed, "tag")} flagged for data. `
@@ -3808,6 +3912,8 @@ function renderFlash() {
 
   // the form
   $("flash-method-gpio").hidden = !flash.gpio;        // only on a Raspberry Pi
+  $("flash-method-debugger").hidden = !flash.axsdb.offered;       // only on Windows
+  if (flashMethod === "debugger" && !flash.axsdb.offered) flashMethod = flash.gpio ? "gpio" : "serial";
   const method = flashMethod;
   setRadio(ui.flashMethod, method);
   setText(ui.flashMethodHint, METHOD_TEXT[method]);
@@ -3905,7 +4011,8 @@ function renderFlash() {
 
   const file = ui.flashFile.value;
   const kind = flashKind(file);
-  const partial = flashPrefersFull(method) && !!file && kind !== "full";
+  const withBootloader = method === "gpio" && (kind === "app" || kind === "hub");     // the server adds it
+  const partial = flashPrefersFull(method) && !!file && kind !== "full" && !withBootloader;
   ui.flashPartialField.hidden = !partial;
   if (!partial) ui.flashPartial.checked = false;
 
@@ -3943,7 +4050,8 @@ function renderFlash() {
       warning = `${kindOnly(kind)}. The GPIO full flash erases every application page through 0xFBFF, so the bootloader is lost unless the file has it.`;
       blocked = !ui.flashPartial.checked;
     } else {
-      warning = `Wiring: ${flash.gpio.pins}.`;
+      warning = `Wiring: ${flash.gpio.pins}. Erases the whole board, the original firmware and its lock too, and writes `
+        + `${withBootloader ? "the newest bootloader with this file" : "this file"}.`;
       if (!flash.gpio.helper) warning += " The GPIO helper isn't built (axsdb.py build-gpio), so this would take very long.";
     }
   } else if (!flashPort) {
@@ -3978,7 +4086,7 @@ function renderFlash() {
     sub = `With the ${METHOD_LABEL[flash.method] || flash.method}. Don't unplug anything.`;
   } else if (flash.result === "ok") {
     title = flash.check ? "The chip answers" : `Flashed ${name}`;
-    sub = `Took ${Math.round(flash.finished - flash.started)} s${flash.serial ? `. Chip serial ${flash.serial}` : ""}.`;
+    sub = flash.locked ? LOCKED_TEXT : `Took ${Math.round(flash.finished - flash.started)} s${flash.serial ? `. Chip serial ${flash.serial}` : ""}.`;
   } else if (flash.result === "cancelled") {
     title = "Stopped";
     sub = "The chip may be half-programmed. Flash again to recover it.";
@@ -4075,7 +4183,7 @@ function minutesText(seconds) {
 // Stored by the server (shelfkit/prefs.py), so every browser sees the same values.
 const DEFAULT_PREFS = {
   late_after_s: 330, silent_after_s: 630, forget_after_s: 900, low_battery_v: 2.5,
-  fleet_view: "wall", wall_size: "full", show_tag_port: true, hub_led: true, update_check: true, hub_radio: 0, hub_band: "auto",
+  fleet_view: "wall", wall_size: "full", show_tag_port: true, hub_led: true, update_check: true, hub_radio: 0, hub_band: "auto", work_channel: 0,
 };
 const settingsInputs = {
   late_after_s: [ui.setLate, 60],
@@ -4112,6 +4220,10 @@ function fillHubProfiles() {
   const kept = ui.setHubRadio.value;
   ui.setHubRadio.replaceChildren(...options);
   ui.setHubRadio.value = kept;
+  for (const option of ui.setWorkChannel.options) {
+    const name = state.radio_profiles[band]?.[option.value];
+    if (option.value !== "0" && name) option.textContent = `${option.value} \u00b7 ${name}`;
+  }
   signatures.hubProfiles = band;
 }
 
@@ -4145,7 +4257,17 @@ function loadSettingsForm() {
   ui.setHubBand.value = prefs.hub_band || "auto";
   fillHubProfiles();
   ui.setHubRadio.value = String(prefs.hub_radio ?? 0);
+  ui.setWorkChannel.value = String(prefs.work_channel ?? 0);
   setSettingsDirty(false);
+}
+
+function renderWorkNote() {
+  const channels = state?.channels || {};
+  const stay = Object.keys(channels.stay || {});
+  const parts = [repeatsText() && `Since the server started, ${repeatsText()}.`];
+  if (channels.work && stay.length) parts.push(`Left where they are: ${stay.join(", ")}.`);
+  if (channels.work && channels.trial?.length) parts.push(`Being tried on the work channel: ${channels.trial.join(", ")}.`);
+  setText(ui.setWorkNote, parts.filter(Boolean).join(" "));
 }
 
 /** Take the server's prefs when they differ from what this page last applied. */
@@ -4164,6 +4286,7 @@ function applyPrefs(next) {
 
 /** Save and return the server's answer, or null if it could not be reached. */
 async function postPrefs(change) {
+  abortPoll();
   try {
     const response = await fetch("api/prefs", {
       method: "POST",
@@ -4206,6 +4329,7 @@ function settingsFromForm() {
   out.own_only = ui.setOwnOnly.checked;
   out.hub_band = ui.setHubBand.value;
   out.hub_radio = Number(ui.setHubRadio.value);
+  out.work_channel = Number(ui.setWorkChannel.value);
   return out;
 }
 
@@ -4221,23 +4345,29 @@ async function submitSettings(event) {
     setText(ui.settingsNote, "Fill in every number before saving.");
     return;
   }
-  const result = await postPrefs(values);
-  if (!result.ok) {
-    setText(ui.settingsNote, `Not saved. ${result.error}.`);
-    return;
-  }
-  loadSettingsForm();
-  setText(ui.settingsNote, "Saved.");
+  await withBusyButton(ui.settingsSave, async () => {
+    setText(ui.settingsNote, "Saving…");
+    const result = await postPrefs(values);
+    if (!result.ok) {
+      setText(ui.settingsNote, `Not saved. ${result.error}.`);
+      return;
+    }
+    loadSettingsForm();
+    setText(ui.settingsNote, "Saved.");
+  });
 }
 
 async function restoreDefaults() {
-  const result = await postPrefs(DEFAULT_PREFS);
-  if (result.ok) {
-    loadSettingsForm();
-    setText(ui.settingsNote, "Defaults restored.");
-  } else {
-    setText(ui.settingsNote, `Not restored. ${result.error}.`);
-  }
+  await withBusyButton(ui.settingsReset, async () => {
+    setText(ui.settingsNote, "Restoring…");
+    const result = await postPrefs(DEFAULT_PREFS);
+    if (result.ok) {
+      loadSettingsForm();
+      setText(ui.settingsNote, "Defaults restored.");
+    } else {
+      setText(ui.settingsNote, `Not restored. ${result.error}.`);
+    }
+  });
 }
 
 async function importAliases(file) {
@@ -4278,10 +4408,17 @@ function renderSettings() {
 function render(next) {
   state = next;
   if (!state) return;
+  if (typeof state.state_version === "number") stateVersion = state.state_version;
+  stateAt = Date.now() / 1000;
+  cachedRowsKey = "";
   applyPrefs(state.prefs);
   if (signatures.hubProfiles !== chosenHubBand()) fillHubProfiles();
+  renderWorkNote();
   gpioUi.tab.hidden = !state.pi;                    // the GPIO tab exists only on a Pi
   if (!state.pi && settingsTab === "gpio") showSettingsTab("general");
+  const vendor = !!state.flash?.axsdb?.offered;     // the vendor's USB debugger is a Windows program
+  $("settings-axsdb-tab").hidden = !vendor;
+  if (state.flash && !vendor && settingsTab === "axsdb") showSettingsTab("general");
   renderChrome();
   draw();
 }
@@ -4300,9 +4437,16 @@ function draw() {
 }
 
 // ── polling ────────────────────────────────────────────────────────────────
-function schedule() {
+function pollWaitSeconds() {
+  const liveConsole = screen === "hub" && hubTab === "console";
+  const activeWork = !!(state?.sending || state?.flash?.active || state?.hub_connect?.active);
+  return liveConsole || activeWork ? 2 : 4;
+}
+
+function schedule(delayMs = POLL_MS) {
   clearTimeout(timer);
-  timer = setTimeout(tick, POLL_MS);
+  if (document.hidden) return;                      // 0 req/min while the tab is hidden
+  timer = setTimeout(tick, delayMs);
 }
 
 // cursors as "key=epoch:seq": the server splits on "=" first (see parse_cursors)
@@ -4312,14 +4456,44 @@ function cursorQuery() {
   return parts.join(",");
 }
 
+function setOfflineUI(offline, note) {
+  if (offline) {
+    document.body.dataset.offline = "1";
+    setClass(ui.status, "status reconnecting");
+    setText(ui.status, note);
+  } else {
+    delete document.body.dataset.offline;
+  }
+}
+
 async function tick() {
+  if (document.hidden) return;
   if (busy) {
-    schedule();
+    schedule(POLL_MS);
     return;
   }
   busy = true;
+  const mySeq = mutationSeq;
+  const waitSec = pollWaitSeconds();
+  const started = Date.now();
+  const controller = typeof AbortController === "function" ? new AbortController() : null;
+  pollController = controller;
+  let nextDelay = POLL_MS;
   try {
-    const data = await getJSON(`api/poll?c=${encodeURIComponent(cursorQuery())}&e=${eventCursor}`);
+    let url = `api/poll?c=${encodeURIComponent(cursorQuery())}&e=${eventCursor}`;
+    if (stateVersion !== null) url += `&v=${stateVersion}`;
+    if (waitSec > 0) url += `&wait=${waitSec}`;
+    const data = await getJSON(url, controller ? controller.signal : undefined);
+
+    if (disconnectedAt) {
+      const awayMs = Date.now() - disconnectedAt;
+      disconnectedAt = 0;
+      reconnectDelay = 500;
+      setOfflineUI(false);
+      if (awayMs > 1500) toast("Connected again");
+    }
+
+    let gotLines = false;
     for (const [key, part] of Object.entries(data.panes || {})) {
       const previousSeq = Number((cursorState.get(key) || "0:0").split(":")[1]) || 0;
       // Cleared in the page, or the server restarted and its sequence numbers
@@ -4333,20 +4507,88 @@ async function tick() {
         const view = panes.get(key);
         if (view) appendRow(view, "", `# attached, replaying ${part.lines.length} retained lines`);
       }
+      if (part.lines.length) gotLines = true;
       ingest(key, part.lines);
       cursorState.set(key, `${part.epoch}:${part.cursor}`);
     }
+    const gotEvents = !!(data.events && data.events.length);
     for (const row of data.events || []) addEvent(row[0], row[1], row[2], row[3], row[4]);
     if (typeof data.event_cursor === "number") eventCursor = data.event_cursor;
-    render(data.state);
+
+    if (typeof data.state_version === "number" && mutationSeq === mySeq) {
+      stateVersion = data.state_version;
+    }
+    if (data.state && mutationSeq === mySeq) {
+      render(data.state);
+    } else if (gotEvents && screen === "logs") {
+      renderLogs();
+    } else if (gotEvents && screen === "hub" && hubsView === "all") {
+      renderHub();
+    }
+
+    const elapsedMs = Date.now() - started;
+    if (!gotLines && !gotEvents && data.state_unchanged) {
+      // If the host didn't hold the long-poll (e.g. Demo worker), pace gently on the client.
+      if (elapsedMs < 500) {
+        nextDelay = (screen === "hub" && hubTab === "console") ? DEMO_CONSOLE_MS : DEMO_IDLE_MS;
+      } else {
+        nextDelay = 100;
+      }
+    }
   } catch (err) {
-    setClass(ui.status, "status bad");
-    setText(ui.status, "Can't reach the server. Retrying. Is shelfkit-server.py still running?");
+    if (err && err.name === "AbortError") {
+      nextDelay = POLL_MS;
+    } else {
+      if (!disconnectedAt) disconnectedAt = Date.now();
+      stateVersion = null;                         // get a full state as soon as the server returns
+      const away = Date.now() - disconnectedAt;
+      setOfflineUI(true, away > 5000
+        ? "Waiting for ShelfKit to come back…"
+        : "Reconnecting to ShelfKit…");
+      nextDelay = reconnectDelay;
+      reconnectDelay = Math.min(4000, Math.round(reconnectDelay * 1.5));
+    }
   } finally {
+    if (pollController === controller) pollController = null;
     busy = false;
-    schedule();
+    schedule(nextDelay);
   }
 }
+
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) {
+    clearTimeout(timer);
+    if (pollController) {
+      try { pollController.abort(); } catch (err) { /* ignore */ }
+      pollController = null;
+    }
+  } else if (state) {
+    reconnectDelay = 500;
+    tick();
+  }
+});
+
+window.addEventListener("online", () => {
+  if (!document.hidden && state) {
+    reconnectDelay = 500;
+    tick();
+  }
+});
+
+// Keep displayed ages ("12 s ago", "5 min ago") fresh while state is unchanged on the server.
+let lastAgeSig = "";
+setInterval(() => {
+  if (document.hidden || !state) return;
+  if (screen !== "fleet" && screen !== "queue" && screen !== "hub" && !inspected) return;
+  const elapsed = Math.floor(stateElapsed());
+  if (elapsed <= 0) return;
+  const rows = tagRows();
+  const sig = rows.map((r) => `${r.hex}:${r.status}:${ageText(r.seen)}`).join("|")
+    + "|" + (state.queue || []).map((j) => `${j.id}:${ageText(j.age + elapsed)}`).join("|");
+  if (sig === lastAgeSig) return;
+  lastAgeSig = sig;
+  draw();
+}, 1000);
 
 async function copyLogs() {
   let text;
@@ -4433,7 +4675,7 @@ ui.fleetOpenHub.addEventListener("click", () => {
   const hub = hubPane();
   if (hub?.removed) addHub();
   else if (hub?.disabled) setHubEnabled(hub, true);
-  else if (hub?.port) command(hub.key, "open", { port: hub.port, baud: hub.baud });
+  else if (hub?.port) command(hub.key, "open", { port: hub.port, baud: hub.baud }, ui.fleetOpenHub);
   else location.hash = "#hub";
 });
 
@@ -4521,14 +4763,16 @@ ui.bulkForget.addEventListener("click", () => {
 });
 
 ui.queueCancel.addEventListener("click", async () => {
-  try {
-    const payload = await postJSON("api/queue/cancel", {});
-    render(payload.state);
-    const count = payload.result?.cancelled || 0;
-    toast(count ? `Cancelled ${plural(count, "command")}` : "Stopping the running command");
-  } catch (err) {
-    toast(`Couldn't cancel: ${err.message}`, "bad");
-  }
+  await withBusyButton(ui.queueCancel, async () => {
+    try {
+      const payload = await postJSON("api/queue/cancel", {});
+      render(payload.state);
+      const count = payload.result?.cancelled || 0;
+      toast(count ? `Cancelled ${plural(count, "command")}` : "Stopping the running command");
+    } catch (err) {
+      toast(`Couldn't cancel: ${err.message}`, "bad");
+    }
+  });
 });
 
 ui.logsTag.addEventListener("change", draw);
@@ -4742,20 +4986,34 @@ document.addEventListener("keydown", (event) => {
 async function boot() {
   applyTheme(currentTheme(), false);   // label the button for the theme already applied
   showSettingsTab(settingsTab);
+  // Consume the early api/state started in <head> so first paint needs zero extra round-trips.
+  if (window.__earlyState) {
+    const early = await window.__earlyState;
+    window.__earlyState = null;
+    if (early) state = early;
+  }
+  let waitMs = 500;
+  let tries = 0;
   while (!state) {
+    tries += 1;
     try {
       state = await getJSON("api/state");
     } catch (err) {
-      setClass(ui.status, "status bad");
-      setText(ui.status, "Can't reach the server. Is shelfkit-server.py running?");
-      await new Promise((resolve) => setTimeout(resolve, 1000));
+      setOfflineUI(true, tries < 4
+        ? "Starting up… waiting for ShelfKit"
+        : "Waiting for ShelfKit to answer…");
+      await new Promise((resolve) => setTimeout(resolve, waitMs));
+      waitMs = Math.min(3000, Math.round(waitMs * 1.4));
     }
   }
+  setOfflineUI(false);
+  if (typeof state.state_version === "number") stateVersion = state.state_version;
+  stateAt = Date.now() / 1000;
   for (const pane of state.panes) cursorState.set(pane.key, `${pane.epoch}:0`);
   applyPrefs(state.prefs);             // the first draw already uses the saved tag size etc.
   renderChrome();
   show(location.hash.slice(1) || "fleet");
-  schedule();
+  schedule(50);
 }
 
 boot();
@@ -5112,7 +5370,7 @@ vui.range.addEventListener("change", () => {
 vui.from.addEventListener("change", refreshVoltage);
 vui.to.addEventListener("change", refreshVoltage);
 setInterval(() => {
-  if (inspected && !ui.inspector.hidden) {
+  if (!document.hidden && inspected && !ui.inspector.hidden) {
     vhist.tag = inspected;
     refreshVoltage();
   }

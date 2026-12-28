@@ -92,6 +92,9 @@
   // ── fetching ─────────────────────────────────────────────────────────────
   async function load() {
     const mine = ++A.seq;
+    if (!A.list && !A.error) {
+      $("apps-grid").innerHTML = '<p class="screen-loading">Loading apps…</p>';
+    }
     try {
       const [list] = await Promise.all([
         api("api/inkapps"),

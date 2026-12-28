@@ -12,10 +12,12 @@ helpers do not cover; stick to `canvas.colors` and it will come out as drawn.
 
 from __future__ import annotations
 
-from PIL import Image, ImageDraw
+from typing import TYPE_CHECKING
 
 from .. import displays
-from ..service_image import _wrap, font
+
+if TYPE_CHECKING:
+    from PIL import Image
 
 
 def _ink_right(text: str, f) -> int:
@@ -57,6 +59,8 @@ class Canvas:
         self.width, self.height = w, h
         self.colors = dict(self.display.colors)
         background = self.colors.get("white", WHITE)
+        from PIL import Image, ImageDraw
+
         self.image = Image.new("RGB", (self.width, self.height), background)
         self.draw = ImageDraw.Draw(self.image)
         self.draw.fontmode = "1"            # no anti-aliasing: see the module docstring
@@ -78,6 +82,8 @@ class Canvas:
              mono: bool = False, max_width: int | None = None) -> int:
         """One line, cut with an ellipsis at max_width (default: the right edge).
         Returns the y just below it."""
+        from ..service_image import font
+
         x, y = int(xy[0]), int(xy[1])
         f = font(size, mono=mono, bold=bold)
         limit = max(0, min(max_width if max_width is not None else self.width - x,
@@ -89,6 +95,7 @@ class Canvas:
              max_width: int | None = None, max_lines: int = 3) -> int:
         """Word-wrapped text, at most max_lines (the last one ends in an ellipsis when
         cut). Returns the y just below the last line drawn."""
+        from ..service_image import _wrap, font
         x, y = int(xy[0]), int(xy[1])
         f = font(size, bold=bold)
         limit = max(0, min(max_width if max_width is not None else self.width - x,

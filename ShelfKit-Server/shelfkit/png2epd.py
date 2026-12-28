@@ -43,18 +43,68 @@ def classify(r, g, b):
     return min(d, key=d.get)
 
 
+_GT_110 = [255 if v > 110 else 0 for v in range(256)]
+_GT_40 = [255 if v > 40 else 0 for v in range(256)]
+_LT_110 = [0 if v < 110 else 255 for v in range(256)]
+_BWR_PAL_IMG = None
+_BWR_BW_LUT = [0 if i == 1 else 255 for i in range(256)]
+_BWR_RED_LUT = [0 if i == 2 else 255 for i in range(256)]
+
+
+def _bwr_palette_image():
+    global _BWR_PAL_IMG
+    if _BWR_PAL_IMG is None:
+        pal = Image.new("P", (1, 1))
+        # 0 = white, 1 = black, 2 = red; padding entries repeat white
+        flat = [255, 255, 255, 0, 0, 0, 255, 0, 0]
+        pal.putpalette(flat + [255, 255, 255] * (256 - 3))
+        _BWR_PAL_IMG = pal
+    return _BWR_PAL_IMG
+
+
+def _bwr_red_mask(rgb):
+    """255 where r > 110 and r > g + 40 and r > b + 40, else 0 (Pillow C)."""
+    from PIL import ImageChops
+    r, g, b = rgb.split()
+    return ImageChops.darker(
+        r.point(_GT_110),
+        ImageChops.darker(ImageChops.subtract(r, g).point(_GT_40),
+                          ImageChops.subtract(r, b).point(_GT_40)),
+    )
+
+
 def to_planes(img, dither):
     """Return (bw, red) bytearrays, MSB-first rows, 0 = ink."""
     w, h = img.size
-    px = img.load()
+    if w % 8 == 0:
+        from PIL import ImageChops
+        rgb = _flatten_rgb(img)
+        dith = getattr(Image, "Dither", Image)
+        if not dither:
+            red_mask = _bwr_red_mask(rgb)
+            lum = rgb.convert("L", matrix=(0.3, 0.6, 0.1, 0))
+            # white=255 (bit 1), ink=0 (bit 0); red pixels stay white in bw plane
+            bw_white = ImageChops.lighter(lum.point(_LT_110), red_mask)
+            red_white = ImageChops.invert(red_mask)
+            return (
+                bytearray(bw_white.convert("1", dither=dith.NONE).tobytes()),
+                bytearray(red_white.convert("1", dither=dith.NONE).tobytes()),
+            )
+        # Floyd-Steinberg error diffusion via Pillow's C implementation
+        q = rgb.quantize(palette=_bwr_palette_image(), dither=dith.FLOYDSTEINBERG)
+        q_l = Image.frombytes("L", q.size, q.tobytes())
+        return (
+            bytearray(q_l.point(_BWR_BW_LUT).convert("1", dither=dith.NONE).tobytes()),
+            bytearray(q_l.point(_BWR_RED_LUT).convert("1", dither=dith.NONE).tobytes()),
+        )
 
+    px = img.load()
     if not dither:
         out_bw = bytearray([0xFF]) * (w * h // 8)
         out_red = bytearray([0xFF]) * (w * h // 8)
         for y in range(h):
             for x in range(w):
                 r, g, b, a = px[x, y]
-                # composite over the white substrate
                 if a < 255:
                     r = (r * a + 255 * (255 - a)) // 255
                     g = (g * a + 255 * (255 - a)) // 255
@@ -75,7 +125,7 @@ def to_planes(img, dither):
                         out_bw[idx] &= ~mask
         return out_bw, out_red
 
-    # Floyd-Steinberg error diffusion to the 3-color palette
+    # Floyd-Steinberg fallback for widths not divisible by 8
     rbuf = bytearray(w * h)
     gbuf = bytearray(w * h)
     bbuf = bytearray(w * h)
@@ -182,6 +232,8 @@ def _dither_mode(dither):
 
 def _flatten_rgb(img):
     """RGB, with any transparency composited over the white substrate."""
+    if img.mode == "RGB":
+        return img
     if img.mode in ("RGBA", "LA", "P", "PA"):
         rgba = img.convert("RGBA")
         canvas = Image.new("RGBA", rgba.size, (255, 255, 255, 255))
@@ -190,20 +242,34 @@ def _flatten_rgb(img):
     return img.convert("RGB")
 
 
+_BWRY_PAL_IMG = None
+_BWRY_FLAT_PAL = [c for rgb in BWRY_COLORS for c in rgb]
+_BWRY_BAYER_CACHE: dict[tuple[int, int], Image.Image] = {}
+
+
 def _bwry_palette_image():
-    pal = Image.new("P", (1, 1))
-    flat = [c for rgb in BWRY_COLORS for c in rgb]
-    pal.putpalette(flat + list(BWRY_COLORS[BWRY_BLACK]) * (256 - len(BWRY_COLORS)))
-    return pal
+    global _BWRY_PAL_IMG
+    if _BWRY_PAL_IMG is None:
+        pal = Image.new("P", (1, 1))
+        pal.putpalette(_BWRY_FLAT_PAL + list(BWRY_COLORS[BWRY_BLACK]) * (256 - len(BWRY_COLORS)))
+        _BWRY_PAL_IMG = pal
+    return _BWRY_PAL_IMG
 
 
 def _bayer_nudged(rgb):
     """The image with the 4x4 ordered-dither offsets (-30 .. +30) added to every channel."""
     from PIL import ImageChops
-    w, h = rgb.size
-    rows = [bytes(int((_BAYER4[y][x & 3] + 0.5) * 4) for x in range(w)) for y in range(4)]
-    tile = Image.frombytes("L", (w, h), b"".join(rows[y & 3] for y in range(h)))
-    return ImageChops.add(rgb, Image.merge("RGB", (tile, tile, tile)), 1.0, -32)
+    size = rgb.size
+    tile_rgb = _BWRY_BAYER_CACHE.get(size)
+    if tile_rgb is None:
+        w, h = size
+        rows = [bytes(int((_BAYER4[y][x & 3] + 0.5) * 4) for x in range(w)) for y in range(4)]
+        tile = Image.frombytes("L", (w, h), b"".join(rows[y & 3] for y in range(h)))
+        tile_rgb = Image.merge("RGB", (tile, tile, tile))
+        if len(_BWRY_BAYER_CACHE) > 8:
+            _BWRY_BAYER_CACHE.clear()
+        _BWRY_BAYER_CACHE[size] = tile_rgb
+    return ImageChops.add(rgb, tile_rgb, 1.0, -32)
 
 
 def bwry_codes(img, dither=False):
@@ -225,10 +291,17 @@ def bwry_codes(img, dither=False):
 def pack_2bpp(codes):
     """Codes (0..3, one per pixel) -> bytes, 4 pixels each, MSB = first pixel."""
     codes = bytes(codes)
-    if len(codes) % 4:
+    n = len(codes)
+    if n % 4:
         raise ValueError("2bpp packing needs a multiple of 4 pixels")
-    return bytes((a << 6) | (b << 4) | (c << 2) | d
-                 for a, b, c, d in zip(codes[0::4], codes[1::4], codes[2::4], codes[3::4]))
+    if not n:
+        return b""
+    nb = n // 4
+    acc = ((int.from_bytes(codes[0::4], "big") << 6)
+           | (int.from_bytes(codes[1::4], "big") << 4)
+           | (int.from_bytes(codes[2::4], "big") << 2)
+           | int.from_bytes(codes[3::4], "big"))
+    return acc.to_bytes(nb, "big")
 
 
 def unpack_2bpp(data):
@@ -278,7 +351,7 @@ def bwry_planes_to_image(plane0, plane1, upright=True):
     if len(frame) != BWRY_FRAME_BYTES:
         raise ValueError(f"BWRY planes must add up to {BWRY_FRAME_BYTES} bytes, not {len(frame)}")
     img = Image.frombytes("P", (BWRY_NATIVE_W, BWRY_NATIVE_H), unpack_2bpp(frame))
-    img.putpalette([c for rgb in BWRY_COLORS for c in rgb])
+    img.putpalette(_BWRY_FLAT_PAL)
     img = img.convert("RGB")
     return img.rotate(90, expand=True) if upright else img
 

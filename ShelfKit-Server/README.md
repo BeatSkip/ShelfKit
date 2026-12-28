@@ -36,8 +36,16 @@ ShelfKit-Server/
     hub_display.py         the connected-tags list on the hub's own panel
     stats_image.py         the host-stats picture (hubhost.py show / stats)
     win_ports.py           Windows: the USB name and device path behind each COM port
+    native.py              discovers and loads optional compiled Rust libraries (ctypes C ABI)
+    native_install.py      downloads & SHA-256 checks prebuilt release binaries (Windows/Linux)
+  native/                optional Rust workspace (`shelfkit_core`, etc.) and `build.py`
   tests/smoke.py         end-to-end check against fake serial ports
   tests/multihub_test.py several hubs at once, and the Windows port names
+  tests/drawing_identity.py  draws the same screens with this and an older copy of the server and compares every byte
+  tests/bench_drawing.py how long drawing and compressing take
+  native/draw/           the ECO encoder in Rust; without it eco.py does the work
+  tests/perf_http_test.py asset caching, gzip, poll versioning/wakeup, and BWR imaging
+  tests/native_core_test.py native loader, installer, and Rust vs Python comparison tests
   docs/                  the interface spec this layout follows
   requirements.txt       pyserial, pillow
 ```
@@ -264,7 +272,7 @@ from Google Fonts, with system fonts as the fallback when the server has no inte
 | **Queue** | Every outbound command (image, firmware, ID, factory reset, service label, flash read) waits here until its tag checks in. Live state and frame progress per command, and **Cancel all** |
 | **Logs** | Events recorded by the server (`push`, `ok`, `fail`, `error`, `boot`, `bootloader`, `open`, ...), identical neighbours collapsed into `×N`, filtered by tag or event, **kept across restarts**. Check-ins (`sync`) are hidden unless you ask for them, because every poll makes one |
 | **Hubs** | A list of hubs and debug ports, any number of hubs of several kinds next to a tag's debug port. **All hubs** is an overview: hubs connected, tags heard, queue and needs-attention tiles, a per-hub table, the tags that need you, and the newest events. Pick a hub for its own page with three tabs: **Overview** (connection with Open/Close, tags, handshake lines with Reset, and the features its firmware reports), **Console** (the serial pane: port, baud, Open/Close, DTR, Reset, Clear log, live log, and a **send box** for text or hex bytes with a chosen line ending) and **Hub panel** (the settings for the hub's own display). Copy logs and Save log sit at the top. The port and baud you used come back next run. `#hubs`, `#hub` and `#console` links land here; the picked hub and tab are remembered by the browser. **Add hub** adds one next to the hubs you have, **Connect all** opens and checks every enabled hub, and hubs can be dragged into your own order or disabled ([below](#adding-and-removing-the-hub)) |
-| **Flash** | Put firmware on a chip from the page, with the **USB debugger** (vendor AXSDB), **RP2350 AXSDB**, **Raspberry Pi GPIO** (on a Pi only), or the **serial bootloader**. Pick the file from `Release/`, press Start, press again to confirm. Four steps (find the chip, erase, write, start) show as they happen, with the tool's own output underneath. See [Flashing](#flashing-from-the-page) |
+| **Flash** | Put firmware on a chip from the page, with the **USB debugger** (vendor AXSDB, on Windows only), **RP2350 AXSDB**, **Raspberry Pi GPIO** (on a Pi only), or the **serial bootloader**. Pick the file from `Release/`, press Start, press again to confirm. Four steps (find the chip, erase, write, start) show as they happen, with the tool's own output underneath. See [Flashing](#flashing-from-the-page) |
 | **Apps** | The InkServices apps in `inkapps/`: which tags run each one, a live preview, per-tag settings, the phone-page buttons to try (and Simulate NFC tap), stored data and the app's log. An open app keeps a list of every installed app on its left (groups and Disabled under their own headings) to switch straight to another one. The app's page fills the width: a header with its state and **Develop** (opens it on the Develop screen), **Start on a tag** and **···**; cards for the tags it runs on, its settings, its phone page, what an NFC tap does, its timers and its files; the picked tag's settings and phone-page buttons; its activity log and stored data; and on the right **On the glass**, its screen at 1× or 2× with Refresh now and Simulate NFC tap. **Run on this tag** gives an app a tag's screen. **Install from link** adds an app from a git repository, and an installed app can be updated or removed ([below](#installing-apps)). Links to the layout playground. See [Documentation/InkServices.md](../Documentation/InkServices.md) and the [plan](../Documentation/plans/2026-11-11-inkservices.md) |
 | **Develop** | Make and change apps with an AI agent. Pick an app, then describe what you want in the prompt bar (Ctrl+K jumps there, Ctrl+Enter sends). The agent gets a guide to how apps run on the host, the SDK source, the InkLayout reference, two of the bundled apps as worked examples, the app's files, the virtual tag's data, the names of the saved API tokens and the app's log (with Claude, this fixed part is prompt-cached). Its change is checked without running it (syntax, the app id, the `layout=` file, InkApp names, imports that exist, the layout drawn on the virtual tag), and errors go back to it to fix, up to twice, before you see the proposal. Its steps show as they happen: the plan, a **proposed change** (files with +/− counts, Show diff, Edit first, Reject, Accept), a check of the change *without running it* (a new `layout.xml` is drawn on the virtual tag, a new `app.py` is only compiled), a question with answers to click, and suggestions to try next. Nothing is written until **Accept**, which saves a checkpoint first. Below it: **Phone** (only for apps with buttons, text fields or `@app.on_open`) shows the page a phone opens on an NFC tap, built by the same code as the real one, for the virtual tag; its buttons run the app for the virtual tag. **Settings** holds the app's own variables (`tag.var("name", default)`) and secrets (`tag.secret("name")`, which falls back to the API token of that name), the same for every tag; they live in the server's database, not the app's folder, so they stay out of git and checkpoints, and the AI sees variables but only the names of secrets. The agent can propose settings with its files: variables directly, and secrets it asks you to type in its change card when you accept (it only fills one in itself when you gave the value in your request, and that value is kept out of the conversation it remembers); a secret its code reads that nobody has set is asked for too. Apps add their own content to the phone page with `@app.page` (text, facts, headings, links; no HTML), which the agent can write as well. It also lists the per-tag settings app.py declares. **Code**, laid out like an IDE: an Explorer on the left with the app's files (click, or Alt+1…9, to switch; each file keeps its caret and scroll; right-click it, or its + button, for New file / Python module / layout, Duplicate, Copy name and Delete: a new file is written by Save and reload, Delete saves a checkpoint first and never removes app.py). **Side by side** (the default on wide screens; the button in the Develop header switches it) puts the agent in a column right of the code, with the prompt at its bottom; the page then never scrolls, only the editor, the agent's feed and the tab's own content do, and the divider sets the agent column's width (drag, arrow keys, double-click to reset). Below the Explorer is an Outline of the open file (decorators, functions, settings; a layout's elements), and an editor with line numbers and syntax highlighting for Python and InkLayout. Ctrl+click or F12 goes to a definition: `data.x` in a layout opens `app.py` where it is set, a key in `app.py` opens the layout where it is shown, a call opens its `def`. Layout problems under the editor, "app.py line 12" in errors, logs and the agent's steps, and lines in the AI's diff are links to that place. A layout is redrawn and checked as you type; **Save and reload** (Ctrl+S). No editor library: the highlighter is `static/codeedit.js` (tested by `node tests/codeedit_test.js`). **Versions** (checkpoints, with Go back to this) and **Debug** (the virtual tag's data and the app's log). The **Virtual tag** tab shows **virtual tag FFF0** (pop it out to its own window with ↗ to keep it in view while you code; closing that window puts it back). It runs the app's own callbacks in the server but is never bound or sent anything: Pretend it is (another time), Draw again, Run timers, Simulate NFC tap, the phone-page buttons, its own settings, and Reset. The app's page on **Apps** has a **Develop** button. Needs an AI service under Settings. Code: `shelfkit/inkservices/develop.py`, `static/develop.js` |
 | **Tag pages** | `/tag/<ID>` on the same port: what a phone opens from the tag's NFC link. Plain HTML forms with the app's buttons and the tag's current screen. Forward only `/tag/` (and `/t/`) through a reverse proxy, and set its address under Settings. Code and routes: `shelfkit/inkservices/phone.py` |
@@ -335,14 +343,18 @@ running the target. It always rejects calibration-page input. A full image is pr
 image needs explicit confirmation because missing bootloader bytes become `0xFF`. The serial path
 erases only the application.
 
-On a Raspberry Pi there is a fourth method, **Raspberry Pi GPIO**: the RP2350 AXSDB steps and checks
-with the target wired to the Pi's own header, so no port to pick. Wiring (and
+The USB debugger is a Windows program, so the page only offers it on Windows.
+
+On a Raspberry Pi there is another method, **Raspberry Pi GPIO**: the RP2350 AXSDB steps and checks
+with the target wired to the Pi's own header, so no port to pick. It does everything in one go: a chip that is
+locked (a board with its original firmware) is erased completely and reset first, and an application gets the
+newest bootloader with it. Wiring (and
 `--axsdb-pins` to change it), the helper to build first, speed estimates and limits:
 [Without the adapter](../ShelfKit-Firmware/telescopes/axsdb/README.md#without-the-adapter-raspberry-pi-gpio).
 It refuses pins that **Settings > Raspberry Pi GPIO** gives a hub, except the hub on the debug wire itself: its RESET and
 BOOT are the same two wires (GPIO5 and GPIO6), so its port and pins are let go for the flash. Such a hub has the same
 thing on its own page, **Overview > Firmware over the Raspberry Pi's pins**, with a check of the wiring that
-writes nothing. It has never run on real hardware.
+writes nothing. On a Pi 3B it takes 5 to 8 minutes.
 
 Only one flash runs at a time. The vendor **debugger** never touches the hub. An **RP2350 AXSDB** or
 **serial** flash through a port not used by a hub runs beside whatever the hub is doing; only a flash
@@ -849,11 +861,14 @@ to `webapp`. `app.App` owns the panes, their logs (a 5000-line ring buffer per p
 stamped and sequenced), the tag list and the image push; `serial_link` owns the ports and one reader
 thread each. Nothing in `app` or `serial_link` knows a browser exists.
 
-The page polls `GET /api/poll?c=<pane>:<epoch>:<seq>,…` a few times a second and gets back only the
-lines it has not seen yet, plus the whole state, which is cheap enough to redraw. `Clear` bumps the
-pane's epoch so the next poll tells the browser to wipe that pane. The spec suggests 10–30 s polling;
-the console needs 200 ms because it is a live UART tail, and only the diff comes back. The full
-endpoint list is in the docstring of [`shelfkit/webapp.py`](shelfkit/webapp.py).
+The page polls `GET /api/poll?c=<pane>=<epoch>:<seq>,…&e=<id>&v=<ver>&wait=4` and gets back only the
+lines and events it has not seen yet. When the server's state version `v` has not changed, the server
+holds the request up to `wait` seconds (waking at once on any serial line, event or state change) and
+replies with `state_unchanged: true` instead of resending the whole state; polling pauses while the
+browser tab is hidden. `Clear` bumps the pane's epoch so the next poll tells the browser to wipe that
+pane. Static assets are pre-compressed with gzip once per file version and revalidated with `ETag`
+(`Cache-Control: no-cache`), and dynamic JSON responses are gzipped on request. The full endpoint list
+is in the docstring of [`shelfkit/webapp.py`](shelfkit/webapp.py).
 
 The screens keep the spec's vocabulary on purpose: hex ids are always 4 uppercase characters with no
 prefix, the status marks are the same everywhere, and `image-rendering: pixelated` keeps the preview

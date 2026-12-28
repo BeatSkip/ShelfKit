@@ -564,6 +564,46 @@ get_firmware() {        # the ready-to-flash files of a release, for the Flash s
     as_user rm -rf "$tmp"
     ok "Firmware files of $tag: $n, checksums checked"
 }
+native_platform() {     # ShelfKit-Server/native/bin/<os>-<arch>
+    case "$(uname -m)" in
+        aarch64|arm64)        printf 'linux-arm64' ;;
+        armv7l|armv7|armv7hl) printf 'linux-armv7' ;;
+        x86_64|amd64)         printf 'linux-x64' ;;
+        *)                    return 1 ;;
+    esac
+}
+get_native() {          # the compiled parts of a release (Python does the same work where one is missing, slower)
+    local tag="$1" plat out archive tmp sum f n=0
+    plat="$(native_platform)" && [ -n "$tag" ] || return 0
+    out="$DIR/ShelfKit-Server/native/bin/$plat"
+    archive="shelfkit-native-$plat.tar.gz"
+    if [ "$(as_user cat "$out/.release" 2> /dev/null)" = "$tag" ]; then
+        ok "Compiled parts of $tag for $plat"
+        return 0
+    fi
+    tmp="$(as_user mktemp -d)"
+    as_user mkdir -p "$out" "$tmp/new"
+    if as_user curl -fsSL -o "$tmp/sums" "$REPO_URL/releases/download/$tag/SHA256SUMS-native.txt" >> "$LOG" 2>&1 < /dev/null; then
+        sum="$(as_user cat "$tmp/sums" | tr -d '\r' | awk -v f="$archive" '{sub(/^\*/, "", $2)} $2 == f {print $1; exit}')"
+        if [[ "$sum" =~ ^[0-9a-f]{64}$ ]] &&
+           quietly "Downloading the compiled parts for $plat" as_user curl -fsSL -o "$tmp/$archive" "$REPO_URL/releases/download/$tag/$archive" &&
+           [ "$(as_user sha256sum "$tmp/$archive" | cut -d' ' -f1)" = "$sum" ] &&
+           as_user tar -xzf "$tmp/$archive" -C "$tmp/new" >> "$LOG" 2>&1; then
+            for f in "$tmp/new"/shelfkit_*.so; do
+                # moved over the old one, never written into it: the running server has that open
+                if [ -f "$f" ] && as_user cp "$f" "$out/.new" && as_user mv -f "$out/.new" "$out/$(basename "$f")"; then n=$((n + 1)); fi
+            done
+        fi
+    fi
+    if [ "$n" -gt 0 ]; then
+        printf '%s\n' "$tag" | as_user tee "$out/.release" > /dev/null
+        ok "Compiled parts of $tag for $plat: $n, checksum checked"
+    else                    # those of another version do not go with this one
+        as_user rm -f "$out"/shelfkit_*.so "$out/.release"
+        warn "Release $tag has no compiled parts for $plat, or they did not arrive well. The server works without them, slower."
+    fi
+    as_user rm -rf "$tmp"
+}
 write_as_root() {       # write_as_root path mode < content
     local tmp
     tmp="$(mktemp)"
@@ -833,6 +873,7 @@ run_install() {
     get_code "$ref"
     get_python
     get_firmware "$tag"
+    get_native "$tag"
     finish_install
 }
 finish_install() {
@@ -853,6 +894,7 @@ code_only() {           # the page's Install button: no root, no service, no que
     get_code "$VERSION"
     get_python
     get_firmware "$tag"
+    get_native "$tag"
     PREV=""
 }
 usage() {

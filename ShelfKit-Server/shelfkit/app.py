@@ -12,21 +12,25 @@ client can ask for "everything after N" instead of re-reading the whole log. A
 
 from __future__ import annotations
 
+import functools
 import itertools
+import json
+import os
 import re
+import sys
 import threading
 import time
-from collections import deque
+from collections import OrderedDict, deque
 from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
-from urllib.parse import urlparse
 
-from . import hub_types, hubhost, prefs as prefs_mod, serial_link, server_status, updates as updates_mod
+from . import displays as displays_mod, hub_types, hubhost, prefs as prefs_mod, serial_link, server_status, updates as updates_mod
 from .firmware import board_name as firmware_board_name
 from .flasher import Flasher, axsdb_problem, resolve_axsdb, same_port
 from .gpio_config import GpioConfig
 from .hub_display import PANELS as HUB_PANELS, HubDisplay
+from .channels import Channels
 from .own_tags import OwnTags
 from .partial import Frames, PartialRefresh
 from .redraw import SOURCE as REDRAW
@@ -240,19 +244,12 @@ EUROPA_POLL_UAS = 705.0
 EUROPA_PUSH_UAS = 195_000.0
 
 
-def estimate_europa_power(poll_s: float | None, rail_off: bool | int | None,
-                          pushes_per_day: float = 0.0,
-                          fw: tuple | None = None) -> dict:
-    """Steady-state average current and CR2450 life estimate for a Europa tag.
-
-    `fw` is its (major, minor, patch, build): NFC tap costs far less from EUROPA_NFC_LOW_FW on.
-    """
-    nfc_ua = EUROPA_SLEEP_NFC_UA if (fw or ()) >= EUROPA_NFC_LOW_FW else EUROPA_SLEEP_HOLD_UA
-    interval = max(10.0, float(poll_s or POLL_DEFAULT_S))
-    off = bool(rail_off)
+@functools.lru_cache(maxsize=256)
+def _europa_power_cached(interval: float, off: bool, pushes: float, low_nfc: bool) -> dict:
+    nfc_ua = EUROPA_SLEEP_NFC_UA if low_nfc else EUROPA_SLEEP_HOLD_UA
     sleep_ua = EUROPA_SLEEP_OFF_UA if off else nfc_ua
     poll_ua = EUROPA_POLL_UAS / interval
-    push_ua = max(0.0, float(pushes_per_day)) * EUROPA_PUSH_UAS / 86400.0
+    push_ua = pushes * EUROPA_PUSH_UAS / 86400.0
     avg_ua = sleep_ua + poll_ua + push_ua
     life_days = round((EUROPA_CELL_MAH * 1000.0) / avg_ua / 24.0)
     usable_days = round((EUROPA_CELL_MAH * EUROPA_USABLE_FRAC * 1000.0) / avg_ua / 24.0)
@@ -274,6 +271,20 @@ def estimate_europa_power(poll_s: float | None, rail_off: bool | int | None,
         "nfc_delta_ua": round(nfc_ua - EUROPA_SLEEP_OFF_UA, 1),
         "push_ua_per_day": round(EUROPA_PUSH_UAS / 86400.0, 2),
     }
+
+
+def estimate_europa_power(poll_s: float | None, rail_off: bool | int | None,
+                          pushes_per_day: float = 0.0,
+                          fw: tuple | None = None) -> dict:
+    """Steady-state average current and CR2450 life estimate for a Europa tag.
+
+    `fw` is its (major, minor, patch, build): NFC tap costs far less from EUROPA_NFC_LOW_FW on.
+    """
+    interval = max(10.0, float(poll_s or POLL_DEFAULT_S))
+    off = bool(rail_off)
+    pushes = max(0.0, float(pushes_per_day))
+    low_nfc = (fw or ()) >= EUROPA_NFC_LOW_FW
+    return dict(_europa_power_cached(interval, off, pushes, low_nfc))
 # V: the hub prints its banner again; firmware without it says "ERR cmd"
 RE_VERSION_ANSWER = re.compile(r"^(\*\*\* ShelfKit hub|ERR )")
 RE_PONG = re.compile(r"^PONG\b")
@@ -300,7 +311,30 @@ RESET_ATTRIBUTION_S = 4.0
 # Connect all: how long a hub gets to print its banner after a reset, and to come to a verdict
 CONNECT_BOOT_S = 4.0
 CONNECT_CHECK_S = 25.0
-PORT_LIST_TTL_S = 2.0  # cache list_ports(): it is an OS enumeration, not free
+PORT_LIST_TTL_S = 5.0  # cache list_ports(): it is an OS enumeration, not free
+PORT_LIST_LINUX_MAX_TTL_S = 30.0  # ... on Linux, while the folders of _linux_port_stamp() are unchanged
+FW_LIST_TTL_S = 2.0    # cache Release/ scan alongside its directory mtime
+STATE_AGE_TTL_S = 1.0  # rebuild cached /api/state JSON at most once per second for age fields
+STATE_VERSION_MAX_S = 5.0  # an open page gets the whole state at least this often
+PNG_CACHE_MAX = 32     # content-addressed preview PNGs kept in RAM
+POLL_WAIT_MAX_S = 5.0  # upper bound on /api/poll?wait= long-poll wait
+_RADIO_PROFILES_VIEW = {
+    band: {str(k): v[0] for k, v in table.items()}
+    for band, table in hubhost.RADIO_BANDS.items()
+}
+
+
+def _linux_port_stamp() -> tuple | None:
+    """Changes when a serial port or its /dev/serial/by-id name comes or goes. None: not on Linux."""
+    if not sys.platform.startswith("linux"):
+        return None
+
+    def changed_at(folder: str) -> int:
+        try:
+            return os.stat(folder).st_mtime_ns
+        except OSError:
+            return 0
+    return tuple(changed_at(f) for f in ("/dev", "/sys/class/tty", "/dev/serial/by-id"))
 
 
 def _stamp() -> str:
@@ -340,12 +374,13 @@ def _gpio_text(port: str | None) -> str | None:
 class Pane:
     """One port, its worker and its ring buffer of log lines."""
 
-    def __init__(self, key: str, spec: PortSpec, on_line) -> None:
+    def __init__(self, key: str, spec: PortSpec, on_line, on_wake=None) -> None:
         self.key = key
         self.spec = spec  # what the user asked for
         # The worker keeps its own copy: that is what the open port is using, so
         # a changed port/baud can be noticed and reopened.
         self.worker = SerialWorker(replace(spec), on_line=on_line)
+        self._on_wake = on_wake
         # (seq, arrival, stamp, text); arrival orders lines across both panes.
         self.log: deque[tuple[int, int, str, str]] = deque(maxlen=MAX_LOG_LINES)
         self.seq = 0
@@ -381,12 +416,26 @@ class Pane:
         self.log.append((self.seq, arrival, _stamp(), text))
         with self.cond:
             self.cond.notify_all()
+        if self._on_wake is not None:
+            self._on_wake()
 
     def clear(self) -> None:
         self.log.clear()
         self.epoch += 1
+        if self._on_wake is not None:
+            self._on_wake()
 
     def since(self, cursor: int) -> list[list]:
+        if cursor >= self.seq or not self.log:
+            return []
+        need = self.seq - cursor
+        n = len(self.log)
+        if need < n:
+            return [
+                [seq, stamp, text]
+                for seq, _arrival, stamp, text in itertools.islice(self.log, n - need, n)
+                if seq > cursor
+            ]
         return [
             [seq, stamp, text]
             for seq, _arrival, stamp, text in self.log
@@ -501,6 +550,7 @@ class App:
         self.inkhost = None                     # InkServices AppHost, see start_inkservices()
         self.templates = None                   # TemplateService, made with it
         self.integrations = None                # the smart home, see start_integrations()
+        self.channels = Channels(self)          # the meeting and the work channel
         self.tagkeys = TagKeys(self)            # which tags are locked to us, and their keys
         self.server_base: str | None = None     # http://<bound address>:<port>, set by make_server
         self.started_at: float = time.time()
@@ -515,6 +565,26 @@ class App:
         # the last "Connect all": {"active", "at", "hubs": {key: {"state", "text"}}}
         self.hub_connect: dict = {"active": False, "at": None, "hubs": {}}
         self._connect_reset = threading.Lock()  # resets one at a time: see _connect_hub()
+        # Live poll wakeup & state caching: long_poll is enabled by webapp.make_server()
+        # (left False in single-threaded callers like Demo/sim/world.py).
+        self.long_poll = False
+        self._services_ready = threading.Event()
+        self._services_ready.set()
+        self._poll_cond = threading.Condition()
+        self._wake_gen = 0
+        self._state_rev = 1
+        self._state_version = 1
+        self._state_version_at = 0.0
+        self._state_cache_key = None
+        self._state_cache_encoded: tuple[bytes, bytes | None, int, float] | None = None
+        self._ports_lock = threading.Lock()
+        self._ports_rev = 0
+        self._ports_stamp: tuple | None = None
+        self._fw_lock = threading.Lock()
+        self._fw_scan = threading.Lock()        # one request reads the files, the others wait for it
+        self._fw_cache: tuple[str, int, float, list[dict]] | None = None
+        self._fw_rev = 0
+        self._png_cache: OrderedDict[tuple[str, str], bytes] = OrderedDict()
         for i, spec in enumerate(specs):
             key = pane_key(spec.name, i)
             self.keys.append(key)
@@ -545,7 +615,25 @@ class App:
             self.open_pane(key)
 
     def _new_pane(self, key: str, spec: PortSpec) -> Pane:
-        return Pane(key, spec, on_line=lambda text: self._on_line(key, text))
+        return Pane(key, spec, on_line=lambda text: self._on_line(key, text),
+                    on_wake=self.wake_pollers)
+
+    def wait_services(self, timeout: float = 30.0) -> None:
+        """Wait until background start-up services (inkservices, templates, integrations) finish."""
+        if not self._services_ready.is_set():
+            self._services_ready.wait(timeout)
+
+    def wake_pollers(self) -> None:
+        """Wake any /api/poll request waiting for new lines, events or state changes."""
+        with self._poll_cond:
+            self._wake_gen += 1
+            self._poll_cond.notify_all()
+
+    def _touch(self) -> None:
+        """Mark App state changed so cached snapshots invalidate and long-pollers wake at once."""
+        with self.lock:
+            self._state_rev += 1
+        self.wake_pollers()
 
     # ── persistence ────────────────────────────────────────────────────────
     def _restore_hubs(self, saved: dict) -> None:
@@ -657,15 +745,17 @@ class App:
         render it again and point the tag at that frame. (Its text is what the label says
         now; for a service label that is the same tag id, alias and note.)
         """
+        with self.lock:
+            pushes = {addr: p for addr, p in self.tag_push.items() if p[0].startswith("service-")}
+        if not pushes:
+            return
         try:
             from . import preview
         except Exception:  # noqa: BLE001 - no Pillow, no thumbnails anyway
             return
-        with self.lock:
-            pushes = dict(self.tag_push)
         for addr, (name, at, key) in pushes.items():
             label = REPO_ROOT / "ShelfKit-Server" / "data" / "service" / name
-            if not name.startswith("service-") or not label.is_file():
+            if not label.is_file():
                 continue
             try:
                 if key and self.store.bitmap_png(key) is not None:
@@ -701,6 +791,7 @@ class App:
                 return {"ok": False, "error": "; ".join(problems), "prefs": self._prefs_view()}
             hiding = self.prefs["show_tag_port"] and not merged["show_tag_port"]
             self.prefs = merged
+        self._touch()
         self._save_setting(prefs_mod.SETTING_KEY, merged)
         if "hub_led" in options:
             threading.Thread(target=self.sync_hub_led, daemon=True).start()
@@ -941,6 +1032,7 @@ class App:
             self.store.add_event(event, hex_id, detail)
         if self.integrations is not None:
             self.integrations.changed()         # only wakes its own thread
+        self.wake_pollers()
 
     def events(self, since: int = 0, limit: int = 500) -> list[list]:
         """Event log rows newer than `since` (durable; backs the Logs screen)."""
@@ -959,17 +1051,28 @@ class App:
         return self.store.latest_event_id() if self.store is not None else 0
 
     def bitmap_png(self, key: str, kind: str) -> bytes | None:
-        """A rendered frame's PNG: from the render cache, else from the store."""
-        try:
-            from . import preview
-        except Exception:  # noqa: BLE001 - Pillow missing
-            preview = None
+        """A rendered frame's PNG: from the render cache, else from the store (LRU-cached)."""
+        if not key:
+            return None
+        preview = sys.modules.get("shelfkit.preview")
         if preview is not None:
             rendered = preview.cached(key)
             if rendered is not None:
                 return rendered.original_png if kind == "original" else rendered.device_png
+        cache_key = (key, kind)
+        with self.lock:
+            hit = self._png_cache.get(cache_key)
+            if hit is not None:
+                self._png_cache.move_to_end(cache_key)
+                return hit
         if self.store is not None:
-            return self.store.bitmap_png(key, kind)
+            data = self.store.bitmap_png(key, kind)
+            if data is not None:
+                with self.lock:
+                    self._png_cache[cache_key] = data
+                    while len(self._png_cache) > PNG_CACHE_MAX:
+                        self._png_cache.popitem(last=False)
+            return data
         return None
 
     def set_tag(self, hex_id: str, **fields) -> dict | None:
@@ -1005,6 +1108,7 @@ class App:
             if "grid_col" in clean:
                 meta["col"] = clean["grid_col"]
             hex_code = f"{addr:04X}"
+        self._touch()
         if self.store is not None:
             self.store.update_tag(hex_code, **clean)
         return dict(meta, hex_id=hex_code)
@@ -1042,6 +1146,7 @@ class App:
 
 
     def _checked_in(self, addr: int) -> None:
+        self.channels.checked_in(addr)
         self._pump_queue(addr)
         self._rearm_pending()               # its second command, or a slot that came free
         self._maybe_stagger(addr)
@@ -1244,14 +1349,8 @@ class App:
             led = RE_LED_OK.match(text)
             if led:
                 pane.led_sent = led.group(1) == "1"
-        if counted is not None and self.store is not None:
-            # The store owns the counter, so a restart continues the same number.
-            self.tags[counted] = self.store.touch_tag(f"{counted:04X}")
-        if hub_store is not None:
-            if self.store is not None:
-                self.store.update_tag(hub_store[0], hub_pane=hub_store[1])
-            if self._armed_on.get(counted, key) != key:
-                self._unarm(counted)        # the hub it left must not answer for it
+        if hub_store is not None and self._armed_on.get(counted, key) != key:
+            self._unarm(counted)            # the hub it left must not answer for it
         if text.startswith("OTHER src="):
             self.own.heard(key, text)
         if hub_found:
@@ -1271,37 +1370,11 @@ class App:
                 self._fastbaud_failed.discard(key)
             self._rearm_pending()
             threading.Timer(HEARTBEAT_OPEN_DELAY_S, self._on_hub_boot, args=(key,)).start()
-        if event is not None:
+        if counted is not None:
+            self._store_poll(counted, [e for e in (event, fw_event, shown_event) if e is not None],
+                             hub_store, radio_store, board_store, fw_store, volt_store)
+        elif event is not None:
             self._event(*event)
-        installed = None
-        if fw_store is not None and self.store is not None:
-            hex_id, info = fw_store      # every report is kept, and the latest per tag
-            now_running = f"{info['version']}-{info['build']}"
-            before = self.store.record_fw(hex_id, info["version"], info["build"],
-                                          info["avg_ua"], info["life_days"], info["at"],
-                                          info.get("uptime_s"))
-            if before != now_running:
-                installed = ("installed", hex_id, f"{before} -> {now_running}" if before
-                             else f"first report: {now_running}")
-        if radio_store is not None and self.store is not None:
-            self.store.update_tag(radio_store[0], radio=radio_store[1], rail_off=radio_store[2])
-        if board_store is not None and self.store is not None:
-            self.store.update_tag(board_store[0], board=board_store[1])
-        if volt_store is not None and self.store is not None:
-            hex_id, vraw, at, load_fields = volt_store
-            extra = {}
-            if load_fields is not None:
-                sag, temp, esag = int(load_fields[0], 16), int(load_fields[1]), int(load_fields[2], 16)
-                extra = {"sag": None if sag == 0xFF else sag,
-                         "temp": None if temp == -128 else temp,
-                         "esag": None if esag == 0xFF else esag}
-            self.store.add_voltage(hex_id, vraw, at, **extra)   # every reading, for the history chart
-        if fw_event is not None:
-            self._event(*fw_event)
-        if shown_event is not None:
-            self._event(*shown_event)
-        if installed is not None:
-            self._event(*installed)
         if tap is not None:
             self._event("tap", tap, "NFC tap, reported by the tag")
             if self.integrations is not None:
@@ -1312,6 +1385,30 @@ class App:
                                  daemon=True).start()
         if learn:
             self._learn_boot_state(key)
+
+    def _store_poll(self, addr: int, events: list[tuple], hub, radio, board, fw, volt) -> None:
+        """Everything one check-in said, in one transaction: seven commits cost an SD card more.
+        Called after the tag had its answer, as it listens for about 2 s only."""
+        if self.store is not None:
+            voltage = None
+            if volt is not None:
+                _hex, raw, at, load = volt
+                extra = {}
+                if load is not None:
+                    sag, temp, esag = int(load[0], 16), int(load[1]), int(load[2], 16)
+                    extra = {"sag": None if sag == 0xFF else sag,
+                             "temp": None if temp == -128 else temp,
+                             "esag": None if esag == 0xFF else esag}
+                voltage = (raw, at, extra)
+            # The store owns the counter, so a restart continues the same number.
+            self.tags[addr] = self.store.record_poll(
+                f"{addr:04X}", hub_pane=hub[1] if hub else None,
+                radio=radio[1] if radio else None, rail_off=radio[2] if radio else None,
+                board=board[1] if board else None, fw_info=fw[1] if fw else None,
+                voltage=voltage, events=events)
+        if self.integrations is not None:
+            self.integrations.changed()
+        self.wake_pollers()
 
     def _not_shown(self, addr: int, result: int, text: str, fw: tuple) -> str | None | bool:
         """Why the last picture is not on the glass, None when it is, False when the report
@@ -1586,6 +1683,7 @@ class App:
             self.hub_order = wanted + [k for k in known if k not in wanted]
             order = list(self.hub_order)
         self._save_setting(HUB_ORDER_SETTING, order)
+        self._touch()
         return {"ok": True}
 
     def hub_key_for(self, addr: int | None = None) -> str:
@@ -1690,6 +1788,13 @@ class App:
                     and self._hub_radio_kind(k) == kind and self._hub_band(k) == self._hub_band(key)
                     and self._hub_radio(k) == self._hub_radio(key)}
 
+    def _peers_on(self, key: str, profile: int) -> list[str]:
+        """The other open 868/915 MHz hubs on this profile, on the same band."""
+        with self.lock:
+            return [k for k in self.hub_keys()
+                    if k != key and self.panes[k].worker.is_open and self._hub_radio_kind(k) == "axsem"
+                    and self._hub_band(k) == self._hub_band(key) and self._hub_radio(k) == profile]
+
     def _transfer_running(self) -> bool:
         """Something is using a hub. Transfers run one at a time over all hubs (the sessions
         that join one are part of it), so this holds for every hub."""
@@ -1737,27 +1842,141 @@ class App:
         return next((key for key in self.keys if not self.is_hub(key)), None)
 
     def _port_list(self) -> list[list[str]]:
-        """The detected ports, cached: this is an OS enumeration and the page asks
-        for the state several times a second."""
+        """The detected ports, cached outside App.lock: this is an OS enumeration and
+        must not stall serial hub threads or HTTP clicks on a Raspberry Pi."""
         now = time.monotonic()
-        fetched, ports = self._ports
-        if now - fetched > PORT_LIST_TTL_S:
-            ports = [list(port) for port in available_ports()]
-            self._ports = (now, ports)
-        return ports
+        with self._ports_lock:
+            fetched, ports = self._ports
+            if fetched > 0.0 and now - fetched <= PORT_LIST_TTL_S:
+                return ports
+            if fetched > 0.0 and self._ports_stamp is not None and now - fetched <= PORT_LIST_LINUX_MAX_TTL_S:
+                stamp = _linux_port_stamp()
+                if stamp == self._ports_stamp:
+                    return ports
+        stamp = _linux_port_stamp()
+        fresh = [list(port) for port in available_ports()]
+        with self._ports_lock:
+            if fresh != self._ports[1]:
+                self._ports_rev += 1
+            self._ports = (now, fresh)
+            self._ports_stamp = stamp
+        return fresh
+
+    def _state_key(self) -> tuple:
+        """Cheap fingerprint of every mutable piece of App state. Called under self.lock."""
+        now_m = time.monotonic()
+        while self._air and now_m - self._air[0][0] > 3600.0:
+            self._air.popleft()
+            self._state_rev += 1
+        mc = getattr(self, "_mc", None)
+        mc_sig = (
+            (mc["state"], len(mc["targets"]),
+             int(time.time()) if mc["state"] == "joining" else 0)
+            if mc else None
+        )
+        flash = self.flash
+        hd = self.hubdisp
+        return (
+            self._state_rev,
+            self.status,
+            self.sending,
+            self.send_to,
+            self.progress,
+            self.display_busy,
+            len(self.tags),
+            sum(self.tags.values()),
+            len(self.tag_push),
+            len(self.tag_fw),
+            len(self.tag_vdd),
+            len(self.tag_shown),
+            tuple((j["id"], j["state"], j.get("error")) for j in self.queue),
+            tuple(
+                (k, p.seq, p.epoch, p.spec.port, p.spec.baud,
+                 p.worker.is_open, p.worker.status, p.worker.dtr, p.worker.rts,
+                 p.worker.rx_lines, p.disabled, p.removed, p.label, p.band, p.profile,
+                 p.heartbeat.get("state"), p.heartbeat.get("at"), p.heartbeat.get("ms"))
+                for k, p in self.panes.items()
+            ),
+            flash.active, flash.log_n, flash.result, flash.method, flash.file, flash.error,
+            self.dump.get("active"), self.dump.get("have"), self.dump.get("error"), self.dump.get("id"),
+            hd.last_at, hd.last_result, tuple(hd.config.items()), tuple(hd.shown or ()),
+            len(self.own.others), len(self.own.ignored or ()), len(self.own.released or ()),
+            self.channels.rev,
+            len(self.tagkeys.keys),
+            tuple((a, t.get("stage"), t.get("code")) for a, t in self.tagkeys.talks.items()),
+            self.tagkeys.seen or "",
+            self.updates.available(),
+            self._ports_rev,
+            self._fw_rev,
+            id(self.prefs),
+            self.hub_connect.get("active"),
+            self.hub_connect.get("at"),
+            mc_sig,
+            len(self._air),
+            tuple(self.hub_order),
+        )
+
+    def _current_state_version_locked(self) -> tuple[int, tuple]:
+        """Update and return (state_version, state_key). Caller holds self.lock."""
+        key = self._state_key()
+        now = time.monotonic()
+        # The key can miss a change (made after its log line, or in a field it leaves out), so a
+        # version never counts as current for longer than this.
+        if key != self._state_cache_key or now - self._state_version_at >= STATE_VERSION_MAX_S:
+            self._state_version_at = now
+            self._state_version += 1
+            self._state_cache_key = key
+            self._state_cache_encoded = None
+        return self._state_version, key
 
     def state(self) -> dict:
+        # Refresh slow OS/filesystem caches outside self.lock so radio threads and clicks never wait.
+        ports = self._port_list()
+        fw_cands = self.firmware_candidates()
         with self.lock:
             now = time.time()          # wall clock: these ages survive a restart
+            state_version, _ = self._current_state_version_locked()
             detail = {}
             counts = self._hub_tags()
             pane_states = [self._pane_state(key, counts) for key in self.keys]
+
+            # Pre-index active queue jobs once in O(Q) instead of scanning per tag.
+            pending_nfc: set[int] = set()
+            pending_rail: dict[int, bool] = {}
+            pending_radio: dict[int, object] = {}
+            pending_band: dict[int, object] = {}
+            pending_poll: dict[int, object] = {}
+            for j in self.queue:
+                if j["state"] in ("pending", "running"):
+                    ja = j["addr"]
+                    jk = j["kind"]
+                    if jk == "nfc":
+                        pending_nfc.add(ja)
+                    elif jk == "rail":
+                        pending_rail[ja] = bool(j["params"].get("off"))
+                    elif jk == "radio":
+                        pending_radio[ja] = j["params"].get("profile")
+                        pending_band[ja] = j["params"].get("band")
+                    elif jk == "interval":
+                        pending_poll[ja] = j["params"].get("seconds")
+
+            band_boards = (None, *HUB_BAND_TAG_BOARD.values())
             for addr, count in self.tags.items():
                 push = self.tag_push.get(addr)
                 told = self.tag_shown.get(addr)
                 if told is not None and (push is None or told[1] <= push[1]):
                     told = None                     # about an earlier picture
                 meta = self.tag_meta.get(addr) or {}
+                board = self._board_of(addr)
+                fw_tup = self._fw_tuple(addr)
+                fw_cmp = fw_tup or ()
+                need_rail = GANYMEDE_TAP_FW if board == 0x13 else RAIL_MIN_FW
+                preset = displays_mod.preset_for_board(board)
+                code = meta.get("radio")
+                if code is not None:
+                    radio_prof, tag_band = hubhost.split_code(code)
+                else:
+                    radio_prof, tag_band = None, TAG_BOARD_BAND.get(board, "eu")
                 detail[str(addr)] = {
                     "count": count,
                     "seen": round(now - self.tag_seen.get(addr, now), 1),
@@ -1772,55 +1991,40 @@ class App:
                     # the link a phone opens, as last read back from the tag's NFC chip,
                     # and whether a write is still queued
                     "nfc_url": meta.get("nfc_url"),
-                    "nfc_pending": any(
-                        j["addr"] == addr and j["kind"] == "nfc"
-                        and j["state"] in ("pending", "running") for j in self.queue),
+                    "nfc_pending": addr in pending_nfc,
                     # the power mode the tag acknowledged (None = never set: the firmware
                     # default, NFC tap), a change still queued, and whether its firmware
                     # can take one at all
                     "rail_off": meta.get("rail_off"),
-                    "rail_pending": next(
-                        (bool(j["params"].get("off")) for j in reversed(self.queue)
-                         if j["addr"] == addr and j["kind"] == "rail"
-                         and j["state"] in ("pending", "running")), None),
-                    "rail_supported": self.rail_supported(addr)[0],
+                    "rail_pending": pending_rail.get(addr),
+                    "rail_supported": fw_tup is not None and fw_tup >= need_rail,
                     # the radio profile it stores (from its poll), a change still queued,
                     # and whether it is on its fallback (profile 0) right now
-                    "radio": (None if meta.get("radio") is None
-                              else hubhost.split_code(meta["radio"])[0]),
+                    "radio": radio_prof,
                     "radio_fallback": meta.get("radio_fallback"),
-                    "band": self._tag_band(addr),
+                    "band": tag_band,
                     # its board id (shelfboard.h; None = not known), whether it is only
                     # worked out from its hub (_board_of), and the panel that board has
-                    "board": self._board_of(addr),
+                    "board": board,
                     "board_assumed": meta.get("board") is None,
-                    "panel": self._panel_of(addr),
+                    "panel": [preset.width, preset.height],
                     # the pane of the hub that last heard it (None: not known)
                     "hub": self.tag_hub.get(addr),
-                    "board_name": firmware_board_name(self._board_of(addr)),
-                    "radio_pending": next(
-                        (j["params"].get("profile") for j in reversed(self.queue)
-                         if j["addr"] == addr and j["kind"] == "radio"
-                         and j["state"] in ("pending", "running")), None),
-                    "band_pending": next(
-                        (j["params"].get("band") for j in reversed(self.queue)
-                         if j["addr"] == addr and j["kind"] == "radio"
-                         and j["state"] in ("pending", "running")), None),
-                    "band_supported": (self._fw_tuple(addr) or ()) >= BAND_MIN_FW,
+                    "board_name": firmware_board_name(board),
+                    "radio_pending": pending_radio.get(addr),
+                    "band_pending": pending_band.get(addr),
+                    "band_supported": fw_cmp >= BAND_MIN_FW,
                     # False = a 2.4 GHz board: the 868/915 MHz profiles are not for it
-                    "radio_bands": self._board_of(addr) in (None, *HUB_BAND_TAG_BOARD.values()),
-                    "radio_supported": (self._fw_tuple(addr) or ()) >= BIG_MIN_FW,
-                    "poll_pending_s": next(
-                        (j["params"].get("seconds") for j in reversed(self.queue)
-                         if j["addr"] == addr and j["kind"] == "interval"
-                         and j["state"] in ("pending", "running")), None),
+                    "radio_bands": board in band_boards,
+                    "radio_supported": fw_cmp >= BIG_MIN_FW,
+                    "poll_pending_s": pending_poll.get(addr),
                     "vdd": self._vdd_of(addr, now),
                     "key": self.tagkeys.view(addr),     # locked to us? (tagkeys.py)
                     "fw": self._fw_of(addr, now),
                     "power_est": (
                         estimate_europa_power(meta.get("poll_s"), meta.get("rail_off"),
-                                              fw=self._fw_tuple(addr))
-                        if self._board_of(addr) in (None, 0x11) else None
+                                              fw=fw_tup)
+                        if board in (None, 0x11) else None
                     ),
                     "push": (
                         {
@@ -1839,10 +2043,12 @@ class App:
                 }
             return {
                 "panes": pane_states,
-                "ports": self._port_list(),
+                "ports": ports,
                 "tags": [[addr, count] for addr, count in sorted(self.tags.items())],
                 "tag_info": detail,
                 "others": self.own.view(),      # heard, but not ours (own_tags.py)
+                "released": sorted(f"{a:04X}" for a in self.own._released()),   # another ShelfKit runs them
+                "channels": self.channels.view(),       # the work channel (channels.py)
                 "keys": self.tagkeys.summary(),
                 "hub": self.hub_key(),          # the primary one
                 "hub_order": self.hub_list(),
@@ -1859,7 +2065,7 @@ class App:
                 "status": self.status,
                 "reset_ms": int(RESET_PULSE_S * 1000),
                 "max_lines": MAX_LOG_LINES,
-                "firmware": self.firmware_candidates(),
+                "firmware": fw_cands,
                 "dump": self.dump,
                 "queue": self.queue_jobs(),
                 "airtime": self.airtime(),
@@ -1871,13 +2077,80 @@ class App:
                 "flash": self.flash.info(),
                 "multicast": self.mc_state(),
                 # the names of the radio profiles, per band; tag_info has each tag's band
-                "radio_profiles": {band: {str(k): v[0] for k, v in table.items()}
-                                   for band, table in hubhost.RADIO_BANDS.items()},
+                "radio_profiles": _RADIO_PROFILES_VIEW,
                 "hub_band": self._hub_band(self.hub_key()),
+                "state_version": state_version,
             }
 
-    def poll(self, cursors: dict[str, str], event_cursor: int = 0) -> dict:
-        """New log lines per pane plus new events. Cursors are "epoch:seq"."""
+    def state_encoded(self, need_gzip: bool = True) -> tuple[bytes, bytes | None, int]:
+        """(raw_json_bytes, gzipped_bytes_or_none, state_version), cached until state changes
+        or STATE_AGE_TTL_S passes so repeated /api/state calls don't re-serialise or re-zip.
+
+        Pass `need_gzip=False` when the caller splices raw bytes into a larger envelope
+        (such as poll_encoded) so gzip does not run twice.
+        """
+        self._port_list()
+        self.firmware_candidates()
+        now_m = time.monotonic()
+        with self.lock:
+            ver, key = self._current_state_version_locked()
+            cached = self._state_cache_encoded
+            if cached is None or cached[2] != ver or now_m - cached[3] >= STATE_AGE_TTL_S:
+                cached = None
+        if cached is None:
+            st = self.state()
+            raw, gz, ver = json.dumps(st, separators=(",", ":")).encode("utf-8"), None, st["state_version"]
+            at = time.monotonic()
+        else:
+            raw, gz, ver, at = cached
+        if need_gzip and gz is None and len(raw) >= 512:
+            import gzip
+            packed = gzip.compress(raw, compresslevel=4)
+            gz = packed if len(packed) < len(raw) else None
+        with self.lock:
+            if self._state_version == ver:
+                self._state_cache_encoded = (raw, gz, ver, at)
+        return raw, gz, ver
+
+    def _has_poll_updates(self, cursors: dict[str, str], event_cursor: int,
+                          state_version: int | None) -> bool:
+        """True if new lines, new events, a state change, or shutdown is ready for a poller."""
+        if self.closing:
+            return True
+        if self.event_cursor() > event_cursor:
+            return True
+        with self.lock:
+            for key in self.keys:
+                pane = self.panes[key]
+                epoch, seq = _split_cursor(cursors.get(key))
+                if epoch != pane.epoch or pane.seq > seq:
+                    return True
+            if state_version is not None:
+                ver, _ = self._current_state_version_locked()
+                if ver != state_version:
+                    return True
+        return False
+
+    def _wait_poll(self, cursors: dict[str, str], event_cursor: int,
+                   state_version: int | None, wait: float) -> None:
+        """Sleep on _poll_cond until something changes for this poller or `wait` expires."""
+        if wait <= 0.0 or not self.long_poll:
+            return
+        deadline = time.monotonic() + min(wait, POLL_WAIT_MAX_S)
+        while True:
+            with self._poll_cond:
+                gen = self._wake_gen
+            if self._has_poll_updates(cursors, event_cursor, state_version):
+                return
+            left = deadline - time.monotonic()
+            if left <= 0.0:
+                return
+            with self._poll_cond:
+                if self._wake_gen != gen:
+                    continue
+                self._poll_cond.wait(timeout=min(left, 0.5))
+
+    def _collect_panes(self, cursors: dict[str, str]) -> dict[str, dict]:
         out: dict[str, dict] = {}
         with self.lock:
             for key in self.keys:
@@ -1891,12 +2164,72 @@ class App:
                     "cursor": pane.seq,
                     "reset": epoch != pane.epoch,
                 }
+        return out
+
+    def poll(self, cursors: dict[str, str], event_cursor: int = 0,
+             state_version: int | None = None, wait: float = 0.0) -> dict:
+        """New log lines per pane plus new events. Cursors are "epoch:seq".
+
+        When `state_version` is given and matches the server's current state version,
+        `state` is omitted and `state_unchanged: True` is returned instead.
+        """
+        if wait > 0.0:
+            self._wait_poll(cursors, event_cursor, state_version, wait)
+        self._port_list()
+        self.firmware_candidates()
+        out = self._collect_panes(cursors)
+        evs = self.events(event_cursor)
+        ec = self.event_cursor()
+        with self.lock:
+            cur_ver, _ = self._current_state_version_locked()
+        if state_version is not None and cur_ver == state_version:
+            return {
+                "panes": out,
+                "events": evs,
+                "event_cursor": ec,
+                "state_unchanged": True,
+                "state_version": cur_ver,
+            }
         return {
             "panes": out,
             "state": self.state(),
-            "events": self.events(event_cursor),
-            "event_cursor": self.event_cursor(),
+            "events": evs,
+            "event_cursor": ec,
+            "state_version": cur_ver,
         }
+
+    def poll_encoded(self, cursors: dict[str, str], event_cursor: int = 0,
+                     state_version: int | None = None, wait: float = 0.0) -> tuple[bytes, bytes | None]:
+        """HTTP fast path for /api/poll: reuses cached state JSON bytes when state changed,
+        and skips state completely when `state_version` is already current."""
+        if wait > 0.0:
+            self._wait_poll(cursors, event_cursor, state_version, wait)
+        self._port_list()
+        self.firmware_candidates()
+        out = self._collect_panes(cursors)
+        evs = self.events(event_cursor)
+        ec = self.event_cursor()
+        with self.lock:
+            cur_ver, _ = self._current_state_version_locked()
+        if state_version is not None and cur_ver == state_version:
+            raw = json.dumps({
+                "panes": out,
+                "events": evs,
+                "event_cursor": ec,
+                "state_unchanged": True,
+                "state_version": cur_ver,
+            }, separators=(",", ":")).encode("utf-8")
+            return raw, None
+        state_raw, _state_gz, ver = self.state_encoded(need_gzip=False)
+        prefix = json.dumps({
+            "panes": out,
+            "events": evs,
+            "event_cursor": ec,
+            "state_version": ver,
+        }, separators=(",", ":")).encode("utf-8")
+        # Splice cached state JSON bytes directly into the wrapper object without re-encoding.
+        raw = prefix[:-1] + b',"state":' + state_raw + b"}"
+        return raw, None
 
     # ── port control ───────────────────────────────────────────────────────
     def open_pane(self, key: str, port: str | None = None, baud=None) -> None:
@@ -2154,7 +2487,11 @@ class App:
         return {"ok": True, "key": key, "sent": True}
 
     def _hub_radio_want(self, key: str) -> int:
-        """The radio profile this hub should run: its own, else the one from Settings."""
+        """The radio profile this hub should run now: 0 while it looks for new tags."""
+        return 0 if key in self.channels.visits else self.hub_home_profile(key)
+
+    def hub_home_profile(self, key: str) -> int:
+        """The hub's own radio profile, else the one from Settings."""
         pane = self.panes.get(key)
         if pane is not None and pane.profile is not None:
             return pane.profile
@@ -2334,6 +2671,7 @@ class App:
         pane.worker.close()
         with self.lock:
             self.status = f"{pane.spec.name}: closed"
+        self._touch()
 
     def _set_disabled(self, pane: Pane, disabled: bool) -> None:
         pane.disabled = disabled
@@ -2365,6 +2703,7 @@ class App:
         if self._transfer_running():
             return {"ok": False, "error": "The hub is busy with a transfer. Wait for it first"}
         self._set_disabled(pane, True)
+        self.own.silence(key)
         pane.worker.close()
         with self.lock:
             self._forget_arms(key)           # what waits for its tags is armed again later
@@ -2799,6 +3138,7 @@ class App:
         pane.worker.set_line(line, value)
         with self.lock:
             self.status = f"{pane.spec.name}: {line.upper()} {'asserted' if value else 'released'}"
+        self._touch()
 
     def toggle_line(self, key: str, line: str) -> None:
         pane = self.panes.get(key)
@@ -2810,6 +3150,7 @@ class App:
                 f"{pane.spec.name}: {line.upper()} "
                 f"{'asserted' if getattr(pane.worker, line) else 'released'}"
             )
+        self._touch()
 
     SEND_EOL = {"none": b"", "lf": b"\n", "cr": b"\r", "crlf": b"\r\n"}
 
@@ -3021,36 +3362,75 @@ class App:
 
     # ── wireless firmware update ────────────────────────────────────────────
     def firmware_candidates(self) -> list[dict]:
-        """The HEX files a tag could be updated with: Release/ newest first."""
-        from . import firmware
+        """The HEX files a tag could be updated with: Release/ newest first.
 
-        found = []
+        Cached per (folder, dir_mtime_ns) with a short TTL so /api/poll doesn't
+        glob Release/ and stat every file several times a second.
+        """
         folder = REPO_ROOT / "Release"
+        folder_str = str(folder)
+        now = time.monotonic()
         try:
-            files = sorted(folder.glob("*.hex"), key=lambda p: p.stat().st_mtime, reverse=True)
+            dir_mtime = folder.stat().st_mtime_ns
         except OSError:
-            files = []
+            with self._fw_lock:
+                if self._fw_cache is not None and self._fw_cache[3]:
+                    self._fw_rev += 1
+                self._fw_cache = None
+            return []
+        with self._fw_lock:
+            hit = self._fw_cache
+            if hit is not None and hit[0] == folder_str and hit[1] == dir_mtime and now - hit[2] < FW_LIST_TTL_S:
+                return hit[3]
+        with self._fw_scan:
+            with self._fw_lock:
+                again = self._fw_cache
+            if again is not hit and again is not None and again[:2] == (folder_str, dir_mtime):
+                return again[3]                 # read while this one waited
+            return self._scan_firmware(folder, dir_mtime)
+
+    def _scan_firmware(self, folder: Path, dir_mtime: int) -> list[dict]:
+        from . import firmware
         from .flasher import axsem_image
-        # AX8052 images, and Ganymede's (EFR32FG22, 24-bit OTA): the serial flasher leaves
-        # those to Simplicity Commander, but the radio can carry them
-        ota = [f for f in files
-               if axsem_image(f.name) or f.name.lower().startswith("shelfkit-ganymede")]
-        for path in ota[:12]:
-            try:
-                stat = path.stat()
-            except OSError:
-                continue
+
+        now = time.monotonic()
+        entries = []
+        try:
+            with os.scandir(folder) as it:
+                for entry in it:
+                    low = entry.name.lower()
+                    if not low.endswith(".hex"):
+                        continue
+                    # AX8052 images, and Ganymede's (EFR32FG22, 24-bit OTA): the serial flasher leaves
+                    # those to Simplicity Commander, but the radio can carry them
+                    if not (axsem_image(entry.name) or low.startswith("shelfkit-ganymede")):
+                        continue
+                    try:
+                        st = entry.stat()
+                    except OSError:
+                        continue
+                    entries.append((st.st_mtime, st.st_size, entry.name, Path(entry.path)))
+        except OSError:
+            entries = []
+        entries.sort(key=lambda item: item[0], reverse=True)
+        found = []
+        for mtime, size, name, path in entries[:12]:
             board = firmware.file_board(path)
             found.append({
-                "name": path.name,
+                "name": name,
                 "path": str(path),
-                "size": stat.st_size,
-                "at": round(stat.st_mtime, 1),
-                "ok": not path.name.count("-full-"),   # a bundle carries the bootloader
+                "size": size,
+                "at": round(mtime, 1),
+                "ok": not name.count("-full-"),   # a bundle carries the bootloader
                 "build": (firmware.file_info(path) or {}).get("text"),   # version+build stamped in it
                 "board": board,                     # board id stamped in it (None = before ids)
                 "board_name": firmware.board_name(board),
             })
+        with self._fw_lock:
+            old = self._fw_cache[3] if self._fw_cache is not None else None
+            if found != old:
+                self._fw_rev += 1
+            self._fw_cache = (str(folder), dir_mtime, now, found)
         return found
 
     def flash_firmware(self, addr: int, path: str) -> dict:
@@ -3062,14 +3442,14 @@ class App:
         """
         from . import firmware
 
+        key = self.hub_key_for(addr)
         try:
-            image, entry = firmware.check_image(Path(path))
+            image, entry, payloads = firmware.prepare(Path(path), self._fw_chunk(addr, key))
         except firmware.ImageError as exc:
             return {"ok": False, "error": str(exc)}
         wrong = firmware.check_board(image, self._board_of(addr))
         if wrong:
             return {"ok": False, "error": wrong}
-        key = self.hub_key_for(addr)
         pane = self.panes.get(key)
         if pane is None:
             return {"ok": False, "error": "no hub pane"}
@@ -3090,20 +3470,31 @@ class App:
                     f"{name} ({len(image)} B" + (f", {stamp['text']}" if stamp else "") + ")")
         threading.Thread(
             target=self._flash_worker,
-            args=(key, addr, image, name, cancel),
+            args=(key, addr, image, payloads, name, cancel),
             name="flash-firmware",
             daemon=True,
         ).start()
-        return {"ok": True, "frames": sum(1 for _ in firmware.frames(image)),
+        return {"ok": True, "frames": len(payloads),
                 "entry": f"{entry:04X}", "bytes": len(image),
                 "transfer": "24-bit" if firmware.is_24bit(image) else "16-bit"}
 
-    def _flash_worker(self, key: str, addr: int, image: bytes, name: str, cancel) -> None:
+    def _fw_chunk(self, addr: int, key: str) -> int:
+        # a Ganymede image goes as BEGIN24/CHUNK24 (27-byte chunks on a 31-byte link)
+        from . import firmware
+        return firmware.SM_FW_CHUNK_BIG if self._big(addr, key) else firmware.SM_FW_CHUNK
+
+    def _fw_ahead(self, addr: int, path: str) -> None:
+        """Read a queued update now, not when its tag checks in and listens (firmware.prepare)."""
+        from . import firmware
+        try:
+            firmware.prepare(Path(path), self._fw_chunk(addr, self.hub_key_for(addr)))
+        except Exception:  # noqa: BLE001 - its own turn reports what is wrong with it
+            pass
+
+    def _flash_worker(self, key: str, addr: int, image: bytes, payloads: list[bytes], name: str,
+                      cancel) -> None:
         from . import firmware
 
-        chunk = firmware.SM_FW_CHUNK_BIG if self._big(addr, key) else firmware.SM_FW_CHUNK
-        # a Ganymede image goes as BEGIN24/CHUNK24 (27-byte chunks on a 31-byte link)
-        payloads = list(firmware.frames(image, chunk))
         total = len(payloads)
         # BEGIN erases the whole update area first: Ganymede's W25Q80 takes ~45 ms a 4 KB
         # sector, ~0.7 s for 60 KB and ~2.7 s for the full 240 KB window
@@ -3498,6 +3889,7 @@ class App:
         if hexes and self.inkhost is not None:
             self.inkhost.forget_tags(hexes)
         if hexes:
+            self.own.forgotten(targets)
             self.own.sync_soon()                # its hub stops answering it, too
             shown = ", ".join(hexes[:6]) + (f" +{len(hexes) - 6}" if len(hexes) > 6 else "")
             self._event("forget", None, f"{len(hexes)} tag(s): {shown}")
@@ -4145,6 +4537,7 @@ class App:
             for job in self.queue:              # what still waits for it is for its new id
                 if job["addr"] == old and job["state"] == "pending":
                     job["addr"] = new
+        self._touch()
         if self.store is not None:
             self.store.rename_tag(f"{old:04X}", f"{new:04X}")
         if self.inkhost is not None:            # the tag's app data follows it
@@ -4282,6 +4675,8 @@ class App:
     def tag_page_base(self) -> tuple[str | None, bool]:
         """(address the tag pages are reached at, whether only this computer can open it).
         Settings' "Address phones use" wins: that is a reverse proxy, or a name."""
+        from urllib.parse import urlparse
+
         public = (self.prefs.get("public_url") or "").rstrip("/")
         if public:
             return public, False
@@ -4344,6 +4739,7 @@ class App:
         end = time.monotonic() + timeout
         while True:
             with self.lock:
+                looked = pane.seq
                 for seq, _arrival, _stamp, text in reversed(pane.log):
                     if seq <= start:
                         break
@@ -4353,9 +4749,11 @@ class App:
                 remaining = end - time.monotonic()
             if remaining <= 0:
                 return None
-            # woken by Pane.add() as soon as the line lands
+            # Pane.add() wakes this as soon as a line lands; one that landed since the look above
+            # already did, so don't wait for it
             with pane.cond:
-                pane.cond.wait(min(remaining, 0.05))
+                if pane.seq == looked:
+                    pane.cond.wait(remaining)
 
     def _ping_hub(self, key: str, cancel) -> bool:
         """'P' must answer 'PONG' - the cheap check that the right port is open.
@@ -4543,6 +4941,7 @@ class App:
         if not payloads or self._hub_radio_kind(key) not in (None, "axsem"):
             return
         profile = self._hub_radio(key)
+        self.channels.count(profile, len(payloads), attempts)
         extra = max(0, attempts - 1) * hubhost.air_s(len(payloads[0]), profile)
         self._air_add(sum(hubhost.air_s(len(p), profile) for p in payloads) + extra, key)
 
@@ -4919,6 +5318,9 @@ class App:
                    "tries": 0, "not_before": 0.0}
             self.queue.append(job)
             self.status = f"queued: {label} for {addr:04X}"
+        if kind == "firmware":
+            threading.Thread(target=self._fw_ahead, args=(addr, str(params.get("path") or "")),
+                             name="fw-ahead", daemon=True).start()
         for old in replaced:
             self._job_log(old, result="replaced", ended_at=time.time())
         if _row:
@@ -5417,6 +5819,8 @@ class App:
                     self._after_job()
                     return
                 ok, error = bool(finished.get("ok")), finished.get("error")
+                if ok:
+                    self._after_lock(addr) if kind == "lock" else self.channels.unlocked(addr)
             elif kind == "lockstop":
                 finished = self.tagkeys.stop(addr)
                 ok, error = bool(finished.get("ok")), finished.get("error")
@@ -5462,6 +5866,12 @@ class App:
         if not more:
             self._unarm(addr)       # a retry's arm would keep it listening for nothing
         self._after_job()
+
+    def _after_lock(self, addr: int) -> None:
+        """The tag is ours now: a phone that taps it should open our page, not the last owner's."""
+        url, _why = self.nfc_link_for(addr)
+        if url and (self.tag_meta.get(addr) or {}).get("nfc_url") != url:
+            self.queue_nfc_link(addr)
 
     def _after_job(self) -> None:
         """The hub is free again: give back the pre-arms a long transfer took away, and

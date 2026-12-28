@@ -85,6 +85,8 @@ class Board:
             self._edge(before)
         elif name == "dbg_en" and not self.level("dbg_en"):
             self.target.debug_off()
+        elif name == "reset" and not self.level("reset"):
+            self.target.restart()
 
     def set(self, gpio: int, value: int) -> None:
         self._count()
@@ -99,6 +101,8 @@ class Board:
         self.host[gpio] = (True, int(value), bias)
         if name == "clk":
             self._edge(before)
+        elif name == "reset" and not value:
+            self.target.restart()
 
     def get(self, gpio: int) -> int:
         self._count()
@@ -135,6 +139,8 @@ class Target:
         self.nv_unlocked, self.nv_busy, self.nv_key = False, 0, 0
         self.commands: list[bytes] = []
         self.silent = False                     # a dead target
+        self.new_key: bytes | None = None       # after a secure erase, until the chip restarts
+        self.erase_clocks = 3000                # how long that erase takes
         self.bad_stop = False
         self.driving: int | None = None
         self._tx: list[int] = []
@@ -150,6 +156,11 @@ class Target:
     def debug_off(self) -> None:
         self.unlocked = False
         self._link_reset()
+
+    def restart(self) -> None:
+        """A power-up or a real reset: only then the chip reads its key."""
+        if self.new_key is not None:
+            self.key, self.new_key = self.new_key, None
 
     def _listening(self) -> bool:
         board = self.board
@@ -205,7 +216,7 @@ class Target:
         if reply and not self.silent:
             for byte in reply:
                 self._tx += [0, *((byte >> i) & 1 for i in range(8)), 0 if self.bad_stop else 1]
-            self._wait = self.latency
+            self._wait = self.erase_clocks if command[0] == 0x54 else self.latency
 
     def _status(self) -> int:
         return (0x20 if self.unlocked else 0) | (0x02 if self.halted else 0) | 0x40
@@ -218,7 +229,11 @@ class Target:
             return [0x08]
         if op == 0x3A:
             self.unlocked = command[1:] == self.key
-            return [0x01 if self.unlocked else 0x00]
+            return [0x01]                       # whatever the key: only the status tells
+        if op == 0x54 and not self.unlocked:    # secure erase: no key needed
+            self.flash[:] = b"\xFF" * len(self.flash)
+            self.new_key = b"\xFF" * 8
+            return [0x01]
         if op in (0x37, 0x38, 0x39):
             return [(0x8E, 0x02, 0x51)[op - 0x37]]
         if not self.unlocked:

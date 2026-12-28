@@ -12,13 +12,13 @@ than the previous one. Its warnings are returned so the host can log them.
 from __future__ import annotations
 
 import re
+from typing import TYPE_CHECKING
 
-from PIL import Image
-
-from .. import inklayout
-from ..inklayout import sprites
 from .canvas import Canvas
 from .sdk import InkApp, TagContext, pick_layout
+
+if TYPE_CHECKING:
+    from PIL import Image
 
 
 class AppError(Exception):
@@ -40,19 +40,35 @@ def tag_view(tag: TagContext) -> dict:
             "screen_number": tag.screen_number, "screen_count": tag.screen_count}
 
 
-def screen_orientation(app: InkApp, chosen: str | None = None, display=None) -> str:
+# Cache layout XML orientation per (path, mtime_ns, size) so /api/inkapps doesn't
+# re-read every app's layout files from disk every 5 seconds.
+_ORIENT_CACHE: dict[str, tuple[tuple[int, int], str]] = {}
+_RE_LANDSCAPE = re.compile(r'<screen\b[^>]*\borientation\s*=\s*"landscape"')
+
+
+def screen_orientation(app: InkApp, chosen: str | None = None, display=None,
+                       layout_path=None) -> str:
     """How the app's screen sits: the owner's choice, else InkApp(orientation=), else what
     the layout's <screen orientation=> says, else portrait."""
     if chosen or app.orientation:
         return chosen or app.orientation
-    path = app.layout_path(display) if app.render_fn is None else None
+    path = layout_path if layout_path is not None else (app.layout_path(display) if app.render_fn is None else None)
+    if path is None:
+        return "portrait"
     try:
-        if path is not None and re.search(r'<screen\b[^>]*\borientation\s*=\s*"landscape"',
-                                          path.read_text(encoding="utf-8")):
-            return "landscape"
+        st = path.stat()
+        stamp = (st.st_mtime_ns, st.st_size)
+        key = str(path)
+        hit = _ORIENT_CACHE.get(key)
+        if hit is not None and hit[0] == stamp:
+            return hit[1]
+        orient = "landscape" if _RE_LANDSCAPE.search(path.read_text(encoding="utf-8")) else "portrait"
+        if len(_ORIENT_CACHE) > 256:
+            _ORIENT_CACHE.clear()
+        _ORIENT_CACHE[key] = (stamp, orient)
+        return orient
     except OSError:
-        pass
-    return "portrait"
+        return "portrait"
 
 
 def draw_screen(app: InkApp, tag: TagContext,
@@ -83,6 +99,9 @@ def draw_screen(app: InkApp, tag: TagContext,
     data = app.data_fn(tag) if app.data_fn is not None else tag.data
     if not isinstance(data, dict):
         raise AppError(f"@app.data must return a dict, not {type(data).__name__}")
+    from .. import inklayout
+    from ..inklayout import sprites
+
     result = inklayout.render(text, data, tag=tag_view(tag),
                               display=tag.display.id, now=tag.now, shared=tag.shared,
                               orientation=base, assets=sprites.Assets(

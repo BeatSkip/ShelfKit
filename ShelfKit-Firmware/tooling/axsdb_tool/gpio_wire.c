@@ -300,6 +300,32 @@ int axw_exchange(struct axw *h, const uint8_t *tx, int count, int expected, int 
     return finish(h, err);
 }
 
+/* A series of commands in one call, so that Python (and who else waits for its lock) is not in
+ * between every two of them. Step i sends len[i] bytes of `tx` and takes want[i] reply bytes into
+ * `rx`. poll[i]: repeat the step while the first reply byte has one of these bits, SEQ_POLLS times
+ * at most. `done` is how many steps were finished. */
+#define SEQ_POLLS 5000
+int axw_sequence(struct axw *h, const uint8_t *tx, const uint8_t *len, const uint8_t *want,
+                 const uint8_t *poll, int count, int timeout, uint8_t *rx, int *done)
+{
+    int i, tries, got, err;
+
+    for (*done = 0, i = 0; i < count; i++) {
+        if (!want[i] || want[i] > 16)
+            return E_ARG;
+        tries = 0;
+        do {
+            err = axw_exchange(h, tx, len[i], want[i], timeout, rx, &got);
+            if (err)
+                return err;
+        } while ((rx[0] & poll[i]) && ++tries < SEQ_POLLS);
+        tx += len[i];
+        rx += want[i];
+        *done = i + 1;
+    }
+    return 0;
+}
+
 /* Set the control lines. A line in `pulled` is an input with that bias. */
 static int controls(struct axw *h, uint64_t en, uint64_t reset, uint64_t pull, uint64_t pb3,
                     int en_level, int reset_level)

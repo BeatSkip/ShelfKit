@@ -17,6 +17,10 @@ Older hubs and tags keep working as they did, in any mix. A locked tag also work
 
 - **A new tag.** At its first check-in a card appears: **Link** (it is mine: on the shelf, and locked if its firmware can), **Not mine** (remembered)
   or **Later** (until you open the page in a new window). Tags you passed over stay listed under the shelf.
+- **Two ShelfKits of your own.** Only one may answer a tag. Two hubs that answer it differently send it to sleep in the middle of the
+  other's transfer. To move a tag: unlock it on the old server, hand it over there (`POST /api/tags/release {"id": "3F2A"}`; its history
+  stays, `"released": false` takes it back), then link and lock it on the new one. A hub that you **disable** is told to answer nobody. That lasts until
+  it loses power, so unplug a hub you no longer use.
 - **Locking.** The tag and the server exchange keys, which takes a few check-ins. The tag then shows a **4-digit code**. If the card shows the same one, press
   *Yes, the same*. If not, something else answered: press *No*, and nothing is locked. The tag's picture comes back afterwards.
   Several tags can be locked at once: each has its own card and code. When locking stops (you cancel, the codes differ, or time runs out) the server tells the tag, so it goes back to its normal picture and check-ins. A lock that did not work keeps a card with the reason and **Try again**.

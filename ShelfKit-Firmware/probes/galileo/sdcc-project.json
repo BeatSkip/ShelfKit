@@ -21,6 +21,7 @@
   "defines": [
     "SL_PEERS=32",
     "SL_WINDOW",
+    "SL_HUB_OWN",
     "SL_SEND_ONCE",
     "SL_MAX_PAYLOAD=136",
     "SHELF_HOST_RX_ISR=1",

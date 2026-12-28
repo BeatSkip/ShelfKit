@@ -8,7 +8,7 @@ the adapter, with the bits put on the header pins here. Two ways to do that:
   slower: fine for ``info`` and reading a few bytes, not for flashing a whole chip.
 
 Both use the kernel's GPIO character device, so no chip register is touched on any Pi.
-This has never run on a real Raspberry Pi with a real target.
+Used on a Raspberry Pi 3B with a real target.
 """
 
 from __future__ import annotations
@@ -38,7 +38,8 @@ from shelfkit import gpio_lines  # noqa: E402 - after the path fix
 
 HERE = Path(__file__).resolve().parent
 SOURCE = HERE / "gpio_wire.c"
-HELPER = HERE / "build" / "axsdb_wire.so"
+# Named after its source: a program that has an older one loaded gets that one again for the same name
+HELPER = HERE / "build" / f"axsdb_wire-{zlib.crc32(SOURCE.read_bytes().replace(bytes((13, 10)), bytes((10,)))):08x}.so"
 
 AUTO = 0xFF                 # one reply byte, and a second one if it follows
 TAIL_CLOCKS = 32
@@ -126,7 +127,8 @@ def resolve_chip(chip: str | None) -> str:
     except gpio_lines.GpioError as exc:
         raise DebugError(str(exc)) from None
     if found is None:
-        raise DebugError("no gpiochip here has a Raspberry Pi header label: name it with --gpio-chip")
+        raise DebugError("the Raspberry Pi's header chip was not found. Fill in the GPIO chip under Settings > "
+                         "Raspberry Pi GPIO (--gpio-chip on the command line): gpiochip0 on a Pi 4 or older")
     return found
 
 
@@ -159,6 +161,9 @@ def build_helper(out: Path = HELPER) -> Path:
         if done.returncode:
             raise DebugError(f"building the GPIO helper failed:\n{done.stderr.strip()}")
         os.replace(temporary, out)
+        for old in out.parent.glob("axsdb_wire*.so"):       # from older sources
+            if old != out:
+                old.unlink(missing_ok=True)
     finally:
         temporary.unlink(missing_ok=True)
     return out
@@ -186,7 +191,8 @@ def load_helper(path: Path | None = None) -> tuple[ctypes.CDLL | None, str | Non
             ("axw_send", [handle, u8, number], number),
             ("axw_read", [handle, number, u8], number),
             ("axw_idle", [handle, number, number], number),
-            ("axw_exchange", [handle, u8, number, number, number, u8, ctypes.POINTER(number)], number)):
+            ("axw_exchange", [handle, u8, number, number, number, u8, ctypes.POINTER(number)], number),
+            ("axw_sequence", [handle, u8, u8, u8, u8, number, number, u8, ctypes.POINTER(number)], number)):
         function = getattr(lib, name)
         function.argtypes, function.restype = args, result
     return lib, None
@@ -238,6 +244,14 @@ class CWire:
         self._check(self._lib.axw_exchange(self._handle, _bytes(command), len(command), expected,
                                            timeout, reply, ctypes.byref(got)))
         return bytes(reply[:got.value])
+
+    def sequence(self, steps: list, timeout: int) -> bytes:
+        commands, wants, polls = zip(*steps)
+        reply, done = (ctypes.c_uint8 * sum(wants))(), ctypes.c_int()
+        self._check(self._lib.axw_sequence(
+            self._handle, _bytes(b"".join(commands)), _bytes(bytes(map(len, commands))), _bytes(bytes(wants)),
+            _bytes(bytes(polls)), len(steps), timeout, reply, ctypes.byref(done)))
+        return bytes(reply)
 
     def close(self) -> None:
         handle, self._handle = self._handle, None
@@ -392,6 +406,16 @@ class LineWire:
         finally:
             self._wire(True, False)
 
+    def sequence(self, steps: list, timeout: int) -> bytes:
+        out = bytearray()
+        for command, want, poll in steps:
+            for _ in range(5000):
+                reply = self.exchange(command, want, timeout)
+                if not reply[0] & poll:
+                    break
+            out += reply
+        return bytes(out)
+
     def close(self) -> None:
         lines, self._lines = self._lines, {}
         # Safe, then weak pulls so DBG_EN stays low and RESET_N high after the lines are given back.
@@ -481,6 +505,13 @@ class GpioTransport:
         if not 1 <= len(command) <= 32:
             raise ValueError("exchange command length must be 1..32 bytes")
         return self._call("exchange", bytes(command), expected_replies, timeout_clocks)
+
+    def sequence(self, steps: list[tuple[bytes, int, int]], *, timeout_clocks: int = 128) -> bytes:
+        """Many exchanges in one call of the helper: (command, reply bytes, poll mask) each. A step with
+        a poll mask is repeated while its first reply byte has one of those bits. -> all the replies."""
+        if not steps or any(not 1 <= len(c) <= 32 or not 1 <= want <= 16 for c, want, _poll in steps):
+            raise ValueError("a sequence needs steps of 1..32 command bytes and 1..16 reply bytes")
+        return self._call("sequence", steps, timeout_clocks)
 
     def close(self) -> None:
         with self._lock:

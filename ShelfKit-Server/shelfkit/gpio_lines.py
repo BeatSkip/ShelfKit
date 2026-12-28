@@ -63,17 +63,39 @@ def parse_pin(text: str | int | None) -> tuple[int, bool] | None:
     return pin, mode.lower() == "high"
 
 
-def _chip_label(path: str) -> str:
-    name = os.path.basename(path)
+_CHIPINFO_IOCTL = 0x8044B401        # GPIO_GET_CHIPINFO_IOCTL: struct { char name[32], label[32]; u32 lines; }
+_COMPATIBLE = {"raspberrypi,rp1-gpio": "pinctrl-rp1", "brcm,bcm2711-gpio": "pinctrl-bcm2711",
+               "brcm,bcm2835-gpio": "pinctrl-bcm2835"}
+
+
+def _ask_label(path: str) -> str:
+    """The label the kernel gives a chip, as gpiodetect prints it."""
+    import fcntl
+    fd = os.open(path, os.O_RDONLY | os.O_CLOEXEC)
     try:
-        with open(f"/sys/bus/gpio/devices/{name}/label", encoding="ascii") as fh:
-            return fh.read().strip()
-    except OSError:
+        reply = fcntl.ioctl(fd, _CHIPINFO_IOCTL, bytes(68))
+    finally:
+        os.close(fd)
+    return reply[32:64].split(b"\0")[0].decode("ascii", "replace")
+
+
+def _chip_label(path: str) -> str:
+    """A chip's label. /sys has no file for it under the chip's own number, so the chip is asked;
+    without the right to open it, the device tree says which chip it is."""
+    try:
+        label = _ask_label(path)
+        if label:
+            return label
+    except (OSError, ImportError):
+        pass
+    for node in ("of_node", "device/of_node"):
         try:
-            with open(f"/sys/class/gpio/{name}/label", encoding="ascii") as fh:
-                return fh.read().strip()
+            with open(f"/sys/bus/gpio/devices/{os.path.basename(path)}/{node}/compatible", "rb") as fh:
+                names = fh.read().decode("ascii", "replace").split("\0")
         except OSError:
-            return ""
+            continue
+        return next((label for name, label in _COMPATIBLE.items() if name in names), "")
+    return ""
 
 
 def find_chip(name: str | None = None) -> str:

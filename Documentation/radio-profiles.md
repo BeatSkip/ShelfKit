@@ -43,6 +43,20 @@ The server tracks hub transmit air time against the active profile's hourly budg
    - Any tag that missed step 3 (asleep, out of range, or battery swapped) is still on profile 0.
    - Switch the hub back to **0** briefly to catch them, queue the new profile, then switch the hub back.
 
+## The work channel
+
+**Settings > Hub > Work channel** (off by default) moves tags by itself (`shelfkit/channels.py`; why: [the plan](plans/2026-12-28-radio-channels.md)).
+Profile 0 stays the channel where new tags are found and locked.
+
+- **Who moves:** a tag that is locked to this ShelfKit and still on profile 0, when one of your hubs is on the work channel. At most three
+  at a time until they have checked in there three times. A tag heard at less than -97 dBm stays.
+- **A tag that loses its hub there** comes back to profile 0 (see below) and is moved once more. The second time in a day it stays, and
+  the tag inspector says so. Picking the work channel for it by hand tries it again. Any other channel you pick by hand is kept.
+- **Unlocking** a tag also sends it back to profile 0.
+- **One hub:** put it on the work channel after moving the tags as above. **Hubs > the hub > Look for new tags** then puts it on profile 0
+  for 10 minutes, or a little longer while a tag is being locked. Tags older than 1.1.0-63 only know profile 0, so keep a hub there for them.
+- **Settings** shows how much had to be sent again per channel since the server started.
+
 ## Automatic Fallback (Why Tags Cannot Be Stranded)
 
 If a tag stores a non-zero profile and misses **6 consecutive check-ins** (`SM_RADIO_FALLBACK_FAILS`), it switches its radio back to **profile 0** of its band (keeping its stored profile in flash) and sets `SM_PF_FALLBACK` in its next poll. Every further 6 consecutive misses toggle between profile 0 and its stored profile.

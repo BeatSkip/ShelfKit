@@ -310,6 +310,10 @@ class SerialWorker:
     def close(self) -> None:
         with self._io_lock:
             self._stop.set()
+            try:
+                self.ser.cancel_read()      # wakes _reader_posix(), which waits without a timeout
+            except Exception:  # noqa: BLE001 - no port, or one without it: the read timeout ends it
+                pass
             thread, self._thread = self._thread, None
             if thread is not None:
                 thread.join(timeout=1.0)
@@ -395,24 +399,57 @@ class SerialWorker:
             self._quiet_until = 0.0
 
     # ── reading ────────────────────────────────────────────────────────────
-    def _reader(self) -> None:
-        ser = self.ser
-        buf = bytearray()
+    def _consume(self, chunk: bytes, buf: bytearray) -> None:
+        self.rx_bytes += len(chunk)
+        buf += chunk
+        start = 0
+        while True:
+            nl = buf.find(b"\n", start)
+            if nl == -1:
+                break
+            self._emit(bytes(buf[start:nl]))
+            start = nl + 1
+        if start:
+            del buf[:start]
+
+    def _reader_posix(self, ser, buf: bytearray) -> None:
+        """_reader() for a real port on Linux: it sleeps until bytes arrive or close() cancels, instead of
+        waking 20 times a second (most of an idle Raspberry Pi's load)."""
+        import select
+
         while not self._stop.is_set():
             try:
-                chunk = ser.read(ser.in_waiting or 1)
-            except (serial.SerialException, OSError, TypeError) as exc:
+                ready = select.select([ser.fd, ser.pipe_abort_read_r], [], [])[0]
+                if ser.pipe_abort_read_r in ready:
+                    break
+                chunk = os.read(ser.fd, 4096)
+                if not chunk:
+                    raise OSError("device reports readiness to read but returned no data "
+                                  "(device disconnected or multiple access on port?)")
+            except BlockingIOError:
+                continue
+            except (OSError, TypeError, ValueError) as exc:
                 self.error = str(exc)
                 self.lost = True
                 break
-            if not chunk:
-                continue
-            self.rx_bytes += len(chunk)
-            buf += chunk
-            while b"\n" in buf:
-                raw, _, rest = bytes(buf).partition(b"\n")
-                buf = bytearray(rest)
-                self._emit(raw)
+            self._consume(chunk, buf)
+
+    def _reader(self) -> None:
+        ser = self.ser
+        buf = bytearray()
+        if isinstance(getattr(ser, "pipe_abort_read_r", None), int):     # pyserial's Linux class
+            self._reader_posix(ser, buf)
+        else:
+            while not self._stop.is_set():
+                try:
+                    chunk = ser.read(ser.in_waiting or 1)
+                except (serial.SerialException, OSError, TypeError) as exc:
+                    self.error = str(exc)
+                    self.lost = True
+                    break
+                if not chunk:
+                    continue
+                self._consume(chunk, buf)
         if buf:  # a trailing line without a newline is still worth showing
             self._emit(bytes(buf))
 

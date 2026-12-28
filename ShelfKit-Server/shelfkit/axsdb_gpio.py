@@ -9,11 +9,34 @@ port and pins are let go, and taken back after it.
 
 from __future__ import annotations
 
-import tempfile
+import os
+import time
 from pathlib import Path
 
 from . import gpio_lines
-from .rp2350 import TOOLING, _load_tooling, run_flash
+
+TOOLING = Path(__file__).resolve().parents[2] / "ShelfKit-Firmware" / "tooling"
+
+
+def _load_tooling():
+    from .rp2350 import _load_tooling as _load
+    return _load()
+
+# Cache find_compiler() for 60 s per (PATH, id(find_compiler)) so /api/poll on a Pi
+# doesn't scan PATH for cc/gcc several times a second.
+_COMPILER_CACHE: tuple[tuple[str, int], float, bool] | None = None
+_COMPILER_TTL_S = 60.0
+
+
+def _has_compiler(gt) -> bool:
+    global _COMPILER_CACHE
+    key = (os.environ.get("PATH", ""), id(gt.find_compiler))
+    now = time.monotonic()
+    if _COMPILER_CACHE is not None and _COMPILER_CACHE[0] == key and now - _COMPILER_CACHE[1] < _COMPILER_TTL_S:
+        return _COMPILER_CACHE[2]
+    found = gt.find_compiler() is not None
+    _COMPILER_CACHE = (key, now, found)
+    return found
 
 
 def _transport():
@@ -88,7 +111,7 @@ def info(app) -> dict | None:
         return {"pins": "", "problem": str(exc), "helper": False, "pane": None}
     wired = wired_pane(app, pins)
     return {"pins": pins.describe(), "problem": _clash(app, pins),
-            "helper": gt.HELPER.is_file() or gt.find_compiler() is not None,
+            "helper": gt.HELPER.is_file() or _has_compiler(gt),
             "pane": wired.key if wired is not None else None}
 
 
@@ -104,6 +127,8 @@ def problem(app) -> str | None:
 
 def with_bootloader(file: Path) -> Path:
     """`file` (an application) and the newest bootloader next to it, as one image for a new board."""
+    import tempfile
+
     _client, image, _p, _serial = _load_tooling()
     boots = sorted(file.parent.glob("shelfkit-ax8052-bootloader*.hex"), key=lambda f: f.stat().st_mtime)
     if not boots:
@@ -128,7 +153,8 @@ def _build_helper(flasher, gt) -> None:
 
 def run(flasher, file: Path | None, pane=None, *, loader=_load_tooling,
         transport=None) -> tuple[str, str | None]:
-    """Flash `file` (None: only check the wiring). `pane` is the hub on these wires."""
+    """Flash `file` (None: only check the wiring). `pane` is the hub on these wires.
+    One go: a chip that still has its original firmware's lock is erased completely first."""
     app = flasher.app
     if transport is None:
         _build_helper(flasher, _transport())
@@ -159,6 +185,8 @@ def run(flasher, file: Path | None, pane=None, *, loader=_load_tooling,
 
 
 def _run(flasher, file, loader, transport) -> tuple[str, str | None]:
+    from .rp2350 import run_flash
+
     app = flasher.app
     gt = _transport()
 
@@ -170,7 +198,8 @@ def _run(flasher, file, loader, transport) -> tuple[str, str | None]:
         return (transport or gt.GpioTransport)(pins, chip=app.gpio.chip or None)
 
     return run_flash(flasher, "the GPIO pins", file, loader=loader,
-                     open_transport=open_transport, adapter="GPIO")
+                     open_transport=open_transport, adapter="GPIO",
+                     erase_locked=True)
 
 
 def install_exit_handlers() -> None:

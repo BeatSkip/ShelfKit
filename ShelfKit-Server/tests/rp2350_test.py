@@ -219,6 +219,25 @@ def test_cancel_between_pages(tmp: Path) -> None:
           len(client.erased) == 1 and not client.running and client.disconnected)
 
 
+def test_file_board_cache(tmp: Path) -> None:
+    from shelfkit import firmware
+    path = tmp / "board.hex"
+    def write(board: int, pad: bytes = b"") -> None:
+        path.write_text(hex_file(record(0, 0, b"\x02SKBD" + bytes((board, board ^ 0xFF)) + pad)), encoding="ascii")
+    write(0xA1)
+    reads = []
+    real = firmware._read_board
+    firmware._read_board = lambda p: reads.append(p) or real(p)
+    try:
+        first, second = firmware.file_board(path), firmware.file_board(path)
+        write(0x11, b"\x00")
+        third = firmware.file_board(path)
+    finally:
+        firmware._read_board = real
+    check("a firmware file is read once, and again when it changed",
+          (first, second, third, len(reads)) == (0xA1, 0xA1, 0x11, 2), (first, second, third, len(reads)))
+
+
 class FakeWorker:
     is_open = False
 
@@ -307,7 +326,7 @@ def main() -> int:
     with tempfile.TemporaryDirectory() as folder:
         tmp = Path(folder)
         for test in (test_full_flow, test_calibration_rejected_before_connect,
-                     test_preflight_failure_before_erase, test_verify_failure_stops_before_run,
+                     test_file_board_cache, test_preflight_failure_before_erase, test_verify_failure_stops_before_run,
                      test_cancel_between_pages, test_start_method, test_start_refusals):
             print(test.__name__)
             test(tmp)

@@ -138,7 +138,7 @@ this adapter unchanged. The server Flash screen also exposes the client as **RP2
 comparison.
 
 On a Raspberry Pi, `--gpio` replaces `--port`: the target is wired to the Pi's header and no adapter
-is needed. `axsdb.py build-gpio` compiles the fast helper. It has never run on real hardware; wiring,
+is needed. `axsdb.py build-gpio` compiles the fast helper. It works on a Pi 3B; wiring,
 speed estimates and limits are in
 [the adapter's README](../telescopes/axsdb/README.md#without-the-adapter-raspberry-pi-gpio).
 

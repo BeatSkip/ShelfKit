@@ -47,29 +47,40 @@ import os
 import sys
 import threading
 import time
-import webbrowser
 from pathlib import Path
 
 SERVER_DIR = Path(__file__).resolve().parent
 if str(SERVER_DIR) not in sys.path:
     sys.path.insert(0, str(SERVER_DIR))
 
-try:
-    import serial  # noqa: F401 - only to fail with a helpful message
-except ImportError:  # pragma: no cover - environment check
-    sys.exit(
-        "pyserial is required:  pip install -r ShelfKit-Server/requirements.txt"
-    )
-
-from shelfkit import axsdb_gpio, gpio_lines, supervisor, webapp  # noqa: E402 - after the sys.path fix above
-from shelfkit.app import App, build_specs  # noqa: E402
-from shelfkit.serial_link import DEFAULT_BAUD, available_ports  # noqa: E402
-from shelfkit.store import Store  # noqa: E402
+from shelfkit import supervisor  # noqa: E402 - lightweight; keeps parent supervisor small
 
 DEFAULT_DB = SERVER_DIR / "data" / "shelfkit.db"
 
 
 def main(argv: list[str] | None = None) -> int:
+    raw_argv = list(sys.argv[1:]) if argv is None else list(argv)
+    # Fast-path the supervisor parent before importing pyserial, webapp, app, or store:
+    # saves startup CPU and ~15-20 MB RAM on a Raspberry Pi 3B.
+    supervised = supervisor.consume_supervised_env()
+    if (
+        not supervised
+        and not any(a in ("-h", "--help", "--list") or a.startswith("--no-su") for a in raw_argv)
+    ):
+        return supervisor.run_supervised(Path(__file__).resolve(), raw_argv)
+
+    try:
+        import serial  # noqa: F401 - only to fail with a helpful message
+    except ImportError:  # pragma: no cover - environment check
+        sys.exit(
+            "pyserial is required:  pip install -r ShelfKit-Server/requirements.txt"
+        )
+
+    from shelfkit import axsdb_gpio, gpio_lines, webapp
+    from shelfkit.app import App, build_specs
+    from shelfkit.serial_link import DEFAULT_BAUD, available_ports
+    from shelfkit.store import Store
+
     ap = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
@@ -136,13 +147,6 @@ def main(argv: list[str] | None = None) -> int:
     except ValueError as exc:
         ap.error(f"--axsdb-pins: {exc}")
 
-    # By default run under the tiny restart supervisor so local tooling / MCP can
-    # trigger a clean restart (COM ports + SQLite closed first, then respawned in this console).
-    supervised = supervisor.consume_supervised_env()
-    if not args.no_supervise and not supervised:
-        raw_argv = list(sys.argv[1:]) if argv is None else list(argv)
-        return supervisor.run_supervised(Path(__file__).resolve(), raw_argv)
-
     store = None
     if not args.no_store:
         try:
@@ -172,13 +176,7 @@ def main(argv: list[str] | None = None) -> int:
     app.axsdb_pins = args.axsdb_pins
     axsdb_gpio.install_exit_handlers()     # a Pi: a kill during a GPIO flash leaves the pins safe
     app.restore_queue()                    # what was still waiting when the server stopped
-    inkhost = app.start_inkservices()      # InkServices apps in inkapps/ (needs the store)
-    if inkhost is not None:
-        inkhost.start_scheduler()          # @app.every timers; stopped by inkhost.close()
-        app.start_integrations()           # Settings > Smart home
-    if args.open_hubs:
-        app.open_hubs()
-    app.redraw.start()                     # Settings > Screen updates: a refresh now and then
+    app._services_ready.clear()            # bind HTTP first, load apps & integrations right after
 
     try:
         server = webapp.make_server(app, args.host, args.port, base_path)
@@ -204,23 +202,42 @@ def main(argv: list[str] | None = None) -> int:
     for pins in gpio_pins:
         print(f"  GPIO   {pins.port}: {pins.describe()}", flush=True)
     print(f"state: {args.db if store is not None else 'not persisted'}", flush=True)
-    if inkhost is not None:
-        loaded = inkhost.loaded.values()
-        ok = [a.id for a in loaded if a.app]
-        bad = [f"{a.id} ({a.error})" for a in loaded if not a.app]
-        print(f"apps: {', '.join(ok) or 'none'}" + (f"; failed: {'; '.join(bad)}" if bad else ""),
-              flush=True)
-    if inkhost is not None:
-        base, local = app.tag_page_base()
-        print(f"tag pages: {base}/tag/<ID>  (what a tag's NFC link opens)", flush=True)
-        if local:
-            print("  only this computer can open that: forward /tag/ from a reverse proxy "
-                  "and enter the proxy's address under Settings > Address phones use",
-                  flush=True)
     print("Ctrl+C to stop", flush=True)
 
+    def _start_services() -> None:
+        try:
+            inkhost = app.start_inkservices()  # InkServices apps in inkapps/ (needs the store)
+            if inkhost is not None:
+                inkhost.start_scheduler()  # @app.every timers; stopped by inkhost.close()
+                app.start_integrations()   # Settings > Smart home
+            if args.open_hubs:
+                app.open_hubs()
+            app.redraw.start()             # Settings > Screen updates: a refresh now and then
+            app.updates.start()            # a look on GitHub once a day; confirms an update that worked
+            if inkhost is not None:
+                loaded = inkhost.loaded.values()
+                ok = [a.id for a in loaded if a.app]
+                bad = [f"{a.id} ({a.error})" for a in loaded if not a.app]
+                print(f"apps: {', '.join(ok) or 'none'}" + (f"; failed: {'; '.join(bad)}" if bad else ""),
+                      flush=True)
+                base, local = app.tag_page_base()
+                print(f"tag pages: {base}/tag/<ID>  (what a tag's NFC link opens)", flush=True)
+                if local:
+                    print("  only this computer can open that: forward /tag/ from a reverse proxy "
+                          "and enter the proxy's address under Settings > Address phones use",
+                          flush=True)
+        finally:
+            app._services_ready.set()
+            app.wake_pollers()
+
+    services_thread = threading.Thread(target=_start_services, name="startup-services", daemon=True)
+    services_thread.start()
+
     if not args.no_browser:
-        threading.Timer(0.4, webbrowser.open, args=(url,)).start()
+        def _open_browser() -> None:
+            import webbrowser
+            webbrowser.open(url)
+        threading.Timer(0.4, _open_browser).start()
 
     restart_flag = threading.Event()
     app.supervised = supervised
@@ -229,19 +246,23 @@ def main(argv: list[str] | None = None) -> int:
         if restart_flag.is_set():
             return
         restart_flag.set()
+        app.closing = True
+        app.wake_pollers()
         # Delay slightly so the HTTP 200 JSON reply finishes flushing before shutdown.
         threading.Timer(0.15, server.shutdown).start()
 
     if app.supervised:
         app._restart_cb = _trigger_restart
-    app.updates.start()                    # a look on GitHub once a day; confirms an update that worked
 
     try:
-        server.serve_forever(poll_interval=0.2)
+        server.serve_forever(poll_interval=0.5)
     except KeyboardInterrupt:
         print()
     finally:
         app.closing = True                 # a transfer cut off here is queued again at the next start
+        app.wake_pollers()
+        app.hubdisp.stop()
+        services_thread.join(timeout=5.0)
         for pane in app.panes.values():
             # If the hub was auto-negotiated to fast baud (460800), revert it to its base
             # baud (115200) before closing the port so the next start finds it cleanly.
@@ -252,8 +273,8 @@ def main(argv: list[str] | None = None) -> int:
         server.server_close()
         if app.integrations is not None:
             app.integrations.close()
-        if inkhost is not None:
-            inkhost.close()
+        if app.inkhost is not None:
+            app.inkhost.close()
         if store is not None:
             app._event("stop", None, "server restarting" if restart_flag.is_set() else "server stopped")
             store.close()

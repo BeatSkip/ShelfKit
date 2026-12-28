@@ -2,21 +2,51 @@
 
 from __future__ import annotations
 
+import importlib.util
 import ssl
 import threading
 from typing import Callable
 
-try:
-    import paho.mqtt.client as paho
-except ImportError:                     # the server runs without it; Settings says what is missing
-    paho = None
+_paho_mod = None
+_paho_loaded = False
+_paho_available: bool | None = None
 
 MISSING = "paho-mqtt is not installed: close ShelfKit and start it again with start.cmd (or start.sh)"
 MAX_PAYLOAD = 16 * 1024
 
 
+def available() -> bool:
+    """Whether paho-mqtt is installed, without importing it until MQTT is actually used."""
+    global _paho_available
+    if _paho_loaded:
+        return _paho_mod is not None
+    if _paho_available is None:
+        _paho_available = importlib.util.find_spec("paho.mqtt.client") is not None
+    return _paho_available
+
+
+def _load_paho():
+    global _paho_mod, _paho_loaded, _paho_available
+    if not _paho_loaded:
+        try:
+            import paho.mqtt.client as _mod
+            _paho_mod = _mod
+        except ImportError:
+            _paho_mod = None
+        _paho_loaded = True
+        _paho_available = _paho_mod is not None
+    return _paho_mod
+
+
+def __getattr__(name: str):
+    if name == "paho":
+        return _load_paho()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
 def _client(cfg: dict, client_id: str):
-    client = paho.Client(paho.CallbackAPIVersion.VERSION2, client_id=client_id)
+    mod = _load_paho()
+    client = mod.Client(mod.CallbackAPIVersion.VERSION2, client_id=client_id)
     if cfg["username"]:
         client.username_pw_set(cfg["username"], cfg["password"] or None)
     if cfg["tls"]:
@@ -36,7 +66,7 @@ def why(exc: BaseException) -> str:
 
 def check(cfg: dict, timeout: float = 8.0) -> str | None:
     """Sign in once. None when it works, else what is wrong."""
-    if paho is None:
+    if _load_paho() is None:
         return MISSING
     done, answer = threading.Event(), {}
 
@@ -117,7 +147,8 @@ class Connection:
     def publish(self, topic: str, payload: str | bytes, retain: bool = True) -> bool:
         if not self.up:
             return False
-        return self.client.publish(topic, payload, qos=1, retain=retain).rc == paho.MQTT_ERR_SUCCESS
+        mod = _load_paho()
+        return self.client.publish(topic, payload, qos=1, retain=retain).rc == mod.MQTT_ERR_SUCCESS
 
     def stop(self) -> None:
         """Say goodbye properly: after a clean disconnect the broker does not send the will."""

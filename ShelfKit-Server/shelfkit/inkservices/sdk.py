@@ -26,17 +26,19 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import re
-import sqlite3
 import time
-import urllib.parse
-import urllib.request
 from dataclasses import dataclass, field
 from datetime import date, datetime
-from typing import Callable, Literal
+from pathlib import Path
+from typing import TYPE_CHECKING, Callable, Literal
 
 from .. import series, server_status
 from ..displays import DisplayPreset
+
+if TYPE_CHECKING:
+    import sqlite3
 
 LOG_KEEP = 200
 # portrait 152x296, landscape 296x152; "-flipped" turns the picture upside down on the
@@ -49,6 +51,9 @@ FETCH_LIMIT = 2_000_000        # bytes an app may fetch in one call
 def http_json(url: str, params: dict | None = None, timeout: float = 10.0):
     """GET a JSON document. What tag.fetch_json does unless the host gives another
     fetcher (tests do). No cookies, no credentials, a generic User-Agent."""
+    import urllib.parse
+    import urllib.request
+
     if not url.startswith(("https://", "http://")):
         raise ValueError(f"fetch_json wants an http(s) URL, not {url!r}")
     if params:
@@ -370,6 +375,36 @@ def page_blocks(items) -> list[dict]:
     return out
 
 
+_DIR_FILES_CACHE: dict[str, tuple[int, frozenset[str]]] = {}
+_SETTLED_NS = 3_000_000_000     # two changes this close together can leave the folder the same mtime
+
+
+def _folder_files(folder: Path) -> frozenset[str]:
+    """Names of files directly inside `folder`, cached by directory mtime_ns."""
+    key = str(folder)
+    try:
+        mtime = os.stat(key).st_mtime_ns
+    except OSError:
+        _DIR_FILES_CACHE.pop(key, None)
+        return frozenset()
+    hit = _DIR_FILES_CACHE.get(key)
+    if hit is not None and hit[0] == mtime:
+        return hit[1]
+    try:
+        names = frozenset(e.name for e in os.scandir(key) if e.is_file())
+    except OSError:
+        names = frozenset()
+    if time.time_ns() - mtime > _SETTLED_NS:
+        if len(_DIR_FILES_CACHE) > 128:
+            _DIR_FILES_CACHE.clear()
+        _DIR_FILES_CACHE[key] = (mtime, names)
+    return names
+
+
+def clear_layout_cache() -> None:
+    _DIR_FILES_CACHE.clear()
+
+
 def panel_layout(layout: str, key: str) -> str:
     """The name of the layout for one kind of panel: layout.xml -> layout.104x212-bwr.xml."""
     stem, dot, ext = layout.rpartition(".")
@@ -503,9 +538,11 @@ class InkApp:
         """The layout file, for this display if it has its own; None when the app draws in Python."""
         if not self.layout or self.folder is None:
             return None
-        from pathlib import Path
-        folder = Path(self.folder)
-        return folder / pick_layout(self.layout, display, lambda name: (folder / name).is_file())
+        folder = self.folder if isinstance(self.folder, Path) else Path(self.folder)
+        if display is None:
+            return folder / self.layout
+        files = _folder_files(folder)
+        return folder / pick_layout(self.layout, display, files.__contains__)
 
     def page(self, fn: Callable) -> Callable:
         """@app.page: fn(tag) returns extra content for the phone page (what an NFC tap

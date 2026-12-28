@@ -18,11 +18,8 @@ from __future__ import annotations
 import json
 import os
 import re
-import subprocess
 import threading
 import time
-import urllib.error
-import urllib.request
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -53,6 +50,7 @@ def managed(root: Path = REPO_ROOT) -> str | None:
 
 
 def _git(root: Path, *args: str) -> str | None:
+    import subprocess
     try:
         done = subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True, timeout=120)
     except (OSError, subprocess.SubprocessError):
@@ -114,14 +112,31 @@ class Updates:
         self.error: str | None = None           # of the last look
         self.job: dict | None = None            # the install that runs now
         self.channel = managed(root)
-        self._current = self.channel if number(self.channel) else None
-        if self._current is None:               # main, or a clone: the release it builds on
-            tag = _git(root, "describe", "--tags", "--abbrev=0", "--match", "v[0-9]*") if (root / ".git").exists() else None
-            self._current = tag if number(tag) else None
+        self._current_val: str | None = self.channel if number(self.channel) else None
+        self._current_checked: bool = self._current_val is not None
+
+    @property
+    def _current(self) -> str | None:
+        """The release version this copy runs (resolved lazily so startup never blocks on git)."""
+        if not self._current_checked:
+            with self.lock:
+                if not self._current_checked:
+                    tag = (_git(self.root, "describe", "--tags", "--abbrev=0", "--match", "v[0-9]*")
+                           if (self.root / ".git").exists() else None)
+                    self._current_val = tag if number(tag) else None
+                    self._current_checked = True
+        return self._current_val
+
+    @_current.setter
+    def _current(self, value: str | None) -> None:
+        self._current_val = value
+        self._current_checked = True
 
     # ── looking ────────────────────────────────────────────────────────────
     def start(self) -> None:
         threading.Thread(target=self._loop, name="updates", daemon=True).start()
+        if not self._current_checked:
+            threading.Thread(target=lambda: self._current, name="updates-ver", daemon=True).start()
         if read_note(self.root).get("state") == "restarting":
             threading.Timer(SETTLE_S, self.settled).start()
 
@@ -138,6 +153,9 @@ class Updates:
             time.sleep(min(max(wait, 60), RETRY_S))     # often enough to notice a changed setting
 
     def check(self) -> dict:
+        import urllib.error
+        import urllib.request
+
         request = urllib.request.Request(API_URL + "/releases/latest",
                                          headers={"Accept": "application/vnd.github+json"})
         try:
@@ -162,8 +180,11 @@ class Updates:
 
     def available(self) -> str | None:
         """The version of a newer release, or None."""
-        new, now = number((self.latest or {}).get("version")), number(self._current)
-        return self.latest["version"] if new and now and new > now else None
+        new = number((self.latest or {}).get("version"))
+        if not new:
+            return None
+        now = number(self._current)
+        return self.latest["version"] if now and new > now else None
 
     def _why_not(self) -> str | None:
         """Why this server can't install one itself."""
@@ -233,6 +254,8 @@ class Updates:
 
     def _run(self, script: str, version: str, job: dict) -> str | None:
         """install.sh --code-only. None = fine, else what went wrong."""
+        import subprocess
+
         env = {**os.environ, "NO_COLOR": "1"}
         proc = subprocess.Popen(
             ["bash", "-s", "--", "--code-only", "--dir", str(self.root), "--version", version],

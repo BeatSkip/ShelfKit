@@ -8,9 +8,16 @@
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8' shape-rendering='crispEdges'%3E%3Crect width='8' height='8' fill='%23f2f2ec'/%3E%3Cpath d='M1 1h6v2H1zM1 4h4v1H1z' fill='%231c1e20'/%3E%3Cpath d='M1 6h3v1H1z' fill='%23c4141c'/%3E%3C/svg%3E">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=JetBrains+Mono:wght@400;500;700&amp;display=swap">
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=JetBrains+Mono:wght@400;500;700&amp;display=swap" media="print" onload="this.media='all'">
+  <noscript><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=JetBrains+Mono:wght@400;500;700&amp;display=swap"></noscript>
   <link rel="stylesheet" href="./style.css">
   <script>
+    /* Start fetching the first fleet state right away, in parallel with CSS and scripts. */
+    window.__earlyState = (typeof fetch === "function")
+      ? fetch("api/state", { cache: "no-store" })
+          .then(function (r) { return r.ok ? r.json() : null; })
+          .catch(function () { return null; })
+      : null;
     /* Pick the theme before the first paint: ?theme=dark|light wins (handy for a
      * screenshot or a link), then the saved choice, then whatever the OS prefers.
      * app.js only owns the switch and writes the choice back. */
@@ -560,8 +567,8 @@
               <section class="hub-section" id="hub-wire" aria-labelledby="hub-wire-title" hidden>
                 <h3 id="hub-wire-title">Firmware over the Raspberry Pi's pins</h3>
                 <p class="hint">Writes the bootloader and the Galileo firmware over the debug wire (AXSDB), without an
-                  adapter. A new board needs this once, and it also repairs one that no longer starts. It erases what is
-                  on the board, and probably takes some minutes. To update a hub that works, the serial bootloader on the
+                  adapter. A new board needs this once, and it also repairs one that no longer starts. It erases all that is
+                  on the board, the original firmware and its lock included, and takes 5 to 8 minutes. To update a hub that works, the serial bootloader on the
                   <a href="#flash">Flash screen</a> is much faster.</p>
                 <p class="hint" id="hub-wire-pins"></p>
                 <p class="warning" id="hub-wire-problem" hidden></p>
@@ -654,8 +661,8 @@
     <section class="screen" data-screen="flash" aria-labelledby="flash-title" hidden>
       <div class="screen-head">
         <h1 id="flash-title">Flash</h1>
-        <p class="screen-note">Put firmware on a tag or the hub, with the USB debugger, the
-          RP2350 AXSDB (or a Raspberry Pi's own pins), or the serial bootloader.</p>
+        <p class="screen-note">Put firmware on a tag or the hub, with a debug adapter, a Raspberry Pi's
+          own pins, or the serial bootloader.</p>
       </div>
 
       <div class="flash">
@@ -663,7 +670,7 @@
           <fieldset class="field">
             <legend>Method</legend>
             <div class="segmented radios" id="flash-method">
-              <label><input type="radio" name="flash-method" value="debugger"><span>USB debugger</span></label>
+              <label id="flash-method-debugger"><input type="radio" name="flash-method" value="debugger"><span>USB debugger</span></label>
               <label><input type="radio" name="flash-method" value="rp2350"><span>RP2350 AXSDB</span></label>
               <label id="flash-method-gpio" hidden><input type="radio" name="flash-method" value="gpio"><span>Raspberry Pi GPIO</span></label>
               <label><input type="radio" name="flash-method" value="serial"><span>Serial bootloader</span></label>
@@ -832,7 +839,7 @@
            aria-orientation="vertical">
         <button type="button" role="tab" data-tab="general">General</button>
         <button type="button" role="tab" data-tab="phones">Tag pages for phones</button>
-        <button type="button" role="tab" data-tab="axsdb">USB debugger</button>
+        <button type="button" role="tab" data-tab="axsdb" id="settings-axsdb-tab">USB debugger</button>
         <button type="button" role="tab" data-tab="gpio" id="settings-gpio-tab" hidden>Raspberry Pi GPIO</button>
         <button type="button" role="tab" data-tab="aliases">Aliases and shelves</button>
         <button type="button" role="tab" data-tab="smarthome">Smart home</button>
@@ -942,6 +949,18 @@
             <button id="set-radio-move" type="button">Queue this profile for every tag</button>
           </div>
           <p id="set-radio-note" class="hint"></p>
+          <label>Work channel
+            <select id="set-work-channel">
+                <option value="0">Off: locked tags stay where they are</option>
+                <option value="1">1 · 869.525 MHz (10 %)</option>
+                <option value="5">5 · 868.1 MHz (1 %)</option>
+                <option value="6">6 · 868.5 MHz (1 %)</option>
+            </select>
+          </label>
+          <p class="hint">Every new tag starts on channel 0, which may be used 1 % of the time. A tag that is locked to
+            this ShelfKit moves to the work channel by itself, if one of your hubs is on it. Channel 1 is the best one;
+            5 and 6 are for a second ShelfKit next to this one. A tag that can't find its hub there comes back.</p>
+          <p id="set-work-note" class="hint"></p>
         </section>
 
         <section class="setting-group" data-tab="general" aria-labelledby="set-display">
@@ -1406,17 +1425,17 @@
   </dialog>
   <div id="newtag-cards" class="link-cards" role="region" aria-label="New tags and locks" aria-live="polite" hidden></div>
   <div id="toasts" class="toasts" aria-live="polite"></div>
-  <script src="./app.js"></script>
-  <script src="./diag.js"></script>
-  <script src="./diagfleet.js"></script>
-  <script src="./airefs.js"></script>
-  <script src="./aimodel.js"></script>
-  <script src="./apps.js"></script>
-  <script src="./codeedit.js"></script>
-  <script src="./develop.js"></script>
-  <script src="./integrations.js"></script>
-  <script src="./locks.js"></script>
-  <script src="./updates.js"></script>
-  <script src="./templates.js"></script>
+  <script src="./app.js" defer></script>
+  <script src="./diag.js" defer></script>
+  <script src="./diagfleet.js" defer></script>
+  <script src="./airefs.js" defer></script>
+  <script src="./aimodel.js" defer></script>
+  <script src="./apps.js" defer></script>
+  <script src="./codeedit.js" defer></script>
+  <script src="./develop.js" defer></script>
+  <script src="./integrations.js" defer></script>
+  <script src="./locks.js" defer></script>
+  <script src="./updates.js" defer></script>
+  <script src="./templates.js" defer></script>
 </body>
 </html>

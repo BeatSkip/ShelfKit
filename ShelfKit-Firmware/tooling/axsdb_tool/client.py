@@ -21,6 +21,10 @@ class LockedError(DebugError):
     """The target did not accept the supplied 64-bit debug key."""
 
 
+LOCKED = ("the chip answers, so the wires are right, but it is locked with another debug key: "
+          "it still has its original firmware")
+
+
 class FlashError(DebugError):
     """A flash controller operation failed or timed out."""
 
@@ -49,8 +53,9 @@ class Transport(TypingProtocol):
 class AxdbgClient:
     """Normal AX8052 debug operations over a Transport.
 
-    No secure/bulk erase or key-bypass operation is provided. Memory and flash
-    operations require a successful normal unlock and a halted CPU.
+    There is no key bypass. ``erase_locked`` is the chip's own secure erase, for a chip that is
+    locked; nothing calls it by itself. Memory and flash operations require a successful normal
+    unlock and a halted CPU.
     """
 
     def __init__(
@@ -133,6 +138,20 @@ class AxdbgClient:
             return values[0]
         raise DebugError(f"unexpected instruction reply {bytes(values).hex()} for {instruction.hex()}")
 
+    def _sequence(self, steps: list[tuple[bytes, bool, int]]) -> list[int]:
+        """Many commands in one call of the transport: (command, has a value, poll mask) each. Every
+        one must be acknowledged with 01. -> the values, in order."""
+        sent = [(command, 2 if value else 1, poll) for command, value, poll in steps]
+        reply = self.transport.sequence(sent, timeout_clocks=128)
+        values, at = [], 0
+        for command, want, _poll in sent:
+            if reply[at + want - 1] != 0x01:
+                raise DebugError(f"unexpected reply {reply[at:at + want].hex()} for {command.hex()}")
+            if want == 2:
+                values.append(reply[at])
+            at += want
+        return values
+
     def connect(self, key: bytes = b"\xFF" * 8) -> bytes:
         """Connect, resync, unlock with the normal 64-bit key, and halt the CPU."""
         key = bytes(key)
@@ -143,14 +162,7 @@ class AxdbgClient:
         self._fast = bool(probe_fast()) if callable(probe_fast) else False
         self._exchanges = self._fast or getattr(self.transport, "has_exchange", False) is True
         try:
-            base = p.PIN_RST_N | p.PIN_DBG_EN | p.PIN_DATA_PULL
-            self.transport.set_pins(base)  # PB3 low: wake a deep-sleeping target.
-            self._sleep(0.001)
-            self.transport.set_pins(base | p.PIN_PB3)
-            self.transport.idle(15000, drive_high=False)
-            self.transport.send(b"\xFF" * 16)
-            self.transport.idle(128, drive_high=True)
-            self._read_resync()
+            self._open_link()
             if self._fast:
                 self.transport.batch([
                     (bytes((p.OP_GET_STATUS,)), 1, False, False),
@@ -171,12 +183,12 @@ class AxdbgClient:
                 ])
                 status = reply[0]
                 if not status & p.STATUS_DBGUNLOCK:
-                    raise LockedError("the target is still debug locked after the unlock command")
+                    raise LockedError(LOCKED)
                 self.version = bytes(reply[1:4])
             else:
                 status = self._command(bytes((p.OP_GET_STATUS,)))[0]
                 if not status & p.STATUS_DBGUNLOCK:
-                    raise LockedError("the target is still debug locked after the unlock command")
+                    raise LockedError(LOCKED)
                 self.version = bytes(
                     self._command(bytes((opcode,)))[0]
                     for opcode in (p.OP_GET_VERSION_A, p.OP_GET_VERSION_B, p.OP_GET_VERSION_C)
@@ -188,6 +200,57 @@ class AxdbgClient:
         self._connected = True
         self._halted = True
         return self.version
+
+    def _open_link(self) -> None:
+        base = p.PIN_RST_N | p.PIN_DBG_EN | p.PIN_DATA_PULL
+        self.transport.set_pins(base)  # PB3 low: wake a deep-sleeping target.
+        self._sleep(0.001)
+        self.transport.set_pins(base | p.PIN_PB3)
+        self.transport.idle(15000, drive_high=False)
+        self.transport.send(b"\xFF" * 16)
+        self.transport.idle(128, drive_high=True)
+        self._read_resync()
+
+    def erase_locked(self, timeout: float = 15.0) -> None:
+        """Erase a locked chip completely: firmware, debug key and factory calibration page, for
+        good. The chip needs no key for it. Refuses a chip that accepts the normal key, or that
+        doesn't say it is locked every time. Afterwards the chip is reset, because it only reads
+        its new, empty key then; without RESET_N it needs its power off for a moment. Then
+        ``connect()`` works. The same steps as the RP2350's bulk mode (bulk.c)."""
+        self.disconnect()
+        self._fast = False
+        self._exchanges = getattr(self.transport, "has_exchange", False) is True
+        try:
+            self._open_link()
+            get_status = bytes((p.OP_GET_STATUS,))
+            states = [self._command(get_status)[0] for _ in range(2)]
+            if self._command(bytes((p.OP_UNLOCK,)) + b"\xFF" * 8, clocks=64) != [0x01]:
+                raise DebugError("contact lost before the erase; nothing was erased")
+            states += [self._command(get_status)[0] for _ in range(2)]
+            if any(state & p.STATUS_DBGUNLOCK for state in states):
+                raise DebugError("the chip is not locked; nothing was erased")
+            if len(set(states)) != 1:
+                raise DebugError("the chip's answers differ: check the wires; nothing was erased")
+            # It answers when it is done, as long as the clock keeps running.
+            self.transport.send(bytes((p.OP_CFG_SET_BULK_ERASE,)))
+            decoder, deadline, reply = p.ReplyDecoder(), self._monotonic() + timeout, []
+            while not reply:
+                if self._monotonic() >= deadline:
+                    raise DebugError("the chip did not say that the erase is done")
+                try:
+                    reply = decoder.feed(self.transport.read(1024))
+                except p.ReplyError as exc:
+                    raise DebugError(str(exc)) from exc
+            if reply != [0x01]:
+                raise DebugError(f"unexpected answer to the erase: {bytes(reply).hex()}")
+            self.hold_reset(0.01)
+        finally:
+            self.disconnect()
+
+    def hold_reset(self, seconds: float) -> None:
+        """RESET_N and DBG_EN low, nothing else driven: a real reset, and no power into the chip."""
+        self.transport.set_pins(p.PIN_PB3)
+        self._sleep(seconds)
 
     def disconnect(self) -> None:
         self._connected = False
@@ -388,6 +451,17 @@ class AxdbgClient:
                     clear |= 0x10
                 self.write_sfr(p.CODECONFIG, clear)
                 out = bytearray()
+                if callable(getattr(self.transport, "sequence", None)):
+                    clear_acc = p.exec_instruction(bytes((0x75, p.ACC, 0)))
+                    movc, value = p.exec_instruction(b"\x83"), p.exec_instruction(b"\xF5\x8F")
+                    for start in range(address, address + length, 64):
+                        steps = []
+                        for current in range(start, min(start + 64, address + length)):
+                            steps += [(clear_acc, False, 0), (bytes((p.OP_WRITE_PC_L, current & 0xFF)), False, 0),
+                                      (bytes((p.OP_WRITE_PC_H, current >> 8)), False, 0),
+                                      (movc, False, 0), (value, True, 0)]
+                        out += bytes(self._sequence(steps))
+                    return bytes(out)
                 for current in range(address, address + length):
                     self.write_sfr(p.ACC, 0)
                     self.write_pc(current)
@@ -531,6 +605,8 @@ class AxdbgClient:
         written = 0
         try:
             self.write_sfr(p.CODECONFIG, 0xD0)
+            if callable(getattr(self.transport, "sequence", None)):
+                return self._program_words(address, data)
             for offset in range(0, len(data), 2):
                 value = data[offset] | (data[offset + 1] << 8)
                 if value == 0xFFFF:
@@ -546,6 +622,27 @@ class AxdbgClient:
         finally:
             self.write_sfr(p.CODECONFIG, saved_codeconfig)
         return written
+
+    def _program_words(self, address: int, data: bytes) -> int:
+        """program_block's word writes, 32 at a time. Each waits until NVBUSY clears."""
+        def write(sfr: int, value: int) -> tuple[bytes, bool, int]:
+            return p.exec_instruction(bytes((0x75, sfr, value))), False, 0
+
+        busy = (p.exec_instruction(bytes((0x85, p.NVSTATUS, p.WBTEST))), True, p.NV_BUSY)
+        words = [offset for offset in range(0, len(data), 2) if data[offset:offset + 2] != b"\xFF\xFF"]
+        for start in range(0, len(words), 32):
+            steps = []
+            for offset in words[start:start + 32]:
+                current = address + offset
+                steps += [write(p.NVADDR1, current >> 8), write(p.NVADDR0, current & 0xFF),
+                          write(p.NVDATA1, data[offset + 1]), write(p.NVDATA0, data[offset]),
+                          write(p.NVSTATUS, p.NV_CMD_WORD_WRITE), busy]
+            for status in self._sequence(steps):
+                if status & p.NV_BUSY:
+                    raise FlashError("timed out waiting for NVBUSY to clear")
+                if not status & p.NV_UNLOCK:
+                    raise FlashError("the flash controller lost NVUNLOCK during the operation")
+        return len(words)
 
     def verify_block(self, address: int, expected: bytes) -> None:
         expected = bytes(expected)

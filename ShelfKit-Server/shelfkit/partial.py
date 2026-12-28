@@ -31,13 +31,25 @@ class Frames(list):
         super().__init__(hubhost.image_messages(self.bw, self.red, compress=compress))
 
 
+def _make_crc_table() -> tuple[int, ...]:
+    out = []
+    for byte in range(256):
+        v = byte
+        for _ in range(8):
+            v = (v >> 1) ^ (0x8408 if v & 1 else 0)
+        out.append(v)
+    return tuple(out)
+
+
+_CRC_TABLE = _make_crc_table()
+
+
 def crc(data: bytes) -> int:
     """CRC-CCITT, LSB first, from FFFF: libmf's crc_ccitt()."""
     value = 0xFFFF
+    table = _CRC_TABLE
     for byte in data:
-        value ^= byte
-        for _ in range(8):
-            value = value >> 1 ^ (0x8408 if value & 1 else 0)
+        value = (value >> 8) ^ table[(value ^ byte) & 0xFF]
     return value
 
 
