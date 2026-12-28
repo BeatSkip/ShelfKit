@@ -41,8 +41,12 @@
 
 #define AXSDB_PROTOCOL_VERSION  0x02u
 #define AXSDB_CLOCK_HZ          15000000u
+/* The single commands (find a board, unlock, erase a locked one) are few, so they run at a clock that
+ * survives long wires and pogo pins. Measured on the pogo programmer with a locked tag, 2026-12-28: right
+ * 1 time in 5 at 15 MHz, always at 7.5 MHz and below. */
+#define AXSDB_COMMAND_HZ        3750000u
 /* Two PIO instructions make one clock period in the v1 programs. */
-#define AXSDB_SM_HZ             30000000u
+#define AXSDB_SM_HZ             (AXSDB_COMMAND_HZ * 2u)
 /* Ten PIO cycles (5 high, 5 low) make one clock period in the v2 fast program. */
 #define AXSDB_FAST_SM_HZ        (AXSDB_CLOCK_HZ * 10u)
 #define AXSDB_MAX_SEND_BYTES    32u

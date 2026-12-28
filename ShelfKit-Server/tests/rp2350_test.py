@@ -14,8 +14,12 @@ TOOLING = SERVER.parent / "ShelfKit-Firmware" / "tooling"
 sys.path.insert(0, str(SERVER))
 sys.path.insert(0, str(TOOLING))
 
+import axsdb_sim as sim  # noqa: E402
+from axsdb_tool import client as client_mod  # noqa: E402
+from axsdb_tool import gpio_transport as gt  # noqa: E402
 from axsdb_tool import image as image_mod  # noqa: E402
 from axsdb_tool import protocol as p  # noqa: E402
+from axsdb_tool.serial_transport import SerialTransport  # noqa: E402
 from shelfkit import flasher as flasher_mod  # noqa: E402
 from shelfkit import rp2350 as rp2350_mod  # noqa: E402
 from shelfkit import serial_link  # noqa: E402
@@ -238,6 +242,189 @@ def test_file_board_cache(tmp: Path) -> None:
           (first, second, third, len(reads)) == (0xA1, 0xA1, 0x11, 2), (first, second, third, len(reads)))
 
 
+class SimAdapter:
+    """The RP2350's USB port, with the simulated AX8052 of axsdb_sim.py on its wire. It speaks the adapter's
+    own protocol (main.c): the text lines, and with ``fast`` the binary commands too."""
+
+    def __init__(self, board: sim.Board, fast: bool = True, good_divider: int = 1, has_f: bool = True) -> None:
+        self.wire = gt.GpioTransport(board.pins, chip="gpiochip0",
+                                     wire=gt.LineWire("sim", board.pins, 0, sim.line_factory(board)))
+        self.chip = client_mod.AxdbgClient(self.wire)       # does what transport.c does for the memory commands
+        self.chip._connected = self.chip._halted = self.chip._exchanges = True
+        self.version = 2 if fast else 1
+        self.divider, self.good_divider, self.has_f = 1, good_divider, has_f    # the clock, and the contact
+        self.out, self.ops, self.closed = bytearray(), [], False
+
+    def write(self, data: bytes) -> None:
+        if data[0] == p.BIN_MAGIC and self.version >= 2:
+            op, payload = data[1], data[4:]
+            assert len(payload) == data[2] | data[3] << 8
+            self.ops.append(op)
+            try:
+                body, status = self._binary(op, payload), p.BIN_OK
+            except client_mod.DebugError as exc:
+                body, status = str(exc).encode(), p.BIN_ERR
+            self.out += bytes((p.BIN_MAGIC, status, len(body) & 0xFF, len(body) >> 8)) + body
+            return
+        assert len(data) < 128, "longer than the adapter's line"
+        name, _, rest = data.decode("ascii").strip().partition(" ")
+        self.ops.append(name)
+        try:
+            self.out += ("OK " + self._line(name, rest)).strip().encode() + b"\n"
+        except client_mod.DebugError as exc:
+            self.out += f"ERR {exc}\n".encode()
+
+    def _line(self, name: str, rest: str) -> str:
+        if name == "V":
+            return bytes((self.version, 1, 2, 0, 90, 0, 0xE2)).hex()
+        if name == "S":
+            assert len(bytes.fromhex(rest)) <= 32
+            self.wire.send(bytes.fromhex(rest))
+        elif name == "R":
+            assert int(rest) <= 1024
+            bits = self.wire.read(int(rest))
+            return bytes(sum(bit << n for n, bit in enumerate(bits[i:i + 8])) for i in range(0, len(bits), 8)).hex()
+        elif name in "IH":
+            self.wire.idle(int(rest), drive_high=name == "H")
+        elif name == "P":
+            self.wire.set_pins(int(rest, 16))
+        elif name == "D":
+            self.wire.disconnect()
+        elif name == "F" and self.has_f:
+            self.divider = int(rest)
+        elif name == "F":
+            raise client_mod.DebugError("unknown command")
+        else:
+            raise AssertionError(name)
+        return ""
+
+    def _binary(self, op: int, data: bytes) -> bytes:
+        at = data[0] | data[1] << 8 if len(data) > 1 else 0
+        if self.divider < self.good_divider:
+            raise client_mod.DebugError("target reply has a zero stop bit")
+        if op == p.BIN_OP_EXCHANGE:
+            return self.wire.exchange(data[3:], expected_replies=data[0], timeout_clocks=at >> 8 | data[2] << 8)
+        if op == p.BIN_OP_BATCH:
+            out = b""
+            while data:
+                length, control = data[0], data[1]
+                reply = self.wire.exchange(data[2:2 + length], expected_replies=control & p.BATCH_COUNT_MASK)
+                out += b"" if control & p.BATCH_OMIT_REPLY else reply
+                data = data[2 + length:]
+            return out
+        if op == p.BIN_OP_READ_CODE:
+            return self.chip.read_memory("code", at, data[2] | data[3] << 8)
+        if op == p.BIN_OP_FLASH_ERASE_PAGE:
+            self.chip.erase_page(at)
+            return b""
+        if op == p.BIN_OP_FLASH_PROGRAM:
+            return self.chip.program_block(at, data[2:]).to_bytes(2, "little")
+        raise AssertionError(hex(op))
+
+    def readline(self) -> bytes:
+        end = self.out.find(b"\n") + 1
+        line, self.out = bytes(self.out[:end]), self.out[end:]
+        return line
+
+    def read(self, count: int) -> bytes:
+        got, self.out = bytes(self.out[:count]), self.out[count:]
+        return got
+
+    def close(self) -> None:
+        self.closed = True
+
+
+def test_locked_chip_in_one_go(tmp: Path) -> None:
+    """What the Raspberry Pi's pins do, through the adapter: the real client and serial transport."""
+    path = tmp / "tag-full-test.hex"
+    path.write_text(hex_file(record(0, 0, b"\x02\xD8\x38\x55")), encoding="ascii")
+    # One application page instead of 63 keeps the simulation short.
+    small = SimpleNamespace(CALIBRATION_PAGE=0x400, FLASH_PAGE_SIZE=p.FLASH_PAGE_SIZE,
+                            STATUS_CPUHALT=p.STATUS_CPUHALT)
+
+    def flash(board, file=path, fast=True, on_step=None):
+        ports = []
+
+        def open_port(port, *, timeout):
+            ports.append(SimAdapter(board, fast))
+            return SerialTransport(port, timeout=timeout, serial_factory=lambda **_: ports[-1])
+
+        flasher = FakeFlasher()
+        if on_step:
+            step = flasher._step
+            flasher._step = lambda key, state, detail=None: (step(key, state, detail), on_step(flasher, detail or ""))
+        app = FakeApp()
+        for name in ("_say", "_step", "_advance", "_cancel"):
+            setattr(app.flash, name, getattr(flasher, name))
+        app.flash.locked = False
+        real = rp2350_mod.run_flash
+        with patch.object(rp2350_mod, "run_flash", lambda *args, **more: real(
+                *args, loader=lambda: (client_mod, image_mod, small, open_port), **more)):
+            result = app.flash._run_rp2350(None, serial_link.PortSpec(name="x", port="COM16"), file)
+        return app.flash, result, ports[0], flasher
+
+    def board_with(key=b"\x12" * 8, **pins):
+        return sim.Board(gt.GpioPins(**pins), sim.Target(key))
+
+    erased = lambda board: sum(c[0] == p.OP_CFG_SET_BULK_ERASE for c in board.target.commands)  # noqa: E731
+    for fast in (True, False):
+        how = "" if fast else " (an adapter with the first firmware)"
+        board = board_with()
+        before = bytes(board.target.flash)
+        flash_, result, port, _ = flash(board, None, fast)
+        check(f"the check finds a locked chip and writes nothing{how}", result == ("ok", None) and flash_.locked
+              and not erased(board) and bytes(board.target.flash) == before and board.safe() and port.closed, result)
+        flash_, result, port, log = flash(board, fast=fast)
+        check(f"a locked chip is erased, reset and written in one go{how}",
+              result == ("ok", None) and erased(board) == 1 and not flash_.locked and not board.target.halted
+              and bytes(board.target.flash[:4]) == b"\x02\xD8\x38\x55", (result, log.logs[-4:]))
+        check(f"with the wire safe and no faults{how}", board.safe() and port.closed and not board.faults, board.faults[:3])
+        flash_, result, port, _ = flash(board, fast=fast)
+        check(f"a chip that is not locked is never erased that way{how}", result == ("ok", None) and erased(board) == 1, result)
+        flash_, result, port, log = flash(board, None, fast)
+        check(f"the check of an unlocked chip is fine too{how}", result == ("ok", None) and not flash_.locked
+              and not board.target.halted, (result, log.logs))
+
+    asked: list[str] = []
+    board = board_with(reset=None)
+
+    def owner(_flasher, detail):                # gives it a power-up as soon as the page asks
+        if "power away" in detail:
+            asked.append(detail)
+            board.target.restart()
+
+    _, result, _, log = flash(board, on_step=owner)
+    check("without RESET it asks for the power, then goes on by itself",
+          result == ("ok", None) and len(asked) == 1, (result, asked, log.logs[-3:]))
+    board = board_with(reset=None)
+    _, result, _, _ = flash(board, on_step=lambda f, detail: "power away" in detail and f._cancel.set())
+    check("and Stop works while it waits", result == ("cancelled", None) and board.safe(), result)
+    board = board_with()
+    result = rp2350_mod.run_flash(FakeFlasher(), "COM16", path, loader=lambda: (
+        client_mod, image_mod, small, lambda port, *, timeout: SerialTransport(
+            port, timeout=timeout, serial_factory=lambda **_: SimAdapter(board))))
+    check("run_flash itself erases a locked chip only when told to",
+          result[0] == "failed" and "Nothing was written" in result[1] and not erased(board), result)
+
+
+def test_clock_suits_the_contact(tmp: Path) -> None:
+    """Pogo pins that read nothing right at 15 MHz: connect slowly, then take the fastest clock that works."""
+    def connect(**how):
+        adapter = SimAdapter(sim.Board(gt.GpioPins(), sim.Target()), **how)
+        client = client_mod.AxdbgClient(SerialTransport("COM16", serial_factory=lambda **_: adapter))
+        try:
+            client.connect()
+            return client.clock_khz, adapter.divider, bytes(client.read_memory("code", p.CALIBRATION_PAGE, 4))
+        except client_mod.DebugError as exc:
+            return str(exc)
+
+    calibration = b"\x00\x07\x0e\x15"
+    check("a good contact runs at 15 MHz", connect() == (15000, 1, calibration), connect())
+    check("a poor one at what it can take", connect(good_divider=2) == (7500, 2, calibration), connect(good_divider=2))
+    check("one that fails when connecting is refused", "zero stop bit" in connect(good_divider=8), None)
+    check("an adapter that can't change its clock works as before", connect(has_f=False) == (None, 1, calibration))
+
+
 class FakeWorker:
     is_open = False
 
@@ -318,14 +505,39 @@ def test_start_refusals(tmp: Path) -> None:
     with patch.object(serial_link, "usb_board", return_value="AXSDB (RP2350)"), \
             patch.object(flasher_mod.threading, "Thread", FakeThread):
         partial = app.flash.start("rp2350", str(app_hex), port="COM16")
-    check("server requires confirmation before an RP2350 partial flash",
-          partial.get("needs_confirm") is True and not FakeThread.instances, partial)
+    check("an application needs the bootloader next to it",
+          partial.get("ok") is False and "bootloader" in partial["error"] and not FakeThread.instances, partial)
+    (tmp / "shelfkit-ax8052-bootloader-latest.hex").write_text(
+        hex_file(record(0, 0, b"\x02\xD8\x00"), record(0xD800, 0, b"\x75\x81")), encoding="ascii")
+    app_hex.write_text(hex_file(record(0, 0, b"\x02\x12\x34"), record(0x1234, 0, b"\x80\xFE")), encoding="ascii")
+
+    def begin(**options):
+        FakeThread.instances = []
+        app.flash.active = False
+        with patch.object(serial_link, "usb_board", return_value="AXSDB (RP2350)"), \
+                patch.object(flasher_mod.threading, "Thread", FakeThread):
+            result = app.flash.start(port="COM16", **options)
+        app.flash.active = False
+        return result, FakeThread.instances[0].args[-1] if FakeThread.instances else "not started"
+
+    result, file = begin(method="rp2350", path=str(app_hex))
+    data = image_mod.parse_intel_hex(file.read_text(encoding="ascii")) if isinstance(file, Path) else {}
+    check("and gets it by itself: one image for a new board",
+          result == {"ok": True} and data.get(0xD800) == 0x75 and data.get(0x1234) == 0x80, (result, file))
+    result, file = begin(method="rp2350", path=str(app_hex), allow_partial=True)
+    check("unless the owner says to leave it out", result == {"ok": True} and file == app_hex, (result, file))
+    result, file = begin(method="rp2350", path=str(tmp / "shelfkit-ax8052-bootloader-latest.hex"))
+    check("a bootloader alone still needs confirmation", result.get("needs_confirm") is True, result)
+    result, file = begin(method="rp2350", path="", check=True)
+    check("the wiring can be checked without a file", result == {"ok": True} and file is None and app.flash.check, result)
+    result, file = begin(method="serial", path="", check=True)
+    check("a serial bootloader's can't", result.get("ok") is False and file == "not started", result)
 
 
 def main() -> int:
     with tempfile.TemporaryDirectory() as folder:
         tmp = Path(folder)
-        for test in (test_full_flow, test_calibration_rejected_before_connect,
+        for test in (test_clock_suits_the_contact, test_locked_chip_in_one_go, test_full_flow, test_calibration_rejected_before_connect,
                      test_file_board_cache, test_preflight_failure_before_erase, test_verify_failure_stops_before_run,
                      test_cancel_between_pages, test_start_method, test_start_refusals):
             print(test.__name__)

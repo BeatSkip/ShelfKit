@@ -25,6 +25,9 @@ LOCKED = ("the chip answers, so the wires are right, but it is locked with anoth
           "it still has its original firmware")
 
 
+SAFE_DIVIDER = 4        # connect and unlock at 3.75 MHz: right on contacts that fail at 15 MHz
+
+
 class FlashError(DebugError):
     """A flash controller operation failed or timed out."""
 
@@ -77,6 +80,7 @@ class AxdbgClient:
         self._fast = False
         self._exchanges = False
         self.version = b""
+        self.clock_khz: int | None = None       # the adapter's clock, when it could be chosen
 
     def _require_connected(self) -> None:
         if not self._connected:
@@ -161,6 +165,8 @@ class AxdbgClient:
         probe_fast = getattr(self.transport, "probe_fast", None)
         self._fast = bool(probe_fast()) if callable(probe_fast) else False
         self._exchanges = self._fast or getattr(self.transport, "has_exchange", False) is True
+        set_divider = getattr(self.transport, "set_divider", None) if self._fast else None
+        adjustable = bool(set_divider(SAFE_DIVIDER)) if callable(set_divider) else False
         try:
             self._open_link()
             if self._fast:
@@ -199,7 +205,29 @@ class AxdbgClient:
             raise
         self._connected = True
         self._halted = True
+        if adjustable:
+            try:
+                self.clock_khz = self._find_speed(set_divider)
+            except Exception:
+                self.disconnect()
+                raise
         return self.version
+
+    def _find_speed(self, set_divider: Callable[[int], bool]) -> int:
+        """The fastest clock at which this contact is read without an error, as the adapter's bulk mode
+        finds it (bulk.c). Reads only. -> kHz"""
+        status = (bytes((p.OP_GET_STATUS,)), 1, False, False)
+        for divider in (1, 2, 4, 8, 16, 32):
+            set_divider(divider)
+            try:
+                if len(set(self.transport.batch([status] * 64))) != 1:
+                    continue
+                pages = {self.transport.read_code(p.CALIBRATION_PAGE, 256) for _ in range(5)}
+            except DebugError:
+                continue
+            if len(pages) == 1:
+                return 15000 // divider
+        raise DebugError("the connection is too poor to read back: check the wires, and keep them short")
 
     def _open_link(self) -> None:
         base = p.PIN_RST_N | p.PIN_DBG_EN | p.PIN_DATA_PULL

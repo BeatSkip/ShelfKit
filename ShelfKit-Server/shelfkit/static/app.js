@@ -309,6 +309,7 @@ const ui = {
   flashWarning: $("flash-warning"),
   flashStart: $("flash-start"),
   flashCancel: $("flash-cancel"),
+  flashCheck: $("flash-check"),
   flashResult: $("flash-result"),
   flashSub: $("flash-sub"),
   flashSteps: $("flash-steps"),
@@ -3998,11 +3999,15 @@ const METHOD_LABEL = {
 const METHOD_TEXT = {
   debugger: "Uses the vendor AXSDB debugger on USB. Works on a blank or broken chip.",
   serial: "Uses the chip's built-in bootloader over a serial adapter, with no debugger.",
-  rp2350: "Uses the RP2350 AXSDB for normal page erase, programming, and full readback verification.",
+  rp2350: "Uses the RP2350 AXSDB: erases and writes page by page, then reads everything back. Works on a new board too.",
   gpio: "The same steps as the RP2350, with the target wired to this Raspberry Pi's header.",
 };
 function flashUsesPort(method) {
   return method === "serial" || method === "rp2350";
+}
+/** The debug wire: the server adds the bootloader, erases a locked chip, and can check the wiring. */
+function flashOnDebugWire(method) {
+  return method === "rp2350" || method === "gpio";
 }
 function flashPrefersFull(method) {
   return method !== "serial";
@@ -4144,13 +4149,14 @@ function renderFlash() {
 
   const file = ui.flashFile.value;
   const kind = flashKind(file);
-  const withBootloader = method === "gpio" && (kind === "app" || kind === "hub");     // the server adds it
+  const withBootloader = flashOnDebugWire(method) && (kind === "app" || kind === "hub");     // the server adds it
   const partial = flashPrefersFull(method) && !!file && kind !== "full" && !withBootloader;
   ui.flashPartialField.hidden = !partial;
   if (!partial) ui.flashPartial.checked = false;
 
   const flashPort = ui.flashPane.value;
   const paneInfo = paneOn(flashPort);
+  const contents = withBootloader ? "the newest bootloader with this file" : "this file";
   let warning = "";
   let blocked = false;
   if (method === "debugger") {
@@ -4171,7 +4177,7 @@ function renderFlash() {
       warning = `${kindOnly(kind)}. The RP2350 full flash erases every application page through 0xFBFF, so the bootloader is lost unless the file has it.`;
       blocked = !ui.flashPartial.checked;
     } else {
-      warning = "Normal page erase/program with full readback verification; the calibration page is preserved.";
+      warning = `Erases the whole board, the original firmware and its lock too, and writes ${contents}.`;
       if (paneInfo) warning += ` ${portText(paneInfo.port)} is closed while flashing, then reopened.`;
       if (!isAxsdb(flashPort)) warning += ` Confirm that ${portText(flashPort)} is the RP2350 AXSDB (CAFE:4014).`;
     }
@@ -4184,7 +4190,7 @@ function renderFlash() {
       blocked = !ui.flashPartial.checked;
     } else {
       warning = `Wiring: ${flash.gpio.pins}. Erases the whole board, the original firmware and its lock too, and writes `
-        + `${withBootloader ? "the newest bootloader with this file" : "this file"}.`;
+        + `${contents}.`;
       if (!flash.gpio.helper) warning += " The GPIO helper isn't built (axsdb.py build-gpio), so this would take very long.";
     }
   } else if (!flashPort) {
@@ -4207,6 +4213,8 @@ function renderFlash() {
   }
   ui.flashStart.disabled = flash.active || blocked || !file;
   ui.flashCancel.hidden = !flash.active;
+  ui.flashCheck.hidden = flash.active || !flashOnDebugWire(method);
+  ui.flashCheck.disabled = method === "gpio" ? !flash.gpio || !!flash.gpio.problem : !flashPort;
   for (const control of [ui.flashFile, ui.flashPane, ui.flashPartial]) control.disabled = flash.active;
   for (const input of ui.flashMethod.querySelectorAll("input")) input.disabled = flash.active;
 
@@ -4216,7 +4224,9 @@ function renderFlash() {
   let sub = "Nothing has been flashed since the server started.";
   if (flash.active) {
     title = flash.check ? "Checking the wiring" : `Flashing ${name}`;
-    sub = `With the ${METHOD_LABEL[flash.method] || flash.method}. Don't unplug anything.`;
+    const power = flash.steps.some((step) => step.state === "running" && /power away/.test(step.detail || ""));
+    sub = power ? "Take the board's power away for a few seconds and give it back. It goes on by itself."
+      : `With the ${METHOD_LABEL[flash.method] || flash.method}. Don't unplug anything.`;
   } else if (flash.result === "ok") {
     title = flash.check ? "The chip answers" : `Flashed ${name}`;
     sub = flash.locked ? LOCKED_TEXT : `Took ${Math.round(flash.finished - flash.started)} s${flash.serial ? `. Chip serial ${flash.serial}` : ""}.`;
@@ -4282,26 +4292,24 @@ function renderFlash() {
 async function startFlash(event) {
   event.preventDefault();
   if (ui.flashStart.disabled) return;
-  arm(ui.flashStart, "Press again to erase and flash", async () => {
-    try {
-      const response = await fetch("api/flash", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          method: flashMethod,
-          path: ui.flashFile.value,
-          port: ui.flashPane.value,
-          allow_partial: ui.flashPartial.checked,
-        }),
-      });
-      const result = await response.json();
-      if (result.state) render(result.state);
-      if (!result.ok) toast(result.error || "The flash didn't start", "bad");
-      else refreshFlash();
-    } catch (err) {
-      toast(`Couldn't start the flash: ${err.message}`, "bad");
-    }
-  });
+  arm(ui.flashStart, "Press again to erase and flash", () => sendFlash({
+    path: ui.flashFile.value, allow_partial: ui.flashPartial.checked,
+  }));
+}
+async function sendFlash(body) {
+  try {
+    const response = await fetch("api/flash", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ method: flashMethod, port: ui.flashPane.value, ...body }),
+    });
+    const result = await response.json();
+    if (result.state) render(result.state);
+    if (!result.ok) toast(result.error || "It didn't start", "bad");
+    else refreshFlash();
+  } catch (err) {
+    toast(`Couldn't start: ${err.message}`, "bad");
+  }
 }
 
 /** "5 minutes", "30 seconds", "1.5 hours" for a number of seconds. */
@@ -5007,6 +5015,7 @@ for (const control of [ui.flashFile, ui.flashPane, ui.flashPartial]) {
     draw();
   });
 }
+ui.flashCheck.addEventListener("click", () => sendFlash({ check: true }));
 ui.flashCancel.addEventListener("click", async () => {
   try {
     const result = await postJSON("api/flash/cancel", {});

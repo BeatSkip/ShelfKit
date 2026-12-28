@@ -44,6 +44,7 @@
 #define SEEN_PROBES     3u      /* answers in a row before a board counts as connected */
 #define LOCKED_PROBES   5u      /* ... before it counts as connected but locked */
 #define GONE_PROBES     8u      /* silences in a row before it counts as removed, not wobbling */
+#define FOUND_MISSES    2u      /* ... before a board that was found counts as not steady */
 #define PAGE_RETRIES    5u
 
 typedef enum { CHIP_NONE, CHIP_LOCKED, CHIP_READY } chip_t;
@@ -270,8 +271,13 @@ static const char *erase_locked_chip(void)
     uint8_t reply = 0u;
     const char *error;
 
-    if (attach() != CHIP_LOCKED)            /* also makes the erase the only thing in the link */
-        return "contact lost";
+    chip_t chip = attach();                 /* also makes the erase the only thing in the link */
+    for (unsigned i = 0; chip == CHIP_NONE && i < PAGE_RETRIES; i++) {
+        wait_ms(PROBE_EVERY_MS);
+        chip = attach();
+    }
+    if (chip != CHIP_LOCKED)
+        return "contact lost, nothing was erased";
     if ((error = transport_send(&op, 1u)))
         return error;
     start = now_ms();
@@ -505,7 +511,10 @@ void bulk_task(void)
         }
         last_probe = now_ms();
         if (state == FOUND) {
-            if (chip != (found_locked ? CHIP_LOCKED : CHIP_READY))
+            /* One missed answer is a finger that moved. Another answer is not what was found. */
+            silent_probes = chip == CHIP_NONE ? silent_probes + 1u : 0u;
+            if (silent_probes >= FOUND_MISSES ||
+                (chip != CHIP_NONE && chip != (found_locked ? CHIP_LOCKED : CHIP_READY)))
                 unsteady("contact lost");
             return;
         }

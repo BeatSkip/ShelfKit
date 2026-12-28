@@ -98,7 +98,8 @@ list are pre-filled but left closed. `--baud` sets the initial rate for these pa
 the firmware's UART0 rate). The page listens on **0.0.0.0** (every interface) by default, so other
 machines on your LAN can open it at `http://<this PC's IP>:8765/`; the startup line prints that
 address. It can drive serial ports and flash tags, so keep it off untrusted networks, or pass
-`--host 127.0.0.1` to allow only this machine. Windows may ask to let Python through the firewall.
+`--host 127.0.0.1` to allow only this machine. That includes IPv6, there only for devices on the same
+network (the same /64, or a private address): an IPv6 address can be reachable from the internet. Windows may ask to let Python through the firewall.
 
 ### At another address, or behind a web server
 
@@ -338,19 +339,22 @@ POST /api/inkapps/remove         {app}
 
 **The vendor debugger's `--eraseall` wipes the whole chip, bootloader included.** That path therefore
 only accepts a `*-full-*.hex` (bootloader and application) unless you tick *Erase the bootloader as
-well*; the server enforces that, not just the page. The **RP2350 AXSDB** path does not bulk-erase:
-it fills application gaps through `0xFBFF` with `0xFF`, erases/programs/verifies every 1 KiB page,
+well*; the server enforces that, not just the page.
+
+The **RP2350 AXSDB** path does everything in one go. A chip that is locked (a board with its original firmware)
+is erased completely and reset first. If the adapter's RESET wire isn't connected, the page asks you to take the
+board's power away for a moment, and goes on by itself. An application gets the newest bootloader from the same
+folder with it. **Check the wiring** only looks whether the chip answers and is locked, and writes nothing.
+Many boards in a row: `bulk-flash.cmd`. A chip that is not locked is never bulk-erased: the server fills application gaps through `0xFBFF` with `0xFF`, erases/programs/verifies every 1 KiB page,
 reads back all 64,512 application bytes, and compares the calibration page before resetting and
-running the target. It always rejects calibration-page input. A full image is preferred; a partial
-image needs explicit confirmation because missing bootloader bytes become `0xFF`. The serial path
+running the target. It always rejects calibration-page input. Erasing a locked chip also erases its factory
+calibration page: the chip has no other way to let go of its lock. The serial path
 erases only the application.
 
 The USB debugger is a Windows program, so the page only offers it on Windows.
 
 On a Raspberry Pi there is another method, **Raspberry Pi GPIO**: the RP2350 AXSDB steps and checks
-with the target wired to the Pi's own header, so no port to pick. It does everything in one go: a chip that is
-locked (a board with its original firmware) is erased completely and reset first, and an application gets the
-newest bootloader with it. Wiring (and
+with the target wired to the Pi's own header, so no port to pick. Wiring (and
 `--axsdb-pins` to change it), the helper to build first, speed estimates and limits:
 [Without the adapter](../ShelfKit-Firmware/telescopes/axsdb/README.md#without-the-adapter-raspberry-pi-gpio).
 It refuses pins that **Settings > Raspberry Pi GPIO** gives a hub, except the hub on the debug wire itself: its RESET and
@@ -386,12 +390,12 @@ the reason and changes nothing. The code is in `shelfkit/prefs.py`.
 ```
 GET  /api/flash          the flash state and its output, plus the .hex files in Release/
 POST /api/flash          {"method": "debugger"|"rp2350"|"gpio"|"serial", "path": "...hex", "port": "COM16", "pane": "tag", "allow_partial": false}
-                         over "gpio" also "bootloader": true (add the newest one to an application) and "check": true (only look)
+                         over "rp2350" and "gpio" also "bootloader": true (add the newest one to an application) and "check": true (only look)
 POST /api/flash/cancel   stop it
 ```
 
 `POST /api/flash` answers 409 with the reason when it can't start (`needs_confirm: true` for a
-debugger or RP2350 flash of an image without the bootloader). `port` selects the adapter for an
+debugger flash of an image without the bootloader, or a bootloader alone over the debug wire). `port` selects the adapter for an
 RP2350 or serial flash; `pane` remains accepted for the existing pane-based serial workflow. The
 code is in `shelfkit/flasher.py` and `shelfkit/rp2350.py`.
 

@@ -2,10 +2,11 @@
 """Flash board after board with the RP2350 AXSDB adapter, without the server.
 
     python bulk-flash.py                 ask which firmware, find the adapter
-    python bulk-flash.py europa          Release/shelfkit-europa-full-latest.hex
+    python bulk-flash.py europa          the newest Europa firmware in Release/
     python bulk-flash.py path/to/x-full-y.hex --port COM16
 
-The image (bootloader + application) goes into the adapter's RAM. From then on the adapter
+An application gets the newest bootloader with it. A locked board (its original firmware) is erased
+completely first. The image (bootloader + application) goes into the adapter's RAM. From then on the adapter
 works by itself: it looks for a board, flashes and checks it, and waits 5 s for the next one.
 This script only shows what the adapter reports. Ctrl+C stops it; closing the window does too.
 """
@@ -21,14 +22,14 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
 from axsdb_tool.client import DebugError  # noqa: E402
-from axsdb_tool.image import ImageError, full_image, parse_intel_hex  # noqa: E402
+from axsdb_tool.image import ImageError, full_image, parse_intel_hex, with_newest_bootloader  # noqa: E402
 from axsdb_tool.serial_transport import SerialTransport  # noqa: E402
 
 RELEASE = HERE.parents[1] / "Release"
 ADAPTER_USB = (0xCAFE, 0x4014)
-# shelfboard.h: the tags that have an AX8052 and a full image
-TAGS = {"europa": 0x11, "callisto": 0x14}
-BOARDS = {**TAGS, "galileo": 0xA1}
+# shelfboard.h: the boards with an AX8052
+BOARDS = {"europa": 0x11, "callisto": 0x14, "galileo": 0xA1}
+BOOTLOADER = 0xD800         # where it starts; an application ends before it
 
 
 def find_adapter() -> str:
@@ -43,7 +44,7 @@ def find_adapter() -> str:
 
 
 def ask_firmware() -> str:
-    names = list(TAGS)
+    names = list(BOARDS)
     print("Which firmware?")
     for number, name in enumerate(names, 1):
         print(f"  {number}  {name}")
@@ -54,23 +55,48 @@ def ask_firmware() -> str:
 
 
 def load_image(firmware: str) -> tuple[Path, bytes, str]:
-    """Read a full image and check that it is for an AX8052 board."""
+    """Read an image, add the bootloader if it has none, and check that it is for an AX8052 board."""
     name = firmware.lower()
-    path = RELEASE / f"shelfkit-{name}-full-latest.hex" if name in TAGS else Path(firmware)
+    path = newest(name) if name in BOARDS else Path(firmware)
     if not path.is_file():
         raise ImageError(f"{path} not found")
-    data = full_image(parse_intel_hex(path.read_text(encoding="ascii")))
+    sparse = parse_intel_hex(path.read_text(encoding="ascii"))
+    data = full_image(sparse if max(sparse, default=0) >= BOOTLOADER else with_newest_bootloader(path))
 
     at = data.find(b"SKBD")
     board = data[at + 4] if at >= 0 and data[at + 4] ^ data[at + 5] == 0xFF else None
     label = next((name for name, number in BOARDS.items() if number == board), None)
     if label is None:
         raise ImageError(f"{path.name} is not ShelfKit firmware for an AX8052 board")
-    at = data.find(b"SKFW")
-    if at >= 0 and sum(data[at:at + 10]) & 0xFF == 0:
-        major, minor, patch, low, high = data[at + 4:at + 9]
-        label += f" {major}.{minor}.{patch}-{low | high << 8}"
+    if name in BOARDS and label != name:
+        raise ImageError(f"{path.name} is firmware for {label}, not {name}")
+    version = build(data)
+    if version:
+        label += " {}.{}.{}-{}".format(*version)
     return path, data, label
+
+
+def build(data: bytes) -> tuple[int, int, int, int] | None:
+    """The version stamped in an image: (major, minor, patch, build)."""
+    at = data.find(b"SKFW")
+    if at < 0 or sum(data[at:at + 10]) & 0xFF:
+        return None
+    major, minor, patch, low, high = data[at + 4:at + 9]
+    return major, minor, patch, low | high << 8
+
+
+def newest(name: str) -> Path:
+    """The board's full image in Release/, or its application when that is a newer build: not every
+    build makes a full image."""
+    def number(path: Path) -> int:
+        if not path.is_file():
+            return -1
+        sparse = parse_intel_hex(path.read_text(encoding="ascii"))
+        version = build(bytes(sparse.get(at, 0xFF) for at in range(0x10000)))
+        return version[3] if version else 0
+
+    full, app = (RELEASE / f"shelfkit-{name}{part}-latest.hex" for part in ("-full", ""))
+    return app if number(app) > number(full) else full
 
 
 def show(line: str) -> None:
@@ -91,7 +117,7 @@ def run(transport: SerialTransport) -> None:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("firmware", nargs="?", help="europa, callisto, or a full .hex file")
+    parser.add_argument("firmware", nargs="?", help="europa, callisto, galileo, or a .hex file")
     parser.add_argument("--port", help="serial port of the adapter (default: find it)")
     args = parser.parse_args(argv)
     try:

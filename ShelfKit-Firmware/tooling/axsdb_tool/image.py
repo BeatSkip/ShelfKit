@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from pathlib import Path
 
 from . import protocol as p
 from .client import FlashError
@@ -103,6 +104,14 @@ def add_bootloader(boot: Mapping[int, int], app: Mapping[int, int]) -> dict[int,
     merged = {**boot, **{address: value for address, value in app.items() if address > 2}}
     merged[BOOT_VECTOR], merged[BOOT_VECTOR + 1] = app[2], app[1]       # low byte first
     return merged
+
+
+def with_newest_bootloader(file: Path) -> dict[int, int]:
+    """The application in `file` and the newest bootloader next to it, as one image for a new board."""
+    boots = sorted(file.parent.glob("shelfkit-ax8052-bootloader*.hex"), key=lambda f: f.stat().st_mtime)
+    if not boots:
+        raise ImageError(f"No shelfkit-ax8052-bootloader-*.hex in {file.parent}: a new board needs it.")
+    return add_bootloader(*(parse_intel_hex(f.read_text(encoding="ascii")) for f in (boots[-1], file)))
 
 
 def write_intel_hex(image: Mapping[int, int]) -> str:

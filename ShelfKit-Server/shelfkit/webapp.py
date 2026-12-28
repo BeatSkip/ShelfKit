@@ -112,8 +112,10 @@ from __future__ import annotations
 import base64
 import gzip
 import hashlib
+import ipaddress
 import json
 import re
+import socket
 import sys
 import threading
 from http import HTTPStatus
@@ -968,7 +970,6 @@ def lan_address() -> str:
 
     Connecting a UDP socket sends nothing; it only makes the OS pick the interface
     it would route through. 192.0.2.1 is a documentation address (RFC 5737)."""
-    import socket
     try:
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
             s.connect(("192.0.2.1", 9))
@@ -987,6 +988,39 @@ class QuietServer(ThreadingHTTPServer):
         super().handle_error(request, client_address)
 
 
+class EveryInterfaceServer(QuietServer):
+    """0.0.0.0 with IPv6 next to it. A .local name brings a machine's IPv6 address too, and a browser that
+    tries that one first waited seconds for nothing. Over IPv6 only this network gets in: such an address
+    can be reached from the whole internet, and the page has no login."""
+    address_family = socket.AF_INET6
+
+    def server_bind(self):
+        self.socket.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
+        super().server_bind()
+
+    def get_request(self):
+        request, address = super().get_request()
+        host = address[0]
+        if host.startswith("::ffff:"):          # an IPv4 visitor, as IPv6 writes it
+            address = (host[7:], address[1])
+        return request, address
+
+    def verify_request(self, request, client_address):
+        try:
+            return ":" not in client_address[0] or on_this_network(client_address[0], request.getsockname()[0])
+        except (OSError, ValueError):
+            return False
+
+
+def on_this_network(peer: str, own: str) -> bool:
+    """An IPv6 visitor from this machine or its own network: a private or link-local address, or one with
+    the same /64 as the address it came in on."""
+    visitor = ipaddress.IPv6Address(peer.partition("%")[0])
+    if visitor.is_loopback or visitor.is_link_local or visitor in ipaddress.IPv6Network("fc00::/7"):
+        return True
+    return visitor in ipaddress.IPv6Network((own.partition("%")[0], 64), strict=False)
+
+
 def clean_base_path(text: str | None) -> str:
     """"/shelfkit/" -> "/shelfkit"; "" and "/" mean none. ValueError when it can't be one."""
     path = "/" + (text or "").strip().strip("/")
@@ -1001,7 +1035,13 @@ def clean_base_path(text: str | None) -> str:
 
 def make_server(app: App, host: str = "127.0.0.1", port: int = 8765, base_path: str = "") -> ThreadingHTTPServer:
     handler = type("ShelfKitHandler", (Handler,), {"app": app, "base_path": base_path})
-    server = QuietServer((host, port), handler)
+    server = None
+    if host == "0.0.0.0":
+        try:
+            server = EveryInterfaceServer(("::", port), handler)
+        except OSError:                         # no IPv6 here, or the port is taken: IPv4 says which
+            pass
+    server = server or QuietServer((host, port), handler)
     server.daemon_threads = True
     app.long_poll = True
     threading.Thread(target=_warm_assets, name="asset-warm", daemon=True).start()

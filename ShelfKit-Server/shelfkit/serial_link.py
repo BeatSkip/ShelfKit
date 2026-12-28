@@ -177,6 +177,27 @@ def port_id(port: str) -> str:
     return text
 
 
+def lasting_name(port: str) -> str:
+    """The name of a USB port that stays with its board. Linux numbers /dev/ttyACM* and ttyUSB* afresh at
+    every start, so a stored number can be another board tomorrow. The by-id name, or the USB socket's
+    (by-path) when two boards call themselves the same; `port` itself when there is neither.
+    install.sh (stable_name) picks the same way."""
+    if not re.fullmatch(r"/dev/tty(ACM|USB)\d+", port or ""):
+        return port
+    try:
+        ids = [(p.device, (p.vid, p.pid, p.serial_number)) for p in list_ports.comports()]
+        mine = dict(ids).get(port)
+        twins = sum(1 for _, one in ids if one == mine) > 1
+        for kind in ("by-path",) if twins else ("by-id", "by-path"):
+            folder = f"/dev/serial/{kind}"
+            for name in sorted(os.listdir(folder)) if os.path.isdir(folder) else ():
+                if os.path.realpath(f"{folder}/{name}") == port:
+                    return f"{folder}/{name}"
+    except OSError:                     # unplugged while looking
+        pass
+    return port
+
+
 def usb_board(port: str) -> str | None:
     """The fleet board behind a port by its USB ids ("Juno (CC2531)"), or None."""
     try:

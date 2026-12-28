@@ -192,6 +192,97 @@ def two_names(tmp: Path) -> None:
               == (link, "/dev/ttyACM0"))
 
 
+def renumbered(tmp: Path) -> None:
+    """Linux numbers /dev/ttyACM* afresh at every start: a stored number can be another hub's stick by then."""
+    one, two = (f"/dev/serial/by-id/usb-Juno-{n}-if00" for n in "12")
+    links = {one: "/dev/ttyACM2", two: "/dev/ttyACM0", "/dev/serial/by-path/usb-1.2": "/dev/ttyACM0",
+             "/dev/serial/by-path/usb-1.4": "/dev/ttyACM2"}
+    ports = [SimpleNamespace(device=d, vid=1, pid=2, serial_number=s) for d, s in (("/dev/ttyACM0", "2"), ("/dev/ttyACM2", "1"))]
+    opened: list[str] = []
+
+    def fake_open(worker) -> None:
+        opened.append(worker.spec.port)
+        worker.error, worker.ser = None, Quiet()
+        worker.ser.is_open = True
+
+    listing = lambda f: [n.rpartition("/")[2] for n in links if n.startswith(str(f) + "/")]  # noqa: E731
+    real, isdir, listdir = os.path.realpath, os.path.isdir, os.listdir
+    dev = lambda p: str(p).startswith("/dev/")  # noqa: E731
+    with (mock.patch.object(os.path, "realpath", lambda p, **k: links.get(p, p) if dev(p) else real(p, **k)),
+          mock.patch.object(os.path, "isdir", lambda f: bool(listing(f)) if dev(f) else isdir(f)),
+          mock.patch.object(os, "listdir", lambda f=".": listing(f) if dev(f) else listdir(f)),
+          mock.patch.object(serial_link.list_ports, "comports", lambda *a, **k: ports),
+          mock.patch.object(serial_link.SerialWorker, "open", fake_open),
+          mock.patch.object(serial_link.SerialWorker, "close", lambda w: setattr(w, "ser", None))):
+        check("a number becomes the board's own name", serial_link.lasting_name("/dev/ttyACM0") == two)
+        for port in (one, "/dev/serial0", "COM3", "socket://x:1", "", "/dev/ttyACM9"):
+            check(f"{port or 'no port'} keeps its name", serial_link.lasting_name(port) == port)
+        ports[0].serial_number = "1"
+        check("boards with the same name go by their socket",
+              serial_link.lasting_name("/dev/ttyACM0") == "/dev/serial/by-path/usb-1.2")
+        ports[0].serial_number = "2"
+
+        store = Store(tmp / "renumbered.db")
+        store.set_setting(app_mod.HUBS_SETTING, [{"key": "c", "name": "Hub 2"}, {"key": "d", "name": "Hub 3"}])
+        store.set_setting("pane.c.port", "/dev/ttyACM2")
+        store.set_setting("pane.d.port", one)
+        app = App([PortSpec("A", ""), PortSpec("B", "")], store=store)
+        c, d = app.panes["c"], app.panes["d"]
+        app.open_pane("c")                   # the number, first
+        check("the hub that knows the stick by name goes first", not c.worker.is_open and not opened)
+        check("and the other says why", "same device as Hub 3" in c.worker.status, c.worker.status)
+        app.open_pane("d")
+        app.open_pane("c")
+        check("one stick is opened once", opened == [one] and d.worker.is_open and not c.worker.is_open, opened)
+        check("what was stored for the refused hub is kept", store.setting("pane.c.port") == "/dev/ttyACM2")
+        app.open_pane("c", "/dev/ttyACM0")
+        check("on its own stick it opens, stored by name", c.worker.is_open and store.setting("pane.c.port") == two)
+        app.open_pane("c", "/dev/ttyACM0")
+        check("asked again by number it stays open", opened == [one, two], opened)
+
+
+def every_interface(tmp: Path) -> None:
+    """0.0.0.0 is IPv4 and IPv6, and over IPv6 only this network."""
+    near = webapp.on_this_network
+    own = "2001:db8:1:2::10"
+    for peer, ok in (("::1", True), ("fe80::1%wlan0", True), ("fd00::5", True), ("2001:db8:1:2:aaaa::1", True),
+                     ("2001:db8:1:3::1", False), ("2606:4700::1111", False)):
+        check(f"{peer} {'gets in' if ok else 'is refused'}", near(peer, own) is ok)
+    app = App([PortSpec("A", ""), PortSpec("B", "")], store=Store(tmp / "six.db"))
+    server = webapp.serve(app, "0.0.0.0", 0)
+    port = server.server_address[1]
+    check("the address on the start line is an IPv4 one", app.server_base.count(":") <= 2, app.server_base)
+    seen: list[str] = []
+    local = webapp.Handler._is_local_admin
+    with mock.patch.object(webapp.Handler, "_is_local_admin", lambda h: seen.append(h.client_address[0]) or local(h)):
+        for host in ("127.0.0.1", "[::1]") if server.address_family == socket.AF_INET6 else ("127.0.0.1",):
+            check(f"{host} answers", call(f"http://{host}:{port}", "GET", "/api/state")[0] == 200)
+    if server.address_family == socket.AF_INET6:
+        handler = server.RequestHandlerClass
+        with mock.patch.object(handler, "handle", lambda h: seen.append(h.client_address[0])):
+            for host in ("127.0.0.1", "::1"):
+                with socket.create_connection((host, port), 5) as s:
+                    s.recv(1)
+        check("an IPv4 visitor keeps its IPv4 address (this computer stays this computer)",
+              "127.0.0.1" in seen and "::1" in seen and not any("ffff" in a for a in seen), seen)
+        with mock.patch.object(webapp, "on_this_network", lambda *a: False):
+            with socket.create_connection(("::1", port), 5) as s:
+                try:
+                    s.sendall(b"GET / HTTP/1.0\r\n\r\n")
+                    got = s.recv(10)
+                except OSError:
+                    got = b""
+            check("a refused visitor gets nothing", got == b"", got)
+    server.shutdown()
+    server.server_close()
+    with mock.patch.object(webapp.EveryInterfaceServer, "server_bind", side_effect=OSError("no IPv6")):
+        server = webapp.serve(app, "0.0.0.0", 0)
+        check("without IPv6 it is IPv4 as before",
+              call(f"http://127.0.0.1:{server.server_address[1]}", "GET", "/api/state")[0] == 200)
+        server.shutdown()
+        server.server_close()
+
+
 def over_wifi(tmp: Path) -> None:
     bridge = Bridge()
     store = Store(str(tmp / "wifi.db"))
@@ -353,6 +444,8 @@ def main() -> int:
         the_list()
         addresses()
         two_names(Path(folder))
+        renumbered(Path(folder))
+        every_interface(Path(folder))
         over_wifi(Path(folder))
         on_the_pi(Path(folder))
     print(f"\n{len(FAILED)} failed" if FAILED else "\nall passed")

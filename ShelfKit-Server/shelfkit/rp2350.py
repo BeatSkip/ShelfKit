@@ -27,6 +27,16 @@ def _load_tooling():
     return client_mod, image_mod, protocol_mod, SerialTransport
 
 
+def with_bootloader(file: Path) -> Path:
+    """`file` (an application) and the newest bootloader next to it, as one image for a new board."""
+    import tempfile
+
+    _client, image, _p, _serial = _load_tooling()
+    out = Path(tempfile.gettempdir()) / f"{file.stem}-with-bootloader.hex"
+    out.write_text(image.write_intel_hex(image.with_newest_bootloader(file)), encoding="ascii")
+    return out
+
+
 def _connect_erased(flasher, client, client_mod) -> bytes | None:
     """Connect to a chip that was just erased. It keeps its old lock until a real reset or a power-up:
     without a working RESET wire, wait for the owner to do that. None: stopped."""
@@ -98,7 +108,9 @@ def run_flash(flasher, port: str, file: Path | None, *, loader=_load_tooling, op
         status = client.status()
         flasher._step("connect", "running",
                       f"AX8052 {version.hex()} · status {status[0]:02x}/{status[1]:02x}")
-        flasher._say(f"Connected to AX8052 through {port}; adapter response {version.hex()}")
+        clock = getattr(client, "clock_khz", None)
+        flasher._say(f"Connected to AX8052 through {port}; adapter response {version.hex()}"
+                     + (f", clock {clock} kHz" if clock else ""))
 
         calibration = client.read_memory("code", p.CALIBRATION_PAGE, p.FLASH_PAGE_SIZE)
         if file is None:

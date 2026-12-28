@@ -3,7 +3,10 @@
 
 from __future__ import annotations
 
+import importlib.util
+import os
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -167,6 +170,55 @@ class FlashPlanTests(unittest.TestCase):
                     {**good, 0xFC00: 0x00}):                            # calibration page
             with self.assertRaises(ImageError):
                 full_image(bad)
+
+class BulkFlashFileTest(unittest.TestCase):
+    """Which image bulk-flash.py puts in the adapter."""
+
+    def setUp(self) -> None:
+        spec = importlib.util.spec_from_file_location("bulk_flash", TOOLING / "bulk-flash.py")
+        self.bulk = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.bulk)
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.release = self.bulk.RELEASE = Path(folder.name)
+        self.write("shelfkit-ax8052-bootloader-latest.hex", (0, b"\x02\xD8\x00"), (0xD800, b"\x75\x81"))
+
+    def write(self, name: str, *parts: tuple[int, bytes]) -> Path:
+        path = self.release / name
+        path.write_text("\n".join([*(record(at, 0, data) for at, data in parts), record(0, 1, b"")]), encoding="ascii")
+        return path
+
+    def firmware(self, name: str, build: int, board: int = 0x11, full: bool = False) -> Path:
+        stamp = b"SKFW" + bytes((1, 3, 0, build, 0))
+        parts = [(0, b"\x02\x12\x34"), (0x100, stamp + bytes((-sum(stamp) & 0xFF,))),
+                 (0x200, b"SKBD" + bytes((board, board ^ 0xFF)))]
+        return self.write(name, *parts, *([(0xD7FE, b"\x34\x12"), (0xD800, b"\x75\x81")] if full else []))
+
+    def test_newest_build_is_used(self) -> None:
+        full = self.firmware("shelfkit-europa-full-latest.hex", 93, full=True)
+        app = self.firmware("shelfkit-europa-latest.hex", 93)
+        path, whole, label = self.bulk.load_image("europa")
+        self.assertEqual((path, label), (full, "europa 1.3.0-93"))
+        self.firmware("shelfkit-europa-latest.hex", 94)
+        path, data, label = self.bulk.load_image("Europa")
+        self.assertEqual((path, label), (app, "europa 1.3.0-94"))
+        self.assertEqual((data[:3], data[0xD7FE:0xD802]), (b"\x02\xD8\x00", b"\x34\x12\x75\x81"))
+
+    def test_application_gets_the_bootloader(self) -> None:
+        path = self.firmware("galileo.hex", 97, board=0xA1)
+        self.assertEqual(self.bulk.load_image(str(path))[1][0xD800], 0x75)
+        (self.release / "shelfkit-ax8052-bootloader-latest.hex").unlink()
+        with self.assertRaisesRegex(ImageError, "bootloader"):
+            self.bulk.load_image(str(path))
+
+    def test_wrong_firmware_is_refused(self) -> None:
+        self.firmware("shelfkit-callisto-latest.hex", 94, board=0x11)
+        with self.assertRaisesRegex(ImageError, "not callisto"):
+            self.bulk.load_image("callisto")
+        with self.assertRaises(ImageError):
+            self.bulk.load_image(str(self.firmware("ganymede.hex", 98, board=0x13)))
+        with self.assertRaisesRegex(ImageError, "not found"):
+            self.bulk.load_image("galileo")
 
 
 if __name__ == "__main__":

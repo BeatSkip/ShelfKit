@@ -113,6 +113,14 @@ class SerialTransport:
             self._protocol_version = ver[0] if ver else 0
         return self._protocol_version >= 2
 
+    def set_divider(self, divider: int) -> bool:
+        """Clock of the binary commands: 15 MHz / divider. False: this adapter can't change it."""
+        try:
+            self._command(f"F {divider}")
+        except DebugError:              # firmware before 1.2.0-90
+            return False
+        return True
+
     # ── Protocol v1 wire primitives ───────────────────────────────────────
 
     def send(self, data: bytes) -> None:

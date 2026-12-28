@@ -1,7 +1,7 @@
 ; AX8052 debug-wire bit transport.
 ;
 ; The v1 programs (axsdb_send, axsdb_read, axsdb_idle) run on pio0 at twice
-; the DBG_CLK frequency (30 MHz for 15 MHz DBG_CLK): host data changes on
+; the DBG_CLK frequency (AXSDB_COMMAND_HZ, 3.75 MHz): host data changes on
 ; rising edges and target data is sampled on falling edges.
 ;
 ; The v2 program (axsdb_fast) runs on pio1 at 10x DBG_CLK (150 MHz, clkdiv 1

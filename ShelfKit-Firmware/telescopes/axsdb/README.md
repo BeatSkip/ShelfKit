@@ -17,7 +17,7 @@ Defaults are in [include/board_config.h](include/board_config.h):
 
 | RP2350 pin | AX8052 / function | Direction and notes |
 |---|---|---|
-| GP0 | `DBG_CLK` | Output, 15 MHz |
+| GP0 | `DBG_CLK` | Output: 3.75 MHz for the text commands, 15 MHz / `F` for the binary ones |
 | GP1 | `DBG_DATA` | Bidirectional, released for target replies |
 | GP2 | `RESET_N` | Output, active low |
 | GP3 | `DBG_EN` | Output |
@@ -67,7 +67,7 @@ Send ASCII lines terminated by `\n` (`\r` is ignored). Replies are `OK`, `OK <he
 | `P <mask>` | Set the output mask: DBG_EN `01`, RST_N `02`, pull-up `04`, PB3 `08`, LEDs `10`/`20` |
 | `D` | Disconnect and release the target pins |
 | `V` | Return protocol/firmware/board version bytes (`02 ...` for protocol v2) |
-| `F <n>` | Clock of the fast transceiver = 15 MHz / n (1..64), until the adapter restarts |
+| `F <n>` | Clock of the fast transceiver = 15 MHz / n (1..64), until the adapter restarts. The host tool connects at n = 4 and then takes the fastest clock that reads back without errors |
 | `B 1` / `B 0` | Start / stop [bulk mode](#bulk-flashing); while it runs every other command gets `ERR` |
 
 Host frames contain six idle-one bits, a zero start bit, eight data bits LSB-first, and a one stop
@@ -105,15 +105,16 @@ frames:
 Flash board after board without the server: double-click `bulk-flash.cmd` in the repository root, or
 
 ```bash
-bulk-flash.cmd europa                 # or callisto, or a full .hex file; --port if needed
+bulk-flash.cmd europa                 # or callisto, galileo, or a .hex file; --port if needed
 python ShelfKit-Firmware/tooling/bulk-flash.py europa
 ```
 
-The script puts the full image (bootloader + application) in the adapter's RAM and starts bulk mode.
+A name takes the newest build in `Release/`: the full image, or the application when that is newer. An application
+gets the newest bootloader with it. The script puts the image (bootloader + application) in the adapter's RAM and starts bulk mode.
 The adapter then does everything itself:
 
-1. It looks for a chip about eight times a second.
-2. Found: the LED flashes orange for 1 s. The contact must stay steady all that time, and a last check
+1. It looks for a chip about eight times a second, at 3.75 MHz: through pogo pins 15 MHz answered wrong most of the time.
+2. Found: the LED flashes orange for 1 s. One missed answer is forgiven, two in a row are not, and a last check
    connects again from scratch. If either fails, nothing is written and it looks again.
 3. A locked chip (a tag with its original firmware) is **erased completely** first, see below.
 4. It finds the fastest clock that reads back without errors, from 15 MHz down.
@@ -192,7 +193,7 @@ Programming uses 128-byte chunks and verifies every programmed page. Erase leave
 unchanged; programming temporarily selects the vendor's `0xD0` value and restores it afterward.
 
 The command line has no bulk/secure erase or key-bypass operation. Locked chips are erased by
-[bulk mode](#bulk-flashing), and by the server's Raspberry Pi GPIO method when it writes firmware
+[bulk mode](#bulk-flashing), and by the server's RP2350 AXSDB and Raspberry Pi GPIO methods when they write firmware
 (`AxdbgClient.erase_locked`, the same steps). The RP2350 firmware intentionally clocks
 any bytes supplied through `S`; these safety restrictions are enforced by the Python host, not by a
 firmware firewall. The calibration page `0xFC00..0xFFFF` is refused for erase/program unless

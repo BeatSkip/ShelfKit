@@ -2247,6 +2247,18 @@ class App:
         with self.lock:
             if port is not None and port.strip():
                 pane.spec.port = port.strip()
+        # Before the lock: these ask the system which ports there are
+        from . import gpio_lines
+        lasting = pane.spec.port if gpio_lines.mapped(pane.spec.port) else serial_link.lasting_name(pane.spec.port)
+        user = self._device_user(key, lasting)
+        if user is not None:
+            pane.worker.close()
+            pane.worker.error = f"this is the same device as {user.label or user.spec.name}, on {user.spec.port}"
+            with self.lock:
+                self.status = f"{pane.label or pane.spec.name}: {pane.worker.error}"
+            return
+        with self.lock:
+            pane.spec.port = lasting
             if baud not in (None, ""):
                 try:
                     pane.spec.baud = max(300, int(baud))
@@ -2257,7 +2269,7 @@ class App:
                 self.status = f"pick a port for {pane.spec.name} first"
                 return
             changed = False
-            if not same_port(pane.spec.port, pane.worker.spec.port):
+            if not self._same_device(pane.spec.port, pane.worker.spec.port):
                 self._new_device(key)        # whatever was learned is about the old port
             if pane.worker.is_open:
                 if (pane.worker.spec.port, pane.worker.spec.baud) == (
@@ -2308,7 +2320,7 @@ class App:
         """Whether a port is known to have a hub on it: it had one last time, or its USB ids
         are a Juno stick's. (Voyager's two ports share theirs, and only one is a hub.)"""
         known = self.store.setting(f"pane.{key}.hub_port") if self.store is not None else None
-        return (same_port(str(known or ""), port)
+        return (self._same_device(str(known or ""), port)
                 or (serial_link.usb_board(port) or "").startswith("Juno"))
 
     def _new_device(self, key: str) -> None:
@@ -2317,6 +2329,25 @@ class App:
             self.panes[key].hub_seen = False
             self.pane_caps.pop(key, None)
             self._forget_arms(key)
+
+    @staticmethod
+    def _same_device(a: str, b: str) -> bool:
+        """same_port(), and also true for two names of one device (/dev/ttyACM0 and its by-id name)."""
+        return same_port(a, b) or bool(a and b and serial_link.port_id(a) == serial_link.port_id(b))
+
+    def _device_user(self, key: str, port: str) -> Pane | None:
+        """Another pane that has this device open, or is about to: one that knows it by a lasting name goes
+        before one that only has a number (Linux may have given that number to another board since)."""
+        if not port or "://" in port:
+            return None
+        want = serial_link.port_id(port)
+        numbered = not self.panes[key].spec.port.startswith("/dev/serial/")
+        with self.lock:
+            others = [p for k, p in self.panes.items() if k != key and not p.removed and p.spec.port
+                      and (p.worker.is_open or (numbered and not p.disabled
+                                                and p.spec.port.startswith(("/dev/serial/by-id/", "/dev/serial/by-path/"))))]
+        return next((p for p in others if serial_link.port_id(p.worker.spec.port if p.worker.is_open
+                                                              else p.spec.port) == want), None)
 
     def _port_user(self, port: str, key: str | None = None) -> Pane | None:
         """The listed pane (other than `key`) that has this port, under either of its names."""

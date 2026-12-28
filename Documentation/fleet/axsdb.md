@@ -25,7 +25,7 @@ Default RP2350 wiring; every assignment can be overridden at build time in
 
 | RP2350 | Target / function | Note |
 |---|---|---|
-| GP0 | `DBG_CLK` | 15 MHz synchronous clock |
+| GP0 | `DBG_CLK` | Synchronous clock: 3.75 MHz to find and unlock a chip, up to 15 MHz after that |
 | GP1 | `DBG_DATA` | Bidirectional data; released while the target replies |
 | GP2 | `RESET_N` | Target reset, active low |
 | GP3 | `DBG_EN` | Target debug enable |
@@ -65,7 +65,7 @@ python ShelfKit-Firmware/tooling/axsdb.py --port COM16 dump --space code --addr 
 ```
 
 The normal 64-bit debug key defaults to eight `FF` bytes. There is no lock bypass, and the command line has
-no secure erase; the server's GPIO method erases a locked chip before it writes (`client.erase_locked`); the low-level firmware will clock arbitrary supplied bytes,
+no secure erase; the server's RP2350 and GPIO methods erase a locked chip before they write (`client.erase_locked`); the low-level firmware will clock arbitrary supplied bytes,
 so these restrictions are a host enforcement boundary, not a firmware firewall. Page erase and word
 programming use the vendor's normal `NVKEY 41 → 78`
 flash-unlock sequence. The factory calibration page at `0xFC00..0xFFFF` is protected unless
@@ -77,8 +77,9 @@ input that contains calibration-page data. Without `--full`, sparse HEX data is 
 existing contents of each dirty page.
 
 The ShelfKit server exposes the same operation as **Flash → RP2350 AXSDB** (`method="rp2350"`).
-Select the adapter's `CAFE:4014` port and prefer a `*-full-*.hex` image; a partial image requires
-explicit confirmation. The in-process runner preflights every page, erases/programs/verifies each
+Select the adapter's `CAFE:4014` port and a file. As with the Pi's pins, it goes in one go: a locked chip is erased
+completely and reset first, an application gets the newest bootloader with it, and **Check the wiring** writes nothing.
+(That part is tested with a simulated chip behind the adapter's protocol, not yet with the adapter itself.) The in-process runner preflights every page, erases/programs/verifies each
 1 KiB page, reads back all 64,512 application bytes through `0xFBFF`, compares the calibration page,
 and then resets and runs the target. It always rejects calibration-page input. A pane using the
 adapter port is closed during the transfer and reopened afterwards.
@@ -89,7 +90,15 @@ flashes and checks each board by itself; see
 
 ## Status
 
-- **Bulk mode: build `1.2.0-90` is on the adapter (COM16) since 2026-12-23.** Two stock Europa tags passed
+- **Build `1.3.0-99` is on the adapter (COM16) since 2026-12-28: it reads a locked tag right whenever the pins touch.** Up to 90 it looked
+  for them at 15 MHz. Measured on a locked tag through the pogo programmer: right in 80 of about 383 tries at 15 MHz, and
+  in all 1,532 at 7.5 MHz and slower. It now finds and unlocks at 3.75 MHz. Three locked tags after that all passed
+  (Europa 1.3.0-93, 4.4 to 4.5 s).
+- **Pressing the pogo pins on is still fiddly.** The second of those tags lost contact once and then gave no answer for
+  47 s. Measured after that on a locked tag, four ways of waking the chip side by side: they answered and fell silent
+  together (46 to 48 of 468 tries each), and an open link answered 1,490 of 1,496 times. So a silent tag is most likely
+  the contact of the pins, not a sleeping chip or the clock.
+- **Bulk mode** came with build `1.2.0-90` (2026-12-23). Two stock Europa tags passed
   (Europa 1.2.0-85, 4.0 s each, clock 7.5 MHz on the pogo programmer). The second went through bulk mode
   completely: locked, erased, lifted, pressed on again, flashed. New tags on this build start up and join a hub.
 - **A locked tag needs two presses without `RESET_N`.** After the secure erase the chip kept its old key

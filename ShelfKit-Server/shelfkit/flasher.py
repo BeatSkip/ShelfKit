@@ -18,15 +18,15 @@ debugger   Runs  `axsdb.exe --eraseall --flashprog <file.hex>`  from AXSDB's own
            bootloader included, so only a `*-full-*.hex` (bootloader + application) is a
            safe thing to give it. Anything else needs `allow_partial`.
 
-rp2350     Uses the normal-unlock Python client in ShelfKit-Firmware/tooling/axsdb_tool.
+rp2350     Uses the Python client in ShelfKit-Firmware/tooling/axsdb_tool.
            It preflights every page, erases/programs/verifies each 1 KiB page, compares the
            full application readback, preserves calibration, then resets and runs the target.
-           A locked chip is refused (bulk-flash.cmd erases those). A partial image needs allow_partial.
+           It does everything in one go: a chip that still has its original firmware, and so its
+           lock, is erased completely and reset first (calibration page included: the chip has no
+           other way), and an application gets the newest bootloader with it.
 
 gpio       The same client and steps as rp2350, with the debug wire on a Raspberry Pi's own
-           header pins (axsdb_gpio.py). Offered on a Pi only. It does everything in one go: a chip that
-           still has its original firmware, and so its lock, is erased completely and reset first,
-           and an application gets the newest bootloader with it.
+           header pins (axsdb_gpio.py). Offered on a Pi only.
 
 serial     The same protocol as ShelfKit-Firmware/tooling/axsem-flasher.py (kept as the
            command-line tool): hold BOOT (DTR) through a reset (RTS) to enter the mask-ROM
@@ -65,6 +65,7 @@ LABELS = {
                "program": "Verify the full image", "run": "Start the program"},
 }
 LABELS["gpio"] = LABELS["rp2350"]
+DEBUG_WIRE = ("rp2350", "gpio")     # the same client and steps, another way onto the wire
 METHOD_NAMES = {"debugger": "debugger", "serial": "serial bootloader", "rp2350": "RP2350 AXSDB",
                 "gpio": "Raspberry Pi GPIO pins"}
 
@@ -330,12 +331,12 @@ class Flasher:
               bootloader: bool = False, check: bool = False) -> dict:
         """Start a flash. A serial flash goes through `port` when given (any serial port:
         a hub's or debug port's own, or one no pane uses), else through pane `pane_key`.
-        Over GPIO: `bootloader` adds the newest bootloader in Release/ to an application, and
-        `check` only looks whether the chip answers (no file needed, nothing is written).
+        Over the debug wire (RP2350, GPIO): `bootloader` adds the newest bootloader in Release/
+        to an application, and `check` only looks whether the chip answers (no file needed, nothing is written).
         An application always gets the bootloader there, unless `allow_partial`."""
         app = self.app
-        if check and method != "gpio":
-            return {"ok": False, "error": "Only the GPIO wiring can be checked."}
+        if check and method not in DEBUG_WIRE:
+            return {"ok": False, "error": "Only the wiring of the RP2350 AXSDB and the GPIO pins can be checked."}
         if method not in ("debugger", "serial", "rp2350", "gpio"):
             return {"ok": False, "error": "Choose the USB debugger, RP2350 AXSDB, or serial bootloader."}
         if method == "gpio":
@@ -345,43 +346,13 @@ class Flasher:
                 return {"ok": False, "error": problem}
             if check:
                 return self._launch(method, None, axsdb_gpio.wired_pane(app), None)
-        file = Path(str(path or ""))
-        if file.suffix.lower() != ".hex" or not file.is_file():
-            return {"ok": False, "error": "Pick a .hex file that exists."}
-        kind = hex_kind(file.name)
-        if not axsem_image(file.name):
-            return {"ok": False, "error": f"{file.name} is built for another chip family, "
-                                          "not the AX8052 this flasher programs."}
-        from .firmware import board_name, file_board
-        board = file_board(file)
-        if board is not None and board not in AX8052_BOARDS:
-            return {"ok": False, "error": f"{file.name} is built for {board_name(board)}, "
-                                          "not an AX8052 board (Europa, Callisto or Galileo)."}
-
         exe = None
-        if method == "debugger":
-            exe, _ = resolve_axsdb(app.prefs.get("axsdb_path", ""))
-            if exe is None:
-                return {"ok": False,
-                        "error": "AXSDB wasn't found. Set its location in Settings."}
-            if kind != "full" and not allow_partial:
-                return {"ok": False, "needs_confirm": True,
-                        "error": f"{file.name} has no bootloader in it, and the debugger erases "
-                                 "the whole chip first. Flash a *-full-* image, or confirm "
-                                 "that you want the bootloader gone."}
-        if method == "gpio" and (bootloader or kind in ("app", "hub") and not allow_partial) and kind != "full":
-            from . import axsdb_gpio
-            try:
-                file = axsdb_gpio.with_bootloader(file)
-            except (OSError, ValueError) as exc:
-                return {"ok": False, "error": str(exc)}
-            kind = "full"
-        if method in ("rp2350", "gpio") and kind != "full" and not allow_partial:
-            adapter = "RP2350" if method == "rp2350" else "GPIO"
-            return {"ok": False, "needs_confirm": True,
-                    "error": f"{file.name} has no bootloader in it, and the {adapter} full flash "
-                             "erases every application page through 0xFBFF. Flash a *-full-* "
-                             "image, or confirm that you want the bootloader gone."}
+        if check:
+            file = None
+        else:
+            file, exe, refusal = self._pick_file(method, path, allow_partial, bootloader)
+            if refusal:
+                return refusal
         pane = None
         spec = None
         if method == "gpio":
@@ -411,6 +382,47 @@ class Flasher:
             return {"ok": False, "error": f"{spec.port} is not an RP2350 AXSDB "
                                           "(USB CAFE:4014). Pick the adapter's port."}
         return self._launch(method, file, pane, spec, exe)
+
+    def _pick_file(self, method: str, path: str, allow_partial: bool,
+                   bootloader: bool) -> tuple[Path | None, str | None, dict | None]:
+        """(what to flash, the vendor's program for the debugger, None), or (None, None, the refusal)."""
+        def refuse(error: str, **more) -> tuple[None, None, dict]:
+            return None, None, {"ok": False, "error": error, **more}
+
+        file = Path(str(path or ""))
+        if file.suffix.lower() != ".hex" or not file.is_file():
+            return refuse("Pick a .hex file that exists.")
+        kind = hex_kind(file.name)
+        if not axsem_image(file.name):
+            return refuse(f"{file.name} is built for another chip family, not the AX8052 this flasher programs.")
+        from .firmware import board_name, file_board
+        board = file_board(file)
+        if board is not None and board not in AX8052_BOARDS:
+            return refuse(f"{file.name} is built for {board_name(board)}, "
+                          "not an AX8052 board (Europa, Callisto or Galileo).")
+
+        exe = None
+        if method == "debugger":
+            exe, _ = resolve_axsdb(self.app.prefs.get("axsdb_path", ""))
+            if exe is None:
+                return refuse("AXSDB wasn't found. Set its location in Settings.")
+            if kind != "full" and not allow_partial:
+                return refuse(f"{file.name} has no bootloader in it, and the debugger erases the whole chip "
+                              "first. Flash a *-full-* image, or confirm that you want the bootloader gone.",
+                              needs_confirm=True)
+        if method in DEBUG_WIRE and kind != "full":
+            if bootloader or kind in ("app", "hub") and not allow_partial:
+                from . import rp2350
+                try:
+                    return rp2350.with_bootloader(file), None, None
+                except (OSError, ValueError) as exc:
+                    return refuse(str(exc))
+            if not allow_partial:
+                return refuse(f"{file.name} is not an application and a bootloader, and the "
+                              f"{'RP2350' if method == 'rp2350' else 'GPIO'} full flash erases every application "
+                              "page through 0xFBFF. Flash a *-full-* image, or confirm that you want the rest gone.",
+                              needs_confirm=True)
+        return file, exe, None
 
     def _launch(self, method: str, file: Path | None, pane, spec, exe: str | None = None) -> dict:
         app = self.app
@@ -553,7 +565,7 @@ class Flasher:
             self._advance("run")
 
     # ── the RP2350 AXSDB ──────────────────────────────────────────────────
-    def _run_rp2350(self, pane, spec, file: Path) -> tuple[str, str | None]:
+    def _run_rp2350(self, pane, spec, file: Path | None) -> tuple[str, str | None]:
         from .rp2350 import run_flash
 
         app = self.app
@@ -562,7 +574,7 @@ class Flasher:
             pane.worker.close()
             self._say(f"Closed {spec.port} for the transfer")
         try:
-            return run_flash(self, serial_link.resolve_port(spec.port), file)
+            return run_flash(self, serial_link.resolve_port(spec.port), file, erase_locked=True)
         finally:
             if was_open:
                 pane.worker.open()

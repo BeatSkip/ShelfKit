@@ -125,21 +125,6 @@ def problem(app) -> str | None:
     return state["problem"]
 
 
-def with_bootloader(file: Path) -> Path:
-    """`file` (an application) and the newest bootloader next to it, as one image for a new board."""
-    import tempfile
-
-    _client, image, _p, _serial = _load_tooling()
-    boots = sorted(file.parent.glob("shelfkit-ax8052-bootloader*.hex"), key=lambda f: f.stat().st_mtime)
-    if not boots:
-        raise ValueError(f"No shelfkit-ax8052-bootloader-*.hex in {file.parent}: a new board needs it.")
-    read = lambda f: image.parse_intel_hex(f.read_text(encoding="ascii"))  # noqa: E731
-    merged = image.add_bootloader(read(boots[-1]), read(file))
-    out = Path(tempfile.gettempdir()) / f"{file.stem}-with-bootloader.hex"
-    out.write_text(image.write_intel_hex(merged), encoding="ascii")
-    return out
-
-
 def _build_helper(flasher, gt) -> None:
     """The C helper makes a flash minutes instead of hours; after an update it can be too old."""
     if gt.load_helper()[0] is not None or gt.find_compiler() is None:
