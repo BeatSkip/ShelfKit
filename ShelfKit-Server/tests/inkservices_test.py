@@ -9,6 +9,7 @@ No pytest, no hardware, same style as smoke.py. Exit code 0 = everything passed.
 
 from __future__ import annotations
 
+import math
 import os
 import sqlite3
 import subprocess
@@ -662,7 +663,7 @@ def _reference_host(tmp: Path, name: str, clock, fetch=None):
     from shelfkit.inkservices.host import AppHost
     from shelfkit.inkservices.loader import INKAPPS_DIR
     root = tmp / name
-    for app_id in ("pill", "weather", "meds", "slogan", "door", "plant"):
+    for app_id in ("pill", "weather", "meds", "slogan", "door", "plant", "climate"):
         shutil.copytree(INKAPPS_DIR / app_id, root / app_id,
                         ignore=shutil.ignore_patterns("data", "__pycache__"))
     s = store_mod.Store(tmp / f"{name}.db")
@@ -762,10 +763,10 @@ def data(tag):
     s = store_mod.Store(tmp / "bundled.db")
     apps = tmp / "bundled"
     import shutil
-    for name in ("hello", "pill", "weather", "slogan", "meds", "trash_day", "door", "plant"):
+    for name in ("hello", "pill", "weather", "slogan", "meds", "trash_day", "door", "plant", "climate"):
         shutil.copytree(INKAPPS_DIR / name, apps / name, ignore=shutil.ignore_patterns("data", "__pycache__"))
     h = AppHost(s, lambda *a, **k: {"ok": True}, lambda hx: {}, root=apps, image_dir=tmp / "b-img")
-    for name in ("hello", "pill", "weather", "slogan", "meds", "trash_day", "door", "plant"):
+    for name in ("hello", "pill", "weather", "slogan", "meds", "trash_day", "door", "plant", "climate"):
         bad = [(r["display"], r["error"], r["cut"]) for r in h.sizes(name) if r["error"] or r["cut"]]
         check(f"{name} fits every panel", not bad, bad)
         if name == "plant":      # drawn in Python, for every size
@@ -1450,6 +1451,69 @@ def test_plant_app(tmp: Path) -> None:
                         if (image.width > image.height) != (way == "landscape") or {c for _, c in image.getcolors(9999)} - allowed:
                             bad.append((hx, kind, ago, name, way))
     check("every kind, state, name and panel draws in the panel's own colours", not bad, bad[:3])
+    h.close()
+    s.close()
+
+
+def test_climate_app(tmp: Path) -> None:
+    print("reference app: climate")
+    from datetime import datetime, timedelta
+    start = datetime(2026, 7, 6, 9, 0)
+    clock = [start]
+    h, s, calls = _reference_host(tmp, "climate-apps", clock)
+    check("climate app loads", h.loaded["climate"].error is None, h.loaded["climate"].error)
+    app, st = h.loaded["climate"].app, h.store_of("climate")
+    data = lambda hx="0501": app.data_fn(h._context(app, hx))  # noqa: E731
+
+    r = h.bind("0501", "climate", {"title": "Patio"})
+    check("without a sensor it says what to do", r.get("ok") and not data()["ready"], (r, data()))
+    h.change_config("0501", {"temp": "20.4"})
+    check("a first reading shows at once", h.refresh("0501").get("pushed") and data()["temp"] == 20, data())
+    h.update_now("0501")
+
+    def later(minutes, **values):
+        clock[0] += timedelta(minutes=minutes)
+        if values:
+            h.change_config("0501", {k: str(v) for k, v in values.items()})
+            if h.refresh("0501").get("pushed"):         # what the server does when a link has news
+                return "at once"
+        return bool(h.update_now("0501").get("pushed"))
+
+    check("a small change costs no picture", later(40, temp=20.9) is False, data())
+    check("a whole degree does", later(5, temp=21.6) is True and data()["temp"] == 22, data())
+    check("but not within half an hour", later(10, temp=25) is False)
+    check("then it does", later(20) is True and data()["temp"] == 25, data())
+    check("humidity appearing is shown", later(5, humidity=61) is True and data()["humidity"] == 61, data())
+    check("2 points of it are not, 3 are", (later(30, humidity=63), later(5, humidity=64)) == (False, True), data())
+    check("nothing moved for two hours: the line does", [later(30) for _ in range(4)] == [False] * 3 + [True])
+    clock[0] += timedelta(minutes=5)
+    h.change_config("0501", {"temp": "25.3"})
+    r = h.tapped("0501")
+    check("a tap shows the newest now", r.get("pushed") and st.state("0501")["shown"]["temp"] == 25.3, r)
+
+    before, pictures = clock[0], 0
+    for k in range(24 * 12):                            # a day, up and down 6 degrees, with noise
+        t = 24 + 6 * math.sin(k / 288 * 2 * math.pi) + (0.2 if k % 2 else -0.2)
+        pictures += later(5, temp=round(t, 1)) is not False
+    d = data()
+    check("a day costs a picture an hour at most", 12 <= pictures <= 26, pictures)
+    check("the line is a day long, with its ends", len(d["values"]) == 49 and None not in d["values"]
+          and 17 <= d["low"] <= 19 and 29 <= d["high"] <= 31, d)
+    check("four quarters of the day are marked", [x for x in d["labels"] if x] and
+          len([x for x in d["labels"] if x]) in (4, 5) and set(filter(None, d["labels"])) <= {"0h", "6h", "12h", "18h"},
+          d["labels"])
+    h.set_config("0501", {**h.settings_of("0501"), "clock": "12", "unit": "F", "temp": "-3.4"})
+    h.tapped("0501")
+    check("am and pm", "noon" in data()["labels"] and data()["at"].endswith("M"), data())
+    check("below zero", data()["temp"] == -3, data())
+    page = h.page_blocks(app, h._context(app, "0501"))
+    check("the phone page has the unit", any("-3.4 °F" in str(b) for b in page), page)
+    for config in ({"temp": "104", "humidity": "100"}, {"temp": "-22.5", "title": "The greenhouse at the back"}, {}):
+        for hx in ("0501", "0A22", "0A74"):
+            h.bind(hx, "climate", config)
+            h.update_now(hx)
+    bad = [(r["display"], r["error"], r["cut"]) for r in h.sizes("climate", "0501") if r["error"] or r["cut"]]
+    check("every value fits", not bad and not _layout_noise(h, "climate"), (bad, _layout_noise(h, "climate")))
     h.close()
     s.close()
 
@@ -2245,7 +2309,7 @@ def opened(tag):
 
 
 TESTS = (test_store, test_appstore, test_displays, test_sdk, test_loader, test_host, test_timers, test_history,
-         test_pill_app, test_weather_app, test_meds_app, test_slogan_app, test_door_app, test_plant_app,
+         test_pill_app, test_weather_app, test_meds_app, test_slogan_app, test_door_app, test_plant_app, test_climate_app,
          test_layout_apps, test_panels, test_sets, test_wiring, test_web, test_develop, test_manage, test_phone)
 PARTS = 4                       # processes at the same time
 

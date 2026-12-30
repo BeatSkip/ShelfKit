@@ -64,7 +64,7 @@ Not usable yet: **[Io](Documentation/fleet/io.md)** (G1 4.4", 400×300, black/wh
   instead of 3,432 — automatically falling back to plain chunks for heavily dithered photos.
 - **Run apps on tags.** Small Python apps (*InkServices*) own a tag's screen: they draw it, update it
   on a timer and react when someone taps the tag with a phone. A pill tracker, weather with the moon
-  phase, a door tag that says what to take with you, a plant that droops until you water it, and a hello-world counter come with it, each with
+  phase, a door tag that says what to take with you, a plant that droops until you water it, a thermometer with its last 24 hours, and a hello-world counter come with it, each with
   a layout for the 2.2", 2.6" and 7.4" panels.
 - **Tap a tag, get its page.** Each tag's NFC chip holds a link to `/tag/<ID>` on your server. A
   phone tap opens that tag's app page with its buttons, and the tag shows the result.
