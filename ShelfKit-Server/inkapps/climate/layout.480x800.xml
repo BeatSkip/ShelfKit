@@ -1,0 +1,21 @@
+<!-- The 7.4" screen (480 x 800) -->
+<screen padding="16" gap="18">
+  <row bg="black" padding="12 16">
+    <text color="white" bold="true" size="40" fit="shrink" lines="2" w="fill">{{ data.title | upper }}</text>
+  </row>
+  <text if="not data.ready" size="32" fit="wrap" lines="8">{{ data.why }}</text>
+  <row if="data.ready" gap="20" justify="center">
+    <icon name="big-thermometer" size="96"/>
+    <text size="96" bold="true">{{ data.temp }}°</text>
+  </row>
+  <row if="data.ready and data.humidity != None" gap="12" justify="center">
+    <icon name="big-drop" size="64"/>
+    <text size="56" bold="true">{{ data.humidity }}%</text>
+  </row>
+  <chart if="data.line" type="line" values="data.values" labels="data.labels" axis="full" min="{{ data.lo }}" max="{{ data.hi }}" color="red" width="4" size="20" h="fill"/>
+  <spacer if="not data.line" h="fill"/>
+  <row if="data.ready" justify="between">
+    <text size="24">24 hours: {{ data.low }}° to {{ data.high }}°</text>
+    <text size="24">{{ data.at }}</text>
+  </row>
+</screen>

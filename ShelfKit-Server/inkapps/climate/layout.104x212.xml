@@ -1,0 +1,18 @@
+<!-- The 2.2" screen (212 x 104), on its side: the numbers left, the line right. -->
+<screen orientation="landscape" padding="3" gap="3">
+  <row bg="black" padding="2 4" justify="between">
+    <text color="white" bold="true" size="13" fit="shrink" w="fill">{{ data.title | upper }}</text>
+    <text if="data.ready" color="white" size="11">{{ data.at }}</text>
+  </row>
+  <text if="not data.ready" size="13" fit="wrap" lines="4">{{ data.why }}</text>
+  <row if="data.ready" gap="4" h="fill">
+    <col w="68" gap="2">
+      <text size="40" bold="true" fit="shrink">{{ data.temp }}°</text>
+      <row if="data.humidity != None" gap="2">
+        <icon name="drop"/>
+        <text size="20" bold="true" fit="shrink" w="fill">{{ data.humidity }}%</text>
+      </row>
+    </col>
+    <chart if="data.line" type="line" values="data.values" labels="data.labels" axis="full" min="{{ data.lo }}" max="{{ data.hi }}" color="red" width="2" size="10" w="fill" h="fill"/>
+  </row>
+</screen>

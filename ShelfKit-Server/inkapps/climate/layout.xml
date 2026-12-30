@@ -1,0 +1,18 @@
+<!-- The 2.6" screen (152 x 296), upright; other sizes without their own file use it too. -->
+<screen padding="6" gap="6">
+  <row bg="black" padding="4 6">
+    <text color="white" bold="true" size="16" fit="shrink" lines="2" w="fill">{{ data.title | upper }}</text>
+  </row>
+  <text if="not data.ready" size="14" fit="wrap" lines="6">{{ data.why }}</text>
+  <text if="data.ready" size="64" bold="true" align="center" fit="shrink">{{ data.temp }}°</text>
+  <row if="data.ready and data.humidity != None" gap="4" justify="center">
+    <icon name="drop" size="24"/>
+    <text size="24" bold="true">{{ data.humidity }}%</text>
+  </row>
+  <chart if="data.line" type="line" values="data.values" labels="data.labels" axis="full" min="{{ data.lo }}" max="{{ data.hi }}" color="red" width="2" size="10" h="fill"/>
+  <spacer if="not data.line" h="fill"/>
+  <row if="data.ready" justify="between">
+    <text size="11">{{ data.low }}° to {{ data.high }}°</text>
+    <text size="11">{{ data.at }}</text>
+  </row>
+</screen>
